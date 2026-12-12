@@ -1,8 +1,8 @@
 ---
 title: 'Planning Tools'
 sidebar_label: 'Planning Tools'
-sidebar_position: 11
-description: 'Assess and size workloads with Azure Local Surveyor, then record the deployment design with Azure Local Trailwright'
+sidebar_position: 4.5
+description: 'When to use Azure Local Surveyor, Trailwright and S2D Cartographer, what each gives you, and the current limits of the Trailwright export'
 ---
 
 # Planning Tools
@@ -12,62 +12,62 @@ description: 'Assess and size workloads with Azure Local Surveyor, then record t
 
 > **DOCUMENT CATEGORY**: Runbook
 > **SCOPE**: Planning tools for Azure Local
-> **PURPOSE**: Choose and use the assessment and design tools before deployment
+> **PURPOSE**: Know when to use each planning tool and what you get from it
 > **MASTER REFERENCE**: [Microsoft Learn - Azure Local system requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/system-requirements-23h2)
 
 **Status**: Active
 
 ---
 
-## Overview
+## When to use which tool
 
-Use [Azure Local Surveyor](https://azurelocal.cloud/azurelocal-surveyor/) to assess workload fit, sizing, and storage design. Then use [Azure Local Trailwright](https://azurelocal.cloud/azurelocal-trailwright/) to record the deployment design and review its findings.
+Use the tools instead of the paper forms. They record the same answers, and the answers flow into `infrastructure.yml`, so you type each one once.
 
-Surveyor takes the values you type and RVTools exports (an `.xlsx` workbook or its vInfo tab as `.csv`); it has no Azure Migrate import. For Trailwright it writes **Sizing handoff for Trailwright** (Reports page), a file named `azure-local-sizing-handoff-YYYY-MM-DD.json` that holds only the sized cluster (machines, topology, cores and memory per machine, drives and volumes) in the key names of `infrastructure.yml`. The full JSON plan manifest (`schemaVersion` 1.0, Surveyor 2.9.0) and the saved project also import. Trailwright shows a conflict preview before anything is applied.
+| When | Tool | Question it answers | What you get |
+|------|------|---------------------|--------------|
+| During the [Discovery Checklist](./02-discovery-checklist.mdx), once the hardware and the workloads are known | [Surveyor](https://azurelocal.cloud/azurelocal-surveyor/) | Does it fit? | A sizing: how many machines, how much memory, how much usable storage, and the workload fit. Storage Sizing mode sizes the pool and the volumes. Exports a sizing handoff for Trailwright |
+| Right after Surveyor. Do the [Site Assessment](./03-site-assessment.mdx) answers here instead of on the form | [Trailwright](https://azurelocal.cloud/azurelocal-trailwright/) | How is it built? | The recorded design (machines, identity, networks, intents, VLANs, IP plan, outbound path, Azure resources), findings checked against Microsoft Learn, and an `infrastructure.yml` to start from |
+| After the cluster is deployed, to check the storage | [S2D Cartographer](https://azurelocal.cloud/azurelocal-s2d-cartographer/) | Did the storage turn out as planned? | A storage inventory and capacity report of the running cluster, to compare with the Surveyor sizing |
 
-## The two tools
+Neither Surveyor nor Trailwright deploys anything. Their output is a starting point for the [Implementation Guide](../implementation/index.mdx).
 
-| Tool                                                                                  | Question it answers | Input                                          | Output                                                                                                                                                                                    |
-| ------------------------------------------------------------------------------------- | ------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Azure Local Surveyor](https://azurelocal.cloud/azurelocal-surveyor/)                 | Does it fit?        | Typed values or RVTools exports                | Workload assessment, sizing, and storage design. Exports the **Sizing handoff for Trailwright** (`azure-local-sizing-handoff-*.json`) and a JSON plan manifest (`schemaVersion` 1.0). See the [Surveyor documentation](https://azurelocal.cloud/azurelocal-surveyor/docs/). |
-| [Azure Local Trailwright](https://azurelocal.cloud/azurelocal-trailwright/) | How is it built?    | A Surveyor sizing handoff or plan, or a saved Trailwright project | A recorded design, release-aware validation findings, and data-only handoffs.                                                                                                             |
+## What the forms are still for
 
-Trailwright records nodes and topology; identity route using Active Directory or Local Identity with Key Vault; networking including VLANs, Network ATC intents, switched or switchless storage, and an IP plan; connectivity using a direct, proxy, Arc gateway, or private path; Azure landing zone resources; storage volumes and resiliency; and operations.
-
-Trailwright validation is release-aware, with each finding linked to its Microsoft Learn source. It follows the newest generally available release, currently 2611 (12.2611.1004.9).
-
-Trailwright exports include:
-
-- Design handoff in Markdown and PDF
-- `infrastructure.yml` in schema 5, the master environment file that the [Azure Local Toolkit](https://github.com/AzureLocal/azurelocal-toolkit) validates and its automation, including zero-touch provisioning, reads. It replaces the separate environment file that Trailwright exported earlier (`environment.yml` is retired; it stays one more release with a deprecation notice)
-- ARM parameter files for the Active Directory and Local Identity templates
-- A Bicep parameter file
-- Schedules in CSV and Excel
-- A draw.io topology
-- The project as JSON
-
-Secrets appear only as references.
+The Discovery Checklist and the Site Assessment remain the no-tools path: collect the answers on paper and write `infrastructure.yml` from the toolkit template. They are also where you record what Trailwright does not ask for: physical readiness (rack space, power, cooling, cabling, out-of-band access) and the firewall request ([Outbound Connectivity](./12-outbound-connectivity-and-firewall.mdx)).
 
 ## Workflow
 
 1. Collect the workload inventory with RVTools, or note the values to type in.
-2. Assess and size the workloads in Surveyor, including storage design.
+2. Assess and size the workloads in Surveyor, including storage.
 3. Export **Sizing handoff for Trailwright** from the Reports page of Surveyor.
-4. Import the handoff into Trailwright. Review the conflict preview before applying anything. The import takes the machines, topology, cores and memory per machine, drive layout and volumes; and from handoff `schemaVersion` 1.1 also the volume's thin or fixed provisioning (`storage.volumes[].provisioning_type`; version 1.0 files carry it as `provisioning`). A new design names the machines `node1`, `node2` and so on without addresses. Importing into a design that already has data keeps each machine's name, address, serial number, BMC, management MAC and zone, and the preview lists every change before you apply it.
-5. Record the deployment design in Trailwright. You can also start from a saved Trailwright project.
-6. Review the release-aware findings and their linked Microsoft Learn sources.
-7. Export the design handoff and `infrastructure.yml`.
-8. **Run hardware discovery before you deploy.** A design cannot know the serial numbers, the BMC MAC addresses and the MAC addresses of the machines' ports. The file Trailwright exports has `_metadata.scope: trailwright`, a planning scope in which those MACs are optional; it lists every port of every machine in `nodes[].network_adapters[]` (name, slot, port index, make, model, speed, RDMA, roles), and the management port carries the machine's address and MAC. [Hardware discovery](../implementation/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api.mdx) reads the rest from the BMCs. Run `Update-InfrastructureYml-FromDiscovery.ps1` first as a preview, then with `-Apply`: it writes serial numbers, BMC MACs and port MACs into entries that exist (it never creates a missing machine or port entry), and the deployment scopes of the toolkit still require the MACs.
-9. Check the file with the toolkit's `Test-InfrastructureFile.ps1`. Trailwright's Azure virtual network table asks for the address space (`landing_zone.networks[].address_space`), which the schema requires.
-10. Follow the Implementation section of this site.
+4. Import the handoff into Trailwright and review the conflict preview before applying anything. A new design names the machines `node1`, `node2` and so on, without addresses.
+5. Record the rest of the design in Trailwright, and review its findings (each links to its Microsoft Learn source). You can also start from a saved Trailwright project.
+6. Export the design handoff and `infrastructure.yml`.
+7. Check and complete the file in the order given in [How to Use This Runbook](../implementation/02-how-to-use-this-runbook.mdx#from-a-blank-file-to-a-file-ready-for-deployment): validate it with the toolkit's `Test-InfrastructureFile.ps1`, run hardware discovery and its write-back (the serial numbers and MAC addresses a design cannot know), and convert the ZTP handoff if you use simplified provisioning.
+8. Follow the Implementation Guide.
 
-## What the tools do not do
+## Current limits of the Trailwright export
 
-Neither tool deploys anything. Trailwright exports are handoffs and starting points, not a complete or executable deployment.
+Treat the exported `infrastructure.yml` as a draft, not a file that is ready for deployment. At the time of writing:
+
+- **It can fail the toolkit validator.** The export can reference a Key Vault in a credential that is not listed under `key_vaults`, and it fixes some secret names. Check every `keyvault://` reference and add any missing vault.
+- **The schema version can lag the toolkit's.** Keys added to the toolkit after the last sync are not written.
+- **It leaves sections out.** Network devices, the NIC inventory, logical networks, tags and the OS configuration are not exported, and Trailwright cannot import an existing `infrastructure.yml` to round-trip a file.
+- **No GPU mode.** It records that GPUs are present, not whether they are assigned directly (DDA) or partitioned (GPU-P).
+- **No Arc gateway with simplified provisioning.** It cannot select that combination, and it does not ask about the provisioning network.
+
+The [Tool Chain](../implementation/03-the-tool-chain.mdx#the-route-with-trailwright) page lists what to run and add after the export.
+
+## What gets recorded
+
+Trailwright records the machines and topology; the identity route (Active Directory or Local Identity with Key Vault); networking, including VLANs, Network ATC intents, switched or switchless storage and the IP plan; the outbound path (direct, proxy, Arc gateway or private path); Azure landing zone resources; storage volumes and resiliency; and operations. Secrets appear only as references.
+
+Its exports include the design handoff (Markdown and PDF), `infrastructure.yml` (schema 5), ARM parameter files for the Active Directory and Local Identity templates, a Bicep parameter file, schedules in CSV and Excel, a draw.io topology, and the project as JSON. File formats, handoff versions and the release each tool checks against are documented with the tools: the [Surveyor documentation](https://azurelocal.cloud/azurelocal-surveyor/docs/) and the [Trailwright documentation](https://azurelocal.cloud/azurelocal-trailwright/). The current release is on [Releases and Support Lifecycle](./08-release-and-support-lifecycle.mdx).
 
 ## Related pages
 
-- [Site assessment](./03-site-assessment.mdx)
+- [Discovery Checklist](./02-discovery-checklist.mdx)
+- [Site Assessment](./03-site-assessment.mdx)
 - [Hardware requirements](./05-hardware-requirements.mdx)
 - [Storage planning](./07-storage-planning.mdx)
 - [Tool prerequisites](./11-tool-prerequisites.mdx)

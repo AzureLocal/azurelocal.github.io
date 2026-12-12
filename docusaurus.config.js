@@ -63,6 +63,11 @@ const config = {
             from: '/docs/operations/disconnected-operations-on-azure-local',
             to: '/docs/disconnected-operations/disconnected-operations-on-azure-local',
           },
+          // The Multi-Site Planning page was removed (not needed).
+          {
+            from: '/docs/planning/04-multi-site-planning',
+            to: '/docs/planning/',
+          },
           // The SBE update import became Task 11 of Phase 06 (Task 10 is external storage hybrid).
           {
             from: '/docs/implementation/04-cluster-deployment/phase-06-post-deployment/task-10-sbe-update-import',

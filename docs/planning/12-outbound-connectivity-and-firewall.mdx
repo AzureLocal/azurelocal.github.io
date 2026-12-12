@@ -1,0 +1,118 @@
+---
+title: 'Outbound Connectivity and Firewall'
+sidebar_label: 'Outbound Connectivity'
+sidebar_position: 6
+description: 'Choose how Azure Local reaches Azure (direct, proxy, Arc gateway, proxy plus Arc gateway or private path), and plan the Arc gateway resource, the firewall allow list, TLS inspection and the proxy bypass list before deployment'
+---
+
+# Outbound Connectivity and Firewall
+
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: Outbound connectivity from Azure Local to Azure
+> **PURPOSE**: Decide the outbound path, and plan the firewall work that follows from it, before the nodes are registered
+> **MASTER REFERENCE**: [Microsoft Learn - Network considerations for cloud deployments, Decision 10](https://learn.microsoft.com/en-us/azure/azure-local/plan/cloud-deployment-network-considerations?view=azloc-2611#decision-10-determine-outbound-connectivity)
+
+**Status**: Active
+
+---
+
+## Why decide this now
+
+The outbound path decides how many endpoints the firewall team must open, whether a proxy is configured at registration, and whether an Arc gateway resource has to exist in Azure before the machines are registered. The firewall change usually has a lead time of weeks. The deployment work itself happens late, in [Part 3, Phase 03, Task 03 (firewall endpoint verification)](../implementation/03-onprem-readiness/phase-03-network-infrastructure/task-03-firewall-endpoint-verification.mdx), so settle the decisions on this page first.
+
+Record the answers in [Trailwright](./10-planning-tools.mdx) on its **Outbound** step, or in `infrastructure.yml`: `scenario.outbound_path` (direct, proxy, arc_gateway, proxy_arc_gateway or private_path) and the matching `networking.outbound` entries (proxy, arc_gateway, private_path).
+
+## Step 1: Choose the path
+
+Azure Local supports five outbound connectivity topologies: four public-path variants and one fully private path (Microsoft Learn, Decision 10).
+
+| # | Topology | Enterprise proxy | Arc gateway | What it means for the firewall |
+|---|----------|------------------|-------------|--------------------------------|
+| 1 | Direct outbound | No | No | More than 100 FQDNs on the perimeter firewall. Labs and small isolated sites |
+| 2 | Enterprise proxy | Yes | No | The proxy carries all host HTTP and HTTPS. Still more than 100 FQDNs, and TLS inspection must be off for Azure Local endpoints |
+| 3 | Arc gateway | No | Yes | The gateway tunnels HTTPS to the allowed Azure endpoints; fewer than 30 endpoints remain on the allow list |
+| 4 | Enterprise proxy and Arc gateway | Yes | Yes | Microsoft's recommendation for new production deployments on a public path: central proxy policy and a minimal allow list |
+| 5 | Private path | Yes (Azure Firewall explicit proxy) | Yes (required) | For sites that must not use the public internet: ExpressRoute or site-to-site VPN. New deployments need 2608 or later; moving an existing one needs 2610 or later |
+
+For air-gapped sites use [disconnected operations](../disconnected-operations/index.mdx) instead; it has its own endpoint, not the public Azure endpoints.
+
+**How to choose.** Ask three questions:
+
+1. Does policy forbid the public internet for management traffic? Then private path (5).
+2. Does the site already force all outbound traffic through a proxy? Then add the Arc gateway to it (4).
+3. Is the allow list the problem (a firewall team that will not open 100 or more names)? Then use the Arc gateway (3 or 4).
+
+Direct (1) and proxy only (2) work, but they leave the longest allow list to maintain.
+
+**Install method.** Check the combination with your installation route before you commit. Simplified provisioning (ZTP) is a preview and has its own limits; see [simplified machine provisioning](https://learn.microsoft.com/en-us/azure/azure-local/deploy/simplified-machine-provisioning?view=azloc-2611) and the [ZTP prerequisites](https://azurelocal.cloud/azurelocal-ztp/prerequisites). ZTP supports the Arc gateway; some other tools in the chain still treat the combination as unavailable (see [The Tool Chain](../implementation/03-the-tool-chain.mdx)).
+
+## Step 2: Plan the Arc gateway resource (paths 3, 4 and 5)
+
+The Arc gateway is an Azure resource that must exist before the machines register. Plan these inputs:
+
+| Input | Notes |
+|-------|-------|
+| Subscription | The subscription of the Azure Local instance when the instance and its workloads share one gateway. If the workloads use a separate gateway, that one can be in any subscription of the same tenant |
+| Resource group and name | Follow your [naming standard](./01-naming-standards.mdx) |
+| Region | The gateway is usable by any Arc-enabled resource in the same tenant |
+| Who creates it | A person with rights to create it, and time: creation takes about 9 to 10 minutes, and can take longer when Azure Front Door changes are in progress |
+| Version | New deployments of 2506 or later. Enabling it on an existing instance is a preview |
+| Limits | The gateway does not support TLS terminating proxies, and it does not carry HTTP |
+
+The gateway endpoint is `<gateway id>.gw.arc.azure.com`. It is only known after the resource is created, so the firewall request for it is a second request after the first.
+
+Source: [About Azure Arc gateway for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611).
+
+## Step 3: Plan the firewall allow list for the chosen path
+
+| Path | What to ask the firewall team for |
+|------|-----------------------------------|
+| 1 and 2 (no gateway) | The consolidated endpoint list for your region (it covers Azure Local, Arc-enabled servers, Azure Resource Bridge and AKS), plus the OEM endpoint list for your hardware vendor, plus lists for the services you enable (Azure Monitor, Microsoft Defender, Site Recovery, and so on). See [Firewall requirements for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611) |
+| 3 and 4 (gateway) | The gateway endpoint, and the endpoints the gateway does **not** redirect: the bootstrap endpoints (`aka.ms`, the release download host), the Arc registration endpoints (sign-in, Azure Resource Manager and the hybrid identity service, global and regional), the endpoints for the instance's Key Vault and the cloud witness storage account, the certificate revocation list endpoints, and all HTTP traffic. The list is in the [endpoints not redirected](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611#azure-local-endpoints-not-redirected) table of the Arc gateway article. Add the OEM endpoints, because third-party traffic is not carried by the gateway |
+| 5 (private path) | The Arc gateway URL on the proxy or firewall, the application rules on the Azure Firewall explicit proxy for the traffic the gateway does not carry (third-party endpoints such as the OEM and SBE endpoints), and private DNS and routing for any private endpoints. See [private path network](https://learn.microsoft.com/en-us/azure/azure-local/concepts/private-path-network-overview?view=azloc-2611) |
+
+Two things apply to every path:
+
+- **Ports.** Outbound 80 and 443. The gateway does not carry HTTP, so port 80 endpoints stay on the allow list even with a gateway.
+- **Environment Checker.** Run the connectivity validator of the Environment Checker from a node or a machine on the node network to prove the path before deployment. See [Part 3, Phase 02, Task 05](../implementation/03-onprem-readiness/phase-02-enterprise-readiness/task-05-environment-checker-readiness.mdx).
+
+Region lists differ, so take the list from the source for the region of the instance, not from a copy.
+
+## Step 4: TLS inspection
+
+Azure Local does not support HTTPS inspection. It must be disabled along the whole path, including Microsoft Entra tenant restrictions v1, which is not supported for the management network. If the site's proxy inspects TLS, the answer is either an exemption for the Azure Local endpoints or a different path. The Arc gateway does not support TLS terminating proxies, so a site that inspects TLS and wants the gateway still needs the exemption.
+
+## Step 5: Proxy and bypass list
+
+Only for paths with a proxy (2, 4 and 5). Settle these before registration, because the bypass list is entered while registering the nodes:
+
+- The proxy address and port, and whether it needs credentials (credentials are a secret reference, never a value in a file).
+- The **bypass list**: names and ranges that must skip the proxy. Always include the node, cluster and infrastructure addresses and the Active Directory domain. Add the FQDNs of any private endpoints you use (Key Vault, the cloud witness storage account, a Site Recovery cache account).
+- With the Arc gateway, the registration configures the host HTTPS proxy to the local Arc proxy automatically; HTTP goes to the enterprise proxy.
+
+After deployment on 2610 or later the proxy settings can be changed with `Update-AzureLocalProxy` ([Update proxy settings after deployment](https://learn.microsoft.com/en-us/azure/azure-local/manage/update-proxy-settings?view=azloc-2611)); on earlier versions, plan the bypass list so you do not need to.
+
+## Step 6: Private endpoints and private path prerequisites
+
+- **Private Link scopes for Azure Arc are not supported.** The Arc endpoints (`*.his.arc.azure.com`, `*.guestconfiguration.azure.com`, `*.dp.kubernetesconfiguration.azure.com`) must resolve to public IPs from the nodes, the resource bridge VM and the proxy.
+- Other services can use private endpoints if routing sends the traffic over ExpressRoute or site-to-site VPN to the virtual network. Add their FQDNs to the bypass list.
+- **Key Vault and the cloud witness storage account.** Keep public access until the deployment finishes, because the Azure portal and the resource provider configure them during deployment. They can be restricted to private networks afterwards. A Key Vault behind a private endpoint is not supported as the deployment Key Vault.
+- **Private path (5)** also needs an ExpressRoute circuit or VPN, an Azure Firewall with the explicit proxy enabled, and private DNS resolution for the Azure endpoints you route privately.
+
+## What to hand to the firewall team
+
+1. The chosen path (1 to 5) and the install method.
+2. The region of the instance (it selects the endpoint list), the OEM, and the Azure services you will enable.
+3. The Arc gateway endpoint (after the resource is created), the Key Vault and cloud witness storage names, and the proxy address.
+4. The statement that TLS inspection must be off for these endpoints.
+5. The date of the registration, so the change is live before it.
+
+## Related pages
+
+- [Site Assessment](./03-site-assessment.mdx), for the endpoint and connectivity checks on site
+- [Prerequisites and Assumptions, network prerequisites](../implementation/04-prerequisites-and-assumptions.mdx#5-network-prerequisites)
+- [Part 3, Phase 03, Task 03: Firewall endpoint verification](../implementation/03-onprem-readiness/phase-03-network-infrastructure/task-03-firewall-endpoint-verification.mdx)
+- [Planning Tools](./10-planning-tools.mdx)
