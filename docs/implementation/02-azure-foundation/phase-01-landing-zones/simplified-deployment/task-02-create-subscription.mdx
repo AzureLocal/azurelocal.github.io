@@ -47,8 +47,9 @@ How you create subscriptions depends on your organization's billing arrangement:
 
 | Billing Type | Creation Method | Programmatic Support |
 |---|---|---|
-| **Enterprise Agreement (EA)** | EA Portal, Azure CLI, or REST API | ✅ Full — `az account create` with enrollment account |
-| **Microsoft Customer Agreement (MCA)** | Azure Portal, Azure CLI, or REST API | ✅ Full — `az account create` with billing profile + invoice section |
+| **Enterprise Agreement (EA)** | EA Portal, subscription alias (`New-AzSubscriptionAlias`), or REST API | ✅ Full — a subscription alias with the enrollment account as the billing scope |
+| **Microsoft Customer Agreement (MCA)** | Azure Portal, subscription alias, or REST API | ✅ Full — a subscription alias with the billing profile and invoice section as the billing scope |
+| **Microsoft Partner Agreement (MPA / CSP)** | Partner Center, or a subscription alias with the customer's billing scope | ✅ Supported by the alias API with the right access; otherwise create it in Partner Center and fill in its `id` |
 | **Pay-As-You-Go / MOSP** | Azure Portal only | ❌ Manual only — use the Portal tab |
 
 ### What This Accomplishes
@@ -71,7 +72,7 @@ How you create subscriptions depends on your organization's billing arrangement:
 
 **Pattern**: `<org>-<purpose>-<environment>-<instance>`
 
-**Example (IIC)**: `iic-lz-azurelocal-001`
+**Example (IIC)**: `sub-iic-azure-local`
 
 ### Configuration Reference
 
@@ -86,16 +87,16 @@ How you create subscriptions depends on your organization's billing arrangement:
 
 | Attribute | IIC Value |
 |-----------|-----------|
-| Subscription Name | `iic-lz-azurelocal-001` |
-| Landing Zone MG | `cmp-landing-zones-iic` |
+| Subscription Name | `sub-iic-azure-local` |
+| Landing Zone MG | `mg-iic-landing-zones` |
 
 ## Resource Organization Strategy
 
 In the single subscription model, a single resource group provides resource organization within the subscription:
 
 ```
-iic-lz-azurelocal-001                    ← subscription
-└── rg-c01-azl-eus-01                    ← single resource group (Task 03)
+sub-iic-azure-local                    ← subscription
+└── rg-iic-azl-01                    ← single resource group (Task 03)
     ├── Azure Local cluster resources
     ├── Arc-enabled servers
     ├── Key Vault
@@ -109,6 +110,18 @@ The single resource group is created in [Task 03: Create Resource Groups](./task
 ## Values from infrastructure.yml
 
 The values for this task come from `infrastructure.yml` (schema 5). Every key, with its type, default and example, is in the [variables reference](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/config/variables/docs/VARIABLES.md).
+
+```text
+azure.tenant_id                                  the tenant the sign-in must belong to
+landing_zone.subscriptions[].name                the alias and display name of the subscription
+landing_zone.subscriptions[].id                  an existing subscription (not all zeros) is skipped
+landing_zone.subscriptions[].billing_scope       required to create it: the enrollment account, invoice section or customer scope
+landing_zone.subscriptions[].role                required (for this model: azure_local)
+landing_zone.subscriptions[].management_group    required here: mg-iic-landing-zones
+azure.subscription_id                            copy the new subscription's id here after it is created
+```
+
+The script needs `billing_scope`, `role` and `management_group`. After it creates the subscription, **copy the new subscription ID into `azure.subscription_id`**.
 
 ---
 
@@ -128,9 +141,9 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
    - Click **+ Add**
 
 2. **Create the subscription**:
-   - **Subscription name**: `iic-lz-azurelocal-001` (or your value from `infrastructure.yml`)
+   - **Subscription name**: `sub-iic-azure-local` (or your value from `infrastructure.yml`)
    - **Billing**: Select your billing account / enrollment
-   - **Management group**: Select the landing zone management group (`cmp-landing-zones-iic`)
+   - **Management group**: Select the landing zone management group (`mg-iic-landing-zones`)
    - Click **Create**
 
 3. **Verify** the subscription appears under the correct management group in **Management groups** view
@@ -176,15 +189,15 @@ Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azu
 
 If your organization already has a subscription provisioned, skip creation and associate it with the landing zone management group:
 
-```bash
-az account management-group subscription add \
-  --name "cmp-landing-zones-iic" \
+```powershell
+az account management-group subscription add `
+  --name "mg-iic-landing-zones" `
   --subscription "<subscription-id-or-name>"
 ```
 
 ```powershell
 New-AzManagementGroupSubscription `
-    -GroupId "cmp-landing-zones-iic" `
+    -GroupId "mg-iic-landing-zones" `
     -SubscriptionId "<subscription-id>"
 ```
 
@@ -195,9 +208,9 @@ Moving a subscription to a different management group changes which Azure Polici
 ### Target Structure
 
 ```
-cmp-iic-root                              ← organization root MG (already exists)
-└── cmp-landing-zones-iic                 ← landing zone MG (Task 01)
-    └── iic-lz-azurelocal-001             ← subscription (this task)
+mg-iic                              ← organization root MG (created in Task 01)
+└── mg-iic-landing-zones                 ← landing zone MG (Task 01)
+    └── sub-iic-azure-local             ← subscription (this task)
 ```
 
 ## Validation
@@ -209,9 +222,9 @@ cmp-iic-root                              ← organization root MG (already exis
 
 ### Verify via CLI
 
-```bash
-az account management-group show --name "cmp-landing-zones-iic" --expand \
-  --query "children[?type=='Microsoft.Management/managementGroups/subscriptions'].{Name:name, DisplayName:displayName}" \
+```powershell
+az account management-group show --name "mg-iic-landing-zones" --expand `
+  --query "children[?type=='Microsoft.Management/managementGroups/subscriptions'].{Name:name, DisplayName:displayName}" `
   -o table
 ```
 
@@ -222,7 +235,7 @@ az account management-group show --name "cmp-landing-zones-iic" --expand \
 | No enrollment account found | Empty result from `az billing enrollment-account list` | You need EA enrollment account owner role — contact your organization's EA admin |
 | Subscription creation fails | `AuthorizationFailed` or `BillingAccountNotFound` | Verify your billing access — EA enrollment owner, MCA billing profile contributor, etc. |
 | Cannot associate with MG | `AuthorizationFailed` | Verify Management Group Contributor role on the landing zone MG |
-| Subscription under wrong MG | Shows under root or Tenant Root Group | Move: `az account management-group subscription add --name cmp-landing-zones-iic --subscription <sub-id>` |
+| Subscription under wrong MG | Shows under root or Tenant Root Group | Move: `az account management-group subscription add --name mg-iic-landing-zones --subscription <sub-id>` |
 | Subscription not visible | Not listed in Azure Portal | Verify you're signed into the correct tenant — check with `az account show` |
 
 ## Next Steps
@@ -255,12 +268,6 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 |----------|-----|------|
 | [Task 01 — Management Group](./task-01-configure-management-group.mdx) | [Single Subscription Deployment Overview](./index.mdx) | [Task 03 — Create Resource Groups](./task-03-create-resource-groups.mdx) |
 
----
-
-**Version Control**
-- Created: 2026-01-15 by Hybrid Cloud Solutions
-- Last Updated: 2026-03-19 by Hybrid Cloud Solutions
-- Version: 3.0.0
 
 ---
 
@@ -268,4 +275,5 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 3.0.0 | 2026-11-15 | Azure Local Cloud | Corrections: names from the toolkit template, scopes, keys and the Learn-based steps |
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |

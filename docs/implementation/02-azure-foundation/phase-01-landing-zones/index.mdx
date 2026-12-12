@@ -45,7 +45,7 @@ Deploy an Azure Landing Zone architecture for Azure Local — the governance fou
 
 Azure Landing Zones provide a proven, scalable architecture pattern that ensures your Azure Local deployment starts with proper governance, security, and operational controls from day one. Whether you're deploying a single cluster or scaling to an enterprise fleet, the landing zone is the first thing you build in Azure.
 
-All examples on this page use **Infinite azurelocal Corp (IIC)**. Replace names with values from your `infrastructure.yml`.
+All examples on this page use **IIC**, the names in the toolkit's `infrastructure.example.yml`. Replace them with the values in your `infrastructure.yml`.
 
 ### Why Azure Landing Zones for Azure Local?
 
@@ -76,7 +76,7 @@ See [Authentication](../../05-authentication.mdx) for options including Azure Po
 
 | Requirement | Detail |
 |-------------|--------|
-| **Entra ID Tenant** | Your organization's Entra ID tenant — you must have Global Administrator or Privileged Role Administrator access |
+| **Entra ID Tenant** | Your organization's Entra ID tenant. To elevate your access to the tenant root management group you must be a **Global Administrator**; Privileged Role Administrator is not enough (see [Elevate access](https://learn.microsoft.com/en-us/azure/role-based-access-control/elevate-access-global-admin)) |
 | **Tenant Root Access** | Owner or User Access Administrator role at the tenant root management group scope |
 | **Billing Access** | EA enrollment account owner, MCA billing profile owner, or ability to create subscriptions via Azure portal |
 | **`infrastructure.yml`** | Configured with management group, subscription, and resource group values |
@@ -93,8 +93,8 @@ Select a deployment model before proceeding. The model determines the management
 
 | Aspect | Full CAF/WAF Deployment | Single Subscription Deployment |
 |--------|-------------------------|-------------------------------|
-| **Management Groups** | Complete hierarchy per [CAF Enterprise-Scale](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/enterprise-scale/architecture) (10+) | Root MG + Landing Zone MG (2) |
-| **Subscriptions** | Dedicated subscription per function (5+) | Single subscription for all resources |
+| **Management Groups** | Complete hierarchy per [CAF Enterprise-Scale](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/enterprise-scale/architecture) (12 in the example below) | Root MG + Landing Zone MG (2) |
+| **Subscriptions** | Dedicated subscription per function (5 in the template: connectivity, identity, management, devops and Azure Local) | Single subscription for all resources |
 | **Resource Groups** | Multiple RGs per subscription | Single RG per cluster |
 | **Governance** | MG-level policies with inheritance | Subscription-level policies |
 | **RBAC** | MG-level role assignments with subscription boundaries | Resource group-level access control |
@@ -127,16 +127,18 @@ Deploy the complete [Azure Landing Zone conceptual architecture](https://learn.m
 
 ```
 Tenant Root Group
-└── cmp-iic-root                        # Organization Root MG
-    ├── cmp-platform-iic                 # Platform Services
-    │   ├── cmp-platform-management-iic  #   Monitoring, Log Analytics, Automation
-    │   ├── cmp-platform-connectivity-iic#   Hub VNet, VPN, ExpressRoute
-    │   └── cmp-platform-identity-iic    #   Entra ID Connect, identity services
-    ├── cmp-landing-zones-iic            # Landing Zones
-    │   ├── cmp-lz-corp-iic              #   Corporate / Azure Local workloads
-    │   └── cmp-lz-online-iic            #   Internet-facing workloads
-    ├── cmp-sandbox-iic                  # Non-production experimentation
-    └── cmp-decommissioned-iic           # Resources pending deletion
+└── mg-iic                        # Organization root: an entry of its own, empty parent
+    ├── mg-iic-platform           # Platform
+    │   ├── mg-iic-identity       #   Identity
+    │   ├── mg-iic-connectivity   #   Connectivity
+    │   ├── mg-iic-management     #   Management
+    │   └── mg-iic-security       #   Security
+    ├── mg-iic-landing-zones      # Landing zones
+    │   ├── mg-iic-local          #   Local: Azure Local clusters
+    │   ├── mg-iic-corp           #   Corp workloads
+    │   └── mg-iic-online         #   Online workloads
+    ├── mg-iic-sandbox            # Sandbox
+    └── mg-iic-decommissioned     # Decommissioned
 ```
 
 ### Tasks
@@ -160,10 +162,10 @@ Deploy a streamlined landing zone — root management group, landing zone manage
 
 ```
 Tenant Root Group
-└── cmp-iic-root                     # Organization Root MG
-    └── cmp-landing-zones-iic        # Landing Zone MG
-        └── iic-lz-azurelocal-001    # Subscription
-            └── rg-c01-azl-eus-01    # Single resource group
+└── mg-iic                        # Organization root: an entry of its own, empty parent
+    └── mg-iic-landing-zones      # Landing zone MG
+        └── sub-iic-azure-local   # Subscription
+            └── rg-iic-azl-01     # Single resource group
                 ├── Azure Local cluster resources
                 ├── Arc-enabled servers
                 ├── Key Vault
@@ -182,15 +184,30 @@ Tenant Root Group
 
 ---
 
+## Where each key points
+
+The landing zone creates the places; these keys of `infrastructure.yml` say which one the Azure Local deployment uses.
+
+| Key | Points at |
+|-----|-----------|
+| `azure.subscription_id` | The subscription that holds the Azure Local resources (the entry with `role: azure_local` in `landing_zone.subscriptions[]`) |
+| `azure.resource_group` | The cluster resource group: Arc machines, the cluster, Key Vault, the witness storage account and the custom location. Created by Task 03 (in a full landing zone also list it in `landing_zone.resource_groups[]`) or by Arc registration |
+| `azure.location` | The region of the Azure Local resources; the Arc registration region must match |
+| Phase 04 resources (management infrastructure: hub network, runners, jump and management hosts, Log Analytics) | The connectivity, management and devops subscriptions and the resource groups listed in `landing_zone.resource_groups[]` |
+
+## Provider and customer variant
+
+A provider that runs Azure Local for customers keeps **two kinds of tree**: the provider's own tree (the platform groups: identity, connectivity, management, security) and one tree **per customer**, each with its own landing zones and a Local group. The customer's cluster lives in the **customer's** landing zone (under that customer's Local management group, in the customer's subscription), not in the provider's. The provider reaches it through delegated or guest access that the customer grants (for example Azure Lighthouse or a guest account with the roles of Phase 03). In `infrastructure.yml` the cluster's `azure.subscription_id` and `azure.resource_group` then point at the customer's subscription, and each customer is its own file.
+
 ## Azure Local–Specific Considerations
 
 Regardless of which deployment model you choose, keep these Azure Local requirements in mind:
 
 | Consideration | Detail |
 |---------------|--------|
-| **Arc registration** | Every Azure Local node registers as an Arc-enabled server — the resource group must exist before cluster deployment |
+| **Arc registration** | Every Azure Local node registers as an Arc-enabled server in `azure.resource_group`. The resource group does **not** have to exist first: Arc registration creates it when it is missing. Create it earlier (Task 03) when you want your own tags or role assignments on it |
 | **Resource providers** | The subscription must have `Microsoft.AzureStackHCI`, `Microsoft.HybridCompute`, and other providers registered (covered in [Phase 02](../phase-02-resource-providers/)) |
-| **Region selection** | Choose an Azure region that supports Azure Local metadata — this does not need to match your physical location |
+| **Region selection** | Choose a region from Learn's list of [supported Azure regions](https://learn.microsoft.com/en-us/azure/azure-local/concepts/system-requirements-23h2?view=azloc-2611#azure-requirements) (the list changes by release, so it is not copied here). It does not need to match your physical location. It comes from `azure.location`, and the **Arc registration region must match** it, because the Azure Local resources must be registered, enabled or created in the same region |
 | **Naming conventions** | Use consistent naming per [CAF naming conventions](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming) — names flow into Arc registrations and cannot be easily changed |
 | **Tags** | Apply tags at resource group creation — they propagate to cost tracking, policy evaluation, and operational dashboards |
 
@@ -232,10 +249,4 @@ After landing zones are deployed, proceed to [Phase 02: Resource Providers](../p
 |----------|-----|------|
 | — | [Azure Foundation](../index.mdx) | [Phase 02 — Resource Providers](../phase-02-resource-providers/) |
 
----
-
-**Version Control**
-- Created: 2026-01-15 by Hybrid Cloud Solutions
-- Last Updated: 2026-03-19 by Hybrid Cloud Solutions
-- Version: 3.0.0
 

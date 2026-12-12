@@ -1,11 +1,11 @@
 ---
-title: "Task 01: Create Azure Local Deployment SPN"
-sidebar_label: "Task 01: Create Deployment SPN"
+title: "Task 01: Create the Automation Managed Identity"
+sidebar_label: "Task 01: Automation Identity"
 sidebar_position: 1
-description: "Create the Azure Local deployment service principal for Azure Local automation"
+description: "Create the user-assigned managed identity that runs the Azure Local deployment automation, and attach it to the deployment host"
 category: "Runbook"
-scope: "Service principal creation for Azure Local deployment automation"
-purpose: "Create a dedicated service principal for Azure Local cluster deployment"
+scope: "Managed identity creation for Azure Local deployment automation"
+purpose: "Create a user-assigned managed identity for the deployment automation"
 author: "Azure Local Cloud"
 created: 2026-01-15
 updated: 2026-11-15
@@ -16,25 +16,25 @@ tags:
  - service-principal
  - entra-id
 keywords:
- - service principal
- - sp-azurelocal-deploy
+ - managed-identity
+ - automation-identity
  - app registration
- - deployment SPN
+ - managed-identity
 status: "Active"
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-# Task 01: Create Azure Local Deployment SPN
+# Task 01: Create the Automation Managed Identity
 
 [![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
 
 > **DOCUMENT CATEGORY**: Runbook   
-> **SCOPE**: Service principal creation for Azure Local deployment automation   
-> **PURPOSE**: Create a dedicated service principal for Azure Local cluster deployment   
-> **MASTER REFERENCE**: [Microsoft Learn - Service Principals](https://learn.microsoft.com/en-us/entra/identity-platform/app-objects-and-service-principals)
+> **SCOPE**: Managed identity creation for Azure Local deployment automation   
+> **PURPOSE**: Create the user-assigned managed identity that runs the deployment automation   
+> **MASTER REFERENCE**: [Microsoft Learn - Managed identities for Azure resources](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/overview)
 
 **Status**: Active 
 **Applies To**: Phase 03 — RBAC Permissions 
@@ -44,20 +44,28 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-Create a dedicated service principal (SPN) for Azure Local deployment automation. This SPN is used specifically for Azure Local cluster deployment operations and is separate from any CI/CD service principals.
+Create the **automation identity**: a user-assigned managed identity (`azure.automation_identity`) that runs the ARM template deployment and the toolkit scripts. It has no password and no client secret, so there is nothing to rotate or store in Key Vault.
 
-:::warning Elevated Admin Required
-This task requires **Owner** or **User Access Administrator** permissions at the subscription or tenant level. The deployment SPN cannot be used until RBAC is assigned in Task 02.
+:::info Why not a service principal
+Since release 12.2512 an Azure Local deployment runs as a system-assigned managed identity that Azure Local creates, and Learn names only the deploying user for the role assignments. The earlier deployment service principal (`sp-azurelocal-deploy` with a client secret in Key Vault) is no longer used by this guide, and the toolkit script stops with exit code 2 when `azure.automation_identity.type` is `service_principal`. If a pipeline needs an app registration, the CI/CD bootstrap creates it.
 :::
 
-### Service Principal Details
+:::warning A managed identity signs in only from Azure compute
+A managed identity can obtain a token only from the Azure resource it is **attached to**: an Azure VM, an Automation account, a container app, or another Azure compute resource. It cannot be used from a laptop, an on-premises host or a host in another tenant. Attach it to the host that runs the deployment (for example the management VM of [Phase 04](../phase-04-azure-management-infrastructure/index.mdx)). From any other host, sign in as the deploying user or a member of the deploying group instead.
+:::
+
+:::warning Elevated Admin Required
+Creating the identity needs Managed Identity Contributor (or Contributor) on its resource group. The identity cannot do anything until roles are assigned in Task 02.
+:::
+
+### Identity details
 
 | Attribute | Value |
 |-----------|-------|
-| **Display Name** | `sp-azurelocal-deploy` |
-| **Account Type** | Single tenant |
-| **Purpose** | Azure Local deployment automation |
-| **Secret Expiry** | 12 months (recommended) |
+| **Name** | `azure.automation_identity.name` |
+| **Type** | User-assigned managed identity (`azure.automation_identity.type: managed_identity`) |
+| **Where it lives** | `azure.automation_identity.subscription_id` and `.resource_group`, or `azure.subscription_id` and `azure.resource_group` when they are empty |
+| **Secret** | None |
 
 ---
 
@@ -66,9 +74,8 @@ This task requires **Owner** or **User Access Administrator** permissions at the
 - [ ] Active Azure session with Owner or User Access Administrator role
 - [ ] [Phase 02: Verify Provider Registration](../phase-02-resource-providers/task-02-verify-provider-registration.mdx) completed
 
-:::info SPN May Already Exist
-If the deployment SPN already exists in the target environment, the script detects existing SPNs and prompts before creating a new secret. Enter **n** if the existing secret in the platform Key Vault is still valid.
-:::
+:::info The identity may already exist
+The script is idempotent: it reports an identity of that name that already exists and creates nothing new. Use `-WhatIf` first.
 
 ## Values from infrastructure.yml
 
@@ -89,62 +96,30 @@ The Terraform route (`src/terraform/modules/identity`) also reads `azure.automat
 
 ---
 
-## Create Deployment Service Principal
+## Create the Automation Managed Identity
 
 <Tabs groupId="deployment-method">
 <TabItem value="manual" label="Azure Portal" default>
 
-### 1. Create App Registration
+### 1. Create the managed identity
 
-1. Navigate to **Microsoft Entra ID** → **App registrations**
-2. Click **+ New registration**
-3. Configure:
- - **Name**: `sp-azurelocal-deploy`
- - **Supported account types**: Accounts in this organizational directory only (Single tenant)
- - **Redirect URI**: Leave blank
-4. Click **Register**
+1. In the Azure portal go to **Managed Identities** → **+ Create**
+2. Select the subscription and resource group from `azure.automation_identity` (or `azure.subscription_id` and `azure.resource_group`)
+3. Select the region (`azure.location`) and enter the name from `azure.automation_identity.name`
+4. Click **Review + create**, then **Create**
 
-### 2. Record Application Details
+### 2. Record the identity
 
-After registration, note the following values from the **Overview** page:
+Note the **Client ID** and **Object (principal) ID** from the **Overview** page. They are identifiers, not secrets; nothing goes in Key Vault.
 
-| Value | Store In Key Vault As |
-|-------|-----------------------|
-| Application (client) ID | `sp-azurelocal-deploy-appid` |
-| Directory (tenant) ID | `sp-azurelocal-deploy-tenantid` |
+### 3. Attach it to the deployment host
 
-### 3. Create Client Secret
-
-1. In the app registration, go to **Certificates & secrets**
-2. Click **+ New client secret**
-3. Configure:
- - **Description**: `Azure Local Deployment Automation`
- - **Expires**: 12 months (recommended)
-4. Click **Add**
-5. **Copy the secret value immediately** — it is only shown once
-
-:::danger Copy Secret Now
-The client secret value is only displayed once. Copy it immediately and store it securely. If you lose it, you must create a new secret.
-:::
-
-### 4. Store Credentials in Key Vault
-
-1. Navigate to your platform Key Vault
-2. Go to **Secrets** → **+ Generate/Import**
-3. Create the following secrets:
-
-| Secret Name | Value |
-|-------------|-------|
-| `sp-azurelocal-deploy-appid` | Application (client) ID |
-| `sp-azurelocal-deploy-secret` | Client secret value |
-| `sp-azurelocal-deploy-tenantid` | Directory (tenant) ID |
+On the Azure VM (or other Azure compute) that runs the deployment: **Identity** → **User assigned** → **+ Add** → select the identity. Roles are assigned in [Task 02](./task-02-assign-rbac-roles.mdx).
 
 ### Validation
 
-- [ ] App registration created with name `sp-azurelocal-deploy`
-- [ ] Application ID and Tenant ID recorded
-- [ ] Client secret created and copied
-- [ ] All credentials stored in Key Vault
+- [ ] The managed identity exists with the name in `azure.automation_identity.name`
+- [ ] It is attached to the deployment host
 
 </TabItem>
 <TabItem value="orchestrated" label="Orchestrated Script">
@@ -200,10 +175,9 @@ Works when `azure.automation_identity.type` is `managed_identity`; for `service_
 
 | Issue | Cause | Solution |
 |-------|-------|----------|
-| `Insufficient privileges` | Missing Application Administrator role | Request Entra ID Application Administrator role |
-| `Key Vault access denied` | Missing Key Vault permissions | Assign Key Vault Secrets Officer role |
-| SPN already exists prompt | SPN was previously created | Enter `n` to skip — use existing SPN |
-| Secret not in Key Vault | Storage step was skipped | Re-run script or manually store secrets |
+| `Insufficient privileges` | Missing permission to create a managed identity in the resource group | Managed Identity Contributor (or Contributor) on that resource group |
+| `azure.automation_identity.type` is `service_principal` | The script stops with exit code 2 | Set the type to `managed_identity`; app registrations come from the CI/CD bootstrap |
+| A token cannot be obtained on the host | The identity is not attached to that host, or the host is not Azure compute | Attach it to an Azure VM, or sign in as the deploying user |
 
 ---
 
@@ -220,14 +194,8 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 |----------|-----|------|
 | [Phase 02 — Verify Provider Registration](../phase-02-resource-providers/task-02-verify-provider-registration.mdx) | [Phase 03 — RBAC Permissions](./index.mdx) | [Task 02 — Assign RBAC Roles](./task-02-assign-rbac-roles.mdx) |
 
----
-
-**Version Control**
-- Created: 2026-01-15 by Azure Local Cloud
-- Last Updated: 2026-03-02 by Azure Local Cloud
-- Version: 2.0.0
 - Tags: azure-local, phase-03, service-principal, entra-id
-- Keywords: service principal, sp-azurelocal-deploy, app registration, deployment SPN
+- Keywords: managed identity, automation identity, user-assigned
 - Author: Azure Local Cloud
 
 ---
@@ -236,4 +204,5 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.0.0 | 2026-11-15 | Azure Local Cloud | Corrections: names from the toolkit template, scopes, keys and the Learn-based steps |
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |

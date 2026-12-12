@@ -51,7 +51,7 @@ The management group hierarchy is the backbone of Azure governance — every pol
 - **Lifecycle management** — sandbox and decommissioned MGs for experimentation and teardown
 
 :::info Tenant Root Group vs. Organization Root
-Every Azure tenant has a built-in **Tenant Root Group** that cannot be renamed or deleted. In this task, you create your **organization root management group** (e.g., `cmp-iic-root`) directly beneath it, then build the full hierarchy under that. This keeps your organization's structure cleanly separated from the tenant default.
+Every Azure tenant has a built-in **Tenant Root Group** that cannot be renamed or deleted. In this task, you create your **organization root management group** (e.g., `mg-iic`) directly beneath it, then build the full hierarchy under that. The root is the first entry of `landing_zone.management_groups[]`, with an empty `parent`; the script creates it as the first step, so it does not need to exist beforehand. This keeps your organization's structure cleanly separated from the tenant default.
 :::
 
 ## Management Group Naming
@@ -67,29 +67,31 @@ Management groups have two identifiers:
 
 ```
 Tenant Root Group
-└── cmp-iic-root # already exists
- ├── cmp-platform-iic # Platform Services
- │ ├── cmp-platform-identity-iic # Identity
- │ ├── cmp-platform-management-iic # Management
- │ └── cmp-platform-connectivity-iic # Connectivity
- ├── cmp-landing-zones-iic # Landing Zones
- │ ├── cmp-lz-corp-iic # Corp Landing Zone
- │ └── cmp-lz-online-iic # Online Landing Zone
- ├── cmp-sandbox-iic # Sandbox
- └── cmp-decommissioned-iic # Decommissioned
+└── mg-iic                        # Organization root: an entry of its own, empty parent
+    ├── mg-iic-platform           # Platform
+    │   ├── mg-iic-identity       #   Identity
+    │   ├── mg-iic-connectivity   #   Connectivity
+    │   ├── mg-iic-management     #   Management
+    │   └── mg-iic-security       #   Security
+    ├── mg-iic-landing-zones      # Landing zones
+    │   ├── mg-iic-local          #   Local: Azure Local clusters
+    │   ├── mg-iic-corp           #   Corp workloads
+    │   └── mg-iic-online         #   Online workloads
+    ├── mg-iic-sandbox            # Sandbox
+    └── mg-iic-decommissioned     # Decommissioned
 ```
 
 ### Complete Hierarchy Table
 
 | Level | Display Name | MG ID (IIC) | Config Path |
 |:-----:|---|---|---|
-| 1 | IIC Root | `cmp-iic-root` | `landing_zone.management_groups[].parent` |
-| 2 | Platform | `cmp-platform-iic` | `landing_zone.management_groups[].name` |
-| 3 | Platform — Identity | `cmp-platform-identity-iic` | `landing_zone.management_groups[].name` |
-| 3 | Platform — Management | `cmp-platform-management-iic` | `landing_zone.management_groups[].name` |
-| 3 | Platform — Connectivity | `cmp-platform-connectivity-iic` | `landing_zone.management_groups[].name` |
-| 2 | Landing Zones | `cmp-landing-zones-iic` | `landing_zone.management_groups[].name` |
-| 3 | Corp Landing Zone | `cmp-lz-corp-iic` | `landing_zone.management_groups[].name` |
+| 1 | IIC Root | `mg-iic` | `landing_zone.management_groups[]` (its own entry, empty `parent`, `role: root`) |
+| 2 | Platform | `mg-iic-platform` | `landing_zone.management_groups[].name` |
+| 3 | Platform — Identity | `mg-iic-identity` | `landing_zone.management_groups[].name` |
+| 3 | Platform — Management | `mg-iic-management` | `landing_zone.management_groups[].name` |
+| 3 | Platform — Connectivity | `mg-iic-connectivity` | `landing_zone.management_groups[].name` |
+| 2 | Landing Zones | `mg-iic-landing-zones` | `landing_zone.management_groups[].name` |
+| 3 | Corp Landing Zone | `mg-iic-local` | `landing_zone.management_groups[].name` |
 | 3 | Online Landing Zone | `cmp-lz-online-iic` | `landing_zone.management_groups[].name` |
 | 2 | Sandbox | `cmp-sandbox-iic` | `landing_zone.management_groups[].name` |
 | 2 | Decommissioned | `cmp-decommissioned-iic` | `landing_zone.management_groups[].name` |
@@ -112,7 +114,10 @@ azure.tenant_id                                 the tenant the sign-in must belo
 landing_zone.management_groups[].name           the management group id
 landing_zone.management_groups[].display_name   the display name (default: the name)
 landing_zone.management_groups[].parent         the name of the parent entry; empty for the tenant root
+landing_zone.management_groups[].role           which group of the fixed hierarchy the entry is (root, platform, identity, connectivity, management, security, landing_zones, ...); read by the Terraform variable generator only, not by Deploy-ManagementGroups.ps1
 ```
+
+**The organization root is an entry of its own.** `Deploy-ManagementGroups.ps1` needs the root (`mg-iic` in the example) as the first entry of `landing_zone.management_groups[]` with an **empty `parent`**; every other entry names its parent. A root that is only named as someone's `parent` is not created, and the deployment of its children fails.
 
 `Set-ManagementGroupDisplayNames.ps1`:
 
@@ -147,16 +152,16 @@ An entry of `landing_zone.management_groups` that is not a map stops `Set-Manage
 
  | Field | Value | Config Path |
  |-------|-------|-------------|
- | MG ID | `cmp-platform-iic` | `landing_zone.management_groups[].name` |
+ | MG ID | `mg-iic-platform` | `landing_zone.management_groups[].name` |
  | Display Name | `Platform` | `landing_zone.management_groups[].display_name` |
 
  - Select the platform MG → **+ Add management group** for each child:
 
  | MG ID | Display Name | Config Path |
  |-------|---|---|
- | `cmp-platform-identity-iic` | `Platform — Identity` | `landing_zone.management_groups[]` |
- | `cmp-platform-management-iic` | `Platform — Management` | `landing_zone.management_groups[]` |
- | `cmp-platform-connectivity-iic` | `Platform — Connectivity` | `landing_zone.management_groups[]` |
+ | `mg-iic-identity` | `Platform — Identity` | `landing_zone.management_groups[]` |
+ | `mg-iic-management` | `Platform — Management` | `landing_zone.management_groups[]` |
+ | `mg-iic-connectivity` | `Platform — Connectivity` | `landing_zone.management_groups[]` |
 
 3. **Create Landing Zone Management Groups**:
  - Select root MG → **+ Add management group**
@@ -164,14 +169,14 @@ An entry of `landing_zone.management_groups` that is not a map stops `Set-Manage
 
  | Field | Value | Config Path |
  |-------|-------|-------------|
- | MG ID | `cmp-landing-zones-iic` | `landing_zone.management_groups[].name` |
+ | MG ID | `mg-iic-landing-zones` | `landing_zone.management_groups[].name` |
  | Display Name | `Landing Zones` | `landing_zone.management_groups[].display_name` |
 
  - Select the landing zones MG → **+ Add management group** for each child:
 
  | MG ID | Display Name | Config Path |
  |-------|---|---|
- | `cmp-lz-corp-iic` | `Corp Landing Zone` | `landing_zone.management_groups[]` |
+ | `mg-iic-local` | `Corp Landing Zone` | `landing_zone.management_groups[]` |
  | `cmp-lz-online-iic` | `Online Landing Zone` | `landing_zone.management_groups[]` |
 
 4. **Create Auxiliary Management Groups**:
@@ -286,12 +291,6 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 |----------|-----|------|
 | [Full Deployment Overview](./index.mdx) | [Full Deployment Overview](./index.mdx) | [Task 02 — Create Subscriptions](./task-02-create-subscriptions.mdx) |
 
----
-
-**Version Control**
-- Created: 2026-01-15 by Hybrid Cloud Solutions
-- Last Updated: 2026-03-19 by Hybrid Cloud Solutions
-- Version: 3.0.0
 
 ---
 
@@ -299,4 +298,5 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 3.0.0 | 2026-11-15 | Azure Local Cloud | Corrections: names from the toolkit template, scopes, keys and the Learn-based steps |
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |

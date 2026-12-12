@@ -2,10 +2,10 @@
 title: "Task 02: Assign RBAC Roles"
 sidebar_label: "Task 02: Assign RBAC Roles"
 sidebar_position: 2
-description: "Assign required RBAC roles to the deployment service principal and deployment user for Azure Local"
+description: "Assign the Learn role set for Azure Local deployment, at the cluster resource group, to the deploying user or group and the automation managed identity"
 category: "Runbook"
 scope: "RBAC role assignment for Azure Local deployment identities"
-purpose: "Assign required roles to the deployment SPN and deployment user at subscription and resource group scope"
+purpose: "Assign the required roles to the deploying user or group and the automation identity at the cluster resource group"
 author: "Azure Local Cloud"
 created: 2026-01-15
 updated: 2026-11-15
@@ -18,7 +18,7 @@ tags:
 keywords:
  - RBAC
  - role assignment
- - sp-azurelocal-deploy
+ - automation-identity
  - Contributor
  - Azure Stack HCI Administrator
 status: "Active"
@@ -34,7 +34,7 @@ import TabItem from '@theme/TabItem';
 
 > **DOCUMENT CATEGORY**: Runbook   
 > **SCOPE**: RBAC role assignment for Azure Local deployment identities   
-> **PURPOSE**: Assign required roles to the deployment SPN and deployment user at subscription and resource group scope   
+> **PURPOSE**: Assign the required roles to the deploying user or group and the automation identity at the cluster resource group   
 > **MASTER REFERENCE**: [Microsoft Learn - Assign Azure Roles](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-portal)
 
 **Status**: Active 
@@ -45,10 +45,10 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-Assign the required RBAC roles to the Azure Local deployment service principal and deployment user. This is the **Permission Transition Point** — after completion, the deployment SPN has sufficient permissions for all subsequent phases.
+Assign the roles Learn requires for an Azure Local deployment, at the **resource group that holds the machines** (`azure.resource_group`), to the **deploying user or group** and to the **automation managed identity**. This is the **Permission Transition Point**: after it, the later phases need no elevated admin.
 
 :::warning Last Step Requiring Elevated Admin
-After assigning these roles, the deployment SPN will have sufficient permissions for all subsequent deployment phases. No further elevated admin access is required.
+After these roles are assigned, the deploying identities have sufficient permissions for the later phases. No further elevated admin access is required.
 :::
 
 ---
@@ -56,7 +56,8 @@ After assigning these roles, the deployment SPN will have sufficient permissions
 ## Prerequisites
 
 - [ ] Active Azure session with Owner or User Access Administrator role at subscription level
-- [ ] [Task 01: Create Deployment SPN](./task-01-create-azure-local-deployment-spn.mdx) completed — `sp-azurelocal-deploy` exists in Entra ID
+- [ ] [Task 01: Create the Automation Managed Identity](./task-01-create-azure-local-deployment-spn.mdx) completed (or a decision not to use one)
+- [ ] Microsoft Graph and Az modules for the group scripts: `Connect-MgGraph -Scopes Group.ReadWrite.All` and the `Az.Resources` module (the portal route needs neither)
 - [ ] Subscription ID confirmed in `infrastructure.yml` → `azure.subscription_id`
 - [ ] Cluster resource group confirmed in `infrastructure.yml` → `azure.resource_group`
 
@@ -86,16 +87,39 @@ identity.entra.groups[].scope          where to assign them (optional)
 
 ---
 
-## Section 1: Assign RBAC Roles to Service Principal
+## Section 1: Roles for the deploying user or group
 
-Assign the required RBAC roles to the deployment service principal created in Task 01. This enables automated deployments using the SPN credentials.
+Assign the six roles below to the user or Entra group that deploys Azure Local, at the cluster resource group. A group is the recommended route: put the deployers in it.
+
+:::info When is `identity.entra.groups` needed?
+Only when this deployment creates and uses its own per-cluster groups. An estate that grants operator access through groups at a higher scope (for example the tenant root management group) has no per-cluster groups. In that case leave `identity.entra.groups` out and skip the two group scripts: they stop with exit code 2 ("identity.entra.groups is empty") and cannot pass. Assign the roles in the portal instead, or at the higher scope.
+:::
+
+A recommended `identity.entra.groups` example (the scripts assign the roles each group lists, at `azure.subscription_id` / `azure.resource_group` unless the entry has its own `scope`):
+
+```yaml
+identity:
+  entra:
+    groups:
+      - name: "grp-azl-deployers"
+        purpose: "Deploy and update Azure Local"
+        roles:
+          - "Azure Stack HCI Administrator"
+          - "Reader"
+          - "Key Vault Data Access Administrator"
+          - "Key Vault Secrets Officer"
+          - "Key Vault Contributor"
+          - "Storage Account Contributor"
+```
+
+The group scripts add no members. Add the deploying users to the group yourself.
 
 <Tabs groupId="deployment-method">
 <TabItem value="manual" label="Azure Portal" default>
 
-### 1. Navigate to Subscription IAM
+### 1. Open the cluster resource group's IAM
 
-1. Go to **Subscriptions** → Select your Azure Local subscription
+1. Go to **Resource groups** → select the cluster resource group (`azure.resource_group`)
 2. Click **Access control (IAM)**
 
 ### 2. Add Role Assignments
@@ -103,55 +127,36 @@ Assign the required RBAC roles to the deployment service principal created in Ta
 For each role, repeat the following:
 
 1. Click **+ Add** → **Add role assignment**
-2. In the **Role** tab — search for and select the role, then click **Next**
-3. In the **Members** tab:
- - Select **User, group, or service principal**
- - Click **+ Select members**
- - Search for `sp-azurelocal-deploy`
- - Select the service principal → Click **Select**
+2. In the **Role** tab, search for and select the role, then click **Next**
+3. In the **Members** tab select **User, group, or service principal**, then **+ Select members**, and pick the deploying **group** (or user)
 4. Click **Review + assign**
 
 ### 3. Required Role Assignments
 
-Assign all of the following roles to `sp-azurelocal-deploy`:
-
-**Subscription-level roles:**
-
-| Role | Purpose |
+| Role | Purpose (Learn: Assign required permissions for Azure Local deployment) |
 |------|---------|
-| `Contributor` | Create and manage resources |
-| `User Access Administrator` | Assign RBAC to other identities |
-| `Azure Stack HCI Administrator` | Azure Local cluster management |
-| `Reader` | View resources |
-
-**Resource group-level roles** (at the Azure Local cluster resource group, e.g., `rg-c01-azl-eus-01`):
-
-| Role | Purpose |
-|------|---------|
-| `Key Vault Data Access Administrator` | Manage data plane permissions to deployment Key Vault |
-| `Key Vault Secrets Officer` | Read and write secrets in deployment Key Vault |
-| `Key Vault Contributor` | Create and manage Key Vault resources for deployment |
-| `Storage Account Contributor` | Create storage accounts for deployment |
-| `Azure Connected Machine Onboarding` | Register machines with Azure Arc |
-| `Azure Connected Machine Resource Administrator` | Manage Arc-enabled machine resources |
+| `Azure Stack HCI Administrator` | Manage Azure Local cluster resources |
+| `Reader` | View the resources |
+| `Key Vault Data Access Administrator` | Manage data plane permissions to the deployment Key Vault |
+| `Key Vault Secrets Officer` | Read and write secrets in the deployment Key Vault |
+| `Key Vault Contributor` | Create the deployment Key Vault |
+| `Storage Account Contributor` | Create the storage account used for deployment |
 
 :::warning Scope Is the Azure Local Cluster Resource Group
-All resource group-level roles **MUST** be assigned at the cluster resource group:
+Assign all six at the cluster resource group:
 
 ```
 /subscriptions/<subscription-id>/resourceGroups/<cluster-resource-group>
 ```
 
-Example: `/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-c01-azl-eus-01`
-
-Do **NOT** assign these to the platform Key Vault resource group.
+Do **NOT** assign them at the subscription, and not on the platform Key Vault resource group. The Arc onboarding roles (`Azure Connected Machine Onboarding`, `Azure Connected Machine Resource Administrator`) belong to the Arc registration step, and simplified provisioning needs Owner (or Contributor plus Role Based Access Control Administrator) on the provisioning resource group.
 :::
 
 ### Validation
 
 1. Go to **Access control (IAM)** → **Role assignments**
-2. Filter by the service principal name
-3. Verify all 10 roles are listed
+2. Filter by the group name
+3. Verify all six roles are listed
 
 </TabItem>
 <TabItem value="orchestrated" label="Orchestrated Script">
@@ -210,86 +215,15 @@ Azure side only. The first script adds no members. The second never removes a ro
 
 ---
 
-## Section 2: Assign RBAC Roles to Deployment User
+## Section 2: Roles for the automation managed identity
 
-If a human user will perform portal-based deployments (in addition to or instead of the SPN), assign the same roles to their user account.
+The automation identity ([Task 01](./task-01-create-azure-local-deployment-spn.mdx)) runs the ARM template deployment and the toolkit scripts. Give it the roles that work needs on the **cluster resource group**: at least `Contributor`, plus `User Access Administrator` only if the automation itself must assign roles. The deploying user's six roles above are the Learn set; for the identity, grant only what its automation does.
 
-<Tabs groupId="deployment-method">
-<TabItem value="manual" label="Azure Portal" default>
+1. Go to the cluster resource group → **Access control (IAM)** → **+ Add** → **Add role assignment**
+2. Select the role, then **Members** → **Managed identity** → **+ Select members** → **User-assigned managed identity** → pick the automation identity
+3. **Review + assign**
 
-### 1. Navigate to Subscription IAM
-
-1. Go to **Subscriptions** → Select your Azure Local subscription
-2. Click **Access control (IAM)**
-
-### 2. Add Role Assignments
-
-For each role, repeat the same process as Section 1, but search for the **deployment user's name or email** instead of the service principal.
-
-### 3. Required Role Assignments
-
-Assign the same 10 roles listed in Section 1 (4 subscription-level + 6 resource group-level) to the deployment user.
-
-### Validation
-
-1. Go to **Access control (IAM)** → **Role assignments**
-2. Filter by the user's name
-3. Verify all 10 roles are listed
-
-</TabItem>
-<TabItem value="orchestrated" label="Orchestrated Script">
-
-### PowerShell
-
-> **When to use**: Run the task from a management workstation or a pipeline. The script reads `infrastructure.yml` and carries no values of its own.
-
-#### Script
-
-| Script | What it does |
-|---|---|
-| `scripts/deploy/02-azure-foundation/phase-03-rbac-permissions/task-02-assign-rbac-roles/powershell/New-EntraSecurityGroups.ps1` | Creates the Microsoft Entra security groups that identity.entra.groups of infrastructure.yml lists. Supports `-WhatIf`. |
-| `scripts/deploy/02-azure-foundation/phase-03-rbac-permissions/task-02-assign-rbac-roles/powershell/Set-EntraGroupRoleAssignments.ps1` | Assigns the Azure roles that identity.entra.groups of infrastructure.yml gives each Microsoft Entra group, at the scope it names. Supports `-WhatIf`. |
-
-Requires: PowerShell 7; modules Az.Accounts, Az.KeyVault, powershell-yaml.
-
-#### Run
-
-```powershell
-./New-EntraSecurityGroups.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
-
-./Set-EntraGroupRoleAssignments.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
-```
-
-</TabItem>
-<TabItem value="azure-cli" label="Azure CLI">
-
-### Azure CLI
-
-> **When to use**: Run the task from a host that has the Azure CLI and not the Az PowerShell modules. The script is PowerShell 7 that calls `az`; it reads `infrastructure.yml` and carries no values of its own.
-
-#### Script
-
-| Script | What it does |
-|---|---|
-| `scripts/deploy/02-azure-foundation/phase-03-rbac-permissions/task-02-assign-rbac-roles/azurecli/New-EntraSecurityGroups.azcli.ps1` | Creates the Microsoft Entra security groups that identity.entra.groups of infrastructure.yml lists, with the Azure CLI. Supports `-WhatIf`. |
-| `scripts/deploy/02-azure-foundation/phase-03-rbac-permissions/task-02-assign-rbac-roles/azurecli/Set-EntraGroupRoleAssignments.azcli.ps1` | Assigns the Azure roles that identity.entra.groups of infrastructure.yml gives each Microsoft Entra group, at the scope it names, with the Azure CLI. Supports `-WhatIf`. |
-
-Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`.
-
-Azure side only. The first script adds no members. The second never removes a role assignment, and a role held at a higher scope does not count: it assigns the role at the scope the file names. `Owner` and `User Access Administrator` let the group grant access to others, so review the file before you run it. You need a role that can write role assignments at each scope, and permission to read groups.
-
-#### Run
-
-```powershell
-./New-EntraSecurityGroups.azcli.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
-./New-EntraSecurityGroups.azcli.ps1 -InfrastructureFile ./infrastructure.yml
-
-./Set-EntraGroupRoleAssignments.azcli.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
-./Set-EntraGroupRoleAssignments.azcli.ps1 -InfrastructureFile ./infrastructure.yml
-```
-
-</TabItem>
-</Tabs>
+The group scripts do not assign roles to a managed identity. Use the portal, or the Terraform route, which reads `azure.automation_identity.resource_group_roles[]`.
 
 ---
 
@@ -299,7 +233,7 @@ Azure side only. The first script adds no members. The second never removes a ro
 |-------|-------|----------|
 | `Authorization failed` | Insufficient permissions to assign roles | Requires Owner or User Access Administrator |
 | `Role definition not found` | Role name typo | Verify role name with `Get-AzRoleDefinition` |
-| `Principal does not exist` | SPN or user not found | Verify SPN was created in Task 01 |
+| `Principal does not exist` | Group, user or identity not found | Verify the group exists (group script) or the identity was created in Task 01 |
 | `Role assignment already exists` | Role previously assigned | Safe to ignore — script handles idempotently |
 
 ---
@@ -315,16 +249,10 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 | Previous | Up | Next |
 |----------|-----|------|
-| [Task 01 — Create Deployment SPN](./task-01-create-azure-local-deployment-spn.mdx) | [Phase 03 — RBAC Permissions](./index.mdx) | [Phase 04 — Azure Management Infrastructure](../phase-04-azure-management-infrastructure/index.mdx) |
+| [Task 01 — Create the Automation Managed Identity](./task-01-create-azure-local-deployment-spn.mdx) | [Phase 03 — RBAC Permissions](./index.mdx) | [Phase 04 — Azure Management Infrastructure](../phase-04-azure-management-infrastructure/index.mdx) |
 
----
-
-**Version Control**
-- Created: 2026-01-15 by Azure Local Cloud
-- Last Updated: 2026-03-02 by Azure Local Cloud
-- Version: 2.0.0
 - Tags: azure-local, phase-03, rbac, role-assignment
-- Keywords: RBAC, role assignment, sp-azurelocal-deploy, Contributor, Azure Stack HCI Administrator
+- Keywords: RBAC, role assignment, managed identity, Azure Stack HCI Administrator
 - Author: Azure Local Cloud
 
 ---
@@ -333,4 +261,5 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.0.0 | 2026-11-15 | Azure Local Cloud | Corrections: names from the toolkit template, scopes, keys and the Learn-based steps |
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |

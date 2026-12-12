@@ -2,10 +2,10 @@
 title: "Phase 03: RBAC Permissions"
 sidebar_label: "Phase 03: RBAC Permissions"
 sidebar_position: 3
-description: "Configure RBAC permissions and create deployment service principal for Azure Local"
+description: "Assign the Azure RBAC roles for Azure Local deployment to the deploying user or group, and create the automation managed identity"
 category: "RUNBOOK"
 scope: "Role-based access control configuration for Azure Local deployment"
-purpose: "Create deployment SPN and assign required RBAC roles"
+purpose: "Create the automation managed identity and assign the required RBAC roles"
 author: "Azure Local Cloud"
 created: 2026-01-15
 updated: 2026-03-02
@@ -18,8 +18,8 @@ tags:
 keywords:
  - RBAC
  - role assignment
- - service principal
- - sp-azurelocal-deploy
+ - managed-identity
+ - automation-identity
 status: "approved"
 ---
 
@@ -30,7 +30,7 @@ status: "approved"
 
 > **DOCUMENT CATEGORY**: Runbook   
 > **SCOPE**: Role-based access control configuration for Azure Local deployment   
-> **PURPOSE**: Create deployment SPN and assign required RBAC roles   
+> **PURPOSE**: Create the automation managed identity and assign the required RBAC roles   
 > **MASTER REFERENCE**: [Microsoft Learn - Azure RBAC](https://learn.microsoft.com/en-us/azure/role-based-access-control/overview)
 
 **Status**: Active 
@@ -41,7 +41,7 @@ status: "approved"
 
 ## Table of Contents
 
-- [Task 01 — Create Azure Local Deployment SPN](./task-01-create-azure-local-deployment-spn.mdx)
+- [Task 01 — Create the Automation Managed Identity](./task-01-create-azure-local-deployment-spn.mdx)
 - [Task 02 — Assign RBAC Roles](./task-02-assign-rbac-roles.mdx)
 
 ---
@@ -50,42 +50,42 @@ status: "approved"
 
 ### Objective
 
-Configure Role-Based Access Control (RBAC) permissions required for Azure Local deployment by creating a dedicated service principal and assigning the required roles for both portal-based and ARM template deployments.
+Give the identities that deploy Azure Local the roles Learn requires, at the right scope. Since release 12.2512 a deployment runs as a **system-assigned managed identity** created by Azure Local, and Learn names only the **deploying user** for the role assignments. This phase therefore covers: the deploying user or group (Task 02), and the **automation identity**, a user-assigned managed identity (`azure.automation_identity`) that the toolkit scripts and the ARM template deployment run as (Task 01). It no longer creates a deployment service principal or a client secret.
 
 ### Prerequisites
 
 :::info Azure Authentication Required
 Before running any scripts in this phase, ensure you have an authenticated Azure session.
-See Authentication & Session Setup for options including Azure PowerShell, Azure CLI, and service principal authentication.
+See [Authentication & Session Setup](../../05-authentication.mdx) for options including Azure PowerShell and Azure CLI. The scripts here sign in as you, so you need an **Az PowerShell** (or Azure CLI) sign-in to the tenant.
 :::
 
 | Prerequisite | Details |
 |-------------|---------|
-| **Run As** | User Access Administrator at subscription level |
+| **Run As** | User Access Administrator (or Owner) at the cluster resource group, or higher |
 | **Prior Phase** | [Phase 02: Resource Providers](../phase-02-resource-providers/) completed |
 | **Azure Session** | Authenticated with Owner or User Access Administrator role |
 
 :::warning This Phase Enables the Permission Transition
-**Task 02** is the **Permission Transition Point**. After completing Task 02, the deployment SPN and deployment user will have the required RBAC roles. All subsequent phases can use deployment credentials instead of elevated admin.
+**Task 02** is the **Permission Transition Point**. After it, the deploying user or group and the automation identity have the required roles at the cluster resource group, and the later phases can run without elevated admin.
 :::
 
 ### Tasks
 
 | Task | Description | Duration | Run As |
 |------|-------------|----------|--------|
-| [Task 01: Create Deployment SPN](./task-01-create-azure-local-deployment-spn) | Create service principal for deployment automation | 10–15 min | Elevated Admin |
-| [Task 02: Assign RBAC Roles](./task-02-assign-rbac-roles) | Assign required roles to SPN and deployment user | 5–10 min | Elevated Admin |
+| [Task 01: Create the Automation Managed Identity](./task-01-create-azure-local-deployment-spn) | Create the user-assigned managed identity that runs the deployment automation | 10–15 min | Elevated Admin |
+| [Task 02: Assign RBAC Roles](./task-02-assign-rbac-roles) | Assign the Learn role set at the cluster resource group to the deploying user or group and the automation identity | 5–10 min | Elevated Admin |
 
 ### Validation
 
-- [ ] Deployment service principal `sp-azurelocal-deploy` created in Entra ID
-- [ ] Service principal credentials stored in platform Key Vault
-- [ ] Subscription-level roles assigned: Contributor, User Access Administrator, Azure Stack HCI Administrator, Reader
-- [ ] Resource group-level roles assigned at cluster RG: Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, Storage Account Contributor, Azure Connected Machine Onboarding, Azure Connected Machine Resource Administrator
+- [ ] The automation managed identity exists (`azure.automation_identity.name`)
+- [ ] The deploying user or group has the six roles below at the cluster resource group
+- [ ] The automation identity has the roles it needs at the cluster resource group
+- [ ] Simplified provisioning only: the provisioning roles are assigned on the provisioning resource group
 
 ### Outcome
 
-Deployment service principal exists with all required RBAC permissions. All subsequent phases can authenticate using the deployment SPN instead of elevated admin credentials.
+The deploying identities hold the Learn role set at the cluster resource group, and the automation managed identity exists and is attached to the host that runs the deployment. No service principal secret is created.
 
 ---
 
@@ -93,27 +93,26 @@ Deployment service principal exists with all required RBAC permissions. All subs
 
 Azure Local deployment requires specific RBAC roles regardless of the deployment method. These roles enable Arc-enablement of machines, resource management, and Azure Local cluster operations.
 
-### Subscription-Level Roles
+### Roles for the deploying user or group
 
-| Role | Purpose |
+Learn ([Assign required permissions for Azure Local deployment](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-arc-register-server-permissions?view=azloc-2611)) assigns the deployment roles at the **resource group that holds the machines**, not at the subscription. Nothing in the deployment needs subscription-wide rights.
+
+| Role | Purpose (Learn: Assign required permissions for Azure Local deployment) |
 |------|---------|
-| `Contributor` | Create and manage Azure resources |
-| `User Access Administrator` | Manage RBAC role assignments |
 | `Azure Stack HCI Administrator` | Manage Azure Local cluster resources |
-| `Reader` | View Azure resources and configurations |
+| `Reader` | View the resources |
+| `Key Vault Data Access Administrator` | Manage data plane permissions to the deployment Key Vault |
+| `Key Vault Secrets Officer` | Read and write secrets in the deployment Key Vault |
+| `Key Vault Contributor` | Create the deployment Key Vault |
+| `Storage Account Contributor` | Create the storage account used for deployment |
 
-### Resource Group-Level Roles
+### Roles for whoever registers the machines with Arc
 
-These roles are assigned at the **Azure Local cluster resource group** (e.g., `rg-c01-azl-eus-01`), **not** the platform Key Vault resource group.
+`Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator`, on the same resource group (or Owner of it). These belong to the Arc registration step ([Part 4, Phase 04](../../04-cluster-deployment/phase-04-arc-registration/index.mdx)), not to the deployment identity. With **simplified machine provisioning (ZTP)** the deployment identity registers no machines, so it does not need them (Contributor already covers the Arc machine writes).
 
-| Role | Purpose |
-|------|---------|
-| `Key Vault Data Access Administrator` | Manage data plane permissions to deployment Key Vault |
-| `Key Vault Secrets Officer` | Read and write secrets in deployment Key Vault |
-| `Key Vault Contributor` | Create and manage Key Vault resources |
-| `Storage Account Contributor` | Create storage accounts for deployment |
-| `Azure Connected Machine Onboarding` | Register machines with Azure Arc |
-| `Azure Connected Machine Resource Administrator` | Manage Arc-enabled machine resources |
+### Roles for simplified machine provisioning
+
+Owner, or Contributor plus Role Based Access Control Administrator, on the **provisioning resource group** (the site's resource group), for the identity that runs the provisioning.
 
 :::warning Scope Is the Azure Local Cluster Resource Group
 All resource group-level roles **MUST** be assigned at the cluster resource group:
@@ -125,7 +124,7 @@ All resource group-level roles **MUST** be assigned at the cluster resource grou
 Example:
 
 ```
-/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-c01-azl-eus-01
+/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-iic-azl-01
 ```
 :::
 
@@ -133,21 +132,19 @@ Example:
 
 ## IIC Example — Config Values
 
-The following values from `infrastructure.yml` are used during this phase:
+The keys of `infrastructure.yml` used during this phase (names are the toolkit template's example names):
 
 ```yaml title="infrastructure.yml (IIC example)"
 azure:
- tenant_id: "00000000-0000-0000-0000-000000000000"
- subscriptions:
- lab:
- id: "00000000-0000-0000-0000-000000000000"
- name: "iic-lz-azurelocal-001"
-
-azure_resources:
- resource_group_name: "rg-c01-azl-eus-01"
-
-service_principal:
- name: "sp-azurelocal-deploy"
+  tenant_id: "<tenant-id>"
+  subscription_id: "<azure-local-subscription-id>"
+  resource_group: "rg-iic-azl-01"
+  automation_identity:
+    type: managed_identity
+    name: "id-iic-automation-01"
+identity:
+  entra:
+    groups: []   # optional, see Task 02
 ```
 
 ---
@@ -158,12 +155,6 @@ service_principal:
 |----------|-----|------|
 | [Phase 02 — Resource Providers](../phase-02-resource-providers/) | [Azure Foundation Index](../index.mdx) | [Phase 04 — Azure Management Infrastructure](../phase-04-azure-management-infrastructure/) |
 
----
-
-**Version Control**
-- Created: 2026-01-15 by Azure Local Cloud
-- Last Updated: 2026-03-02 by Azure Local Cloud
-- Version: 2.0.0
 - Tags: azure-local, phase-03, rbac, service-principal
-- Keywords: RBAC, role assignment, service principal, sp-azurelocal-deploy
+- Keywords: RBAC, role assignment, managed identity
 - Author: Azure Local Cloud
