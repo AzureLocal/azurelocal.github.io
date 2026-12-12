@@ -83,7 +83,13 @@ The Boot stage works around several iDRAC 7.30 behaviors, such as the `InsertMed
 | Management host | Azure | HTTPS | Azure Resource Manager, Key Vault, downloads |
 | Machine | Azure | HTTPS | Call-home, OS download, Arc registration. See [Azure Local firewall requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611). |
 
+### Switch-port requirement during provisioning
+
+ZTP sets the management VLAN **on the host** in the Device stage and configures **no switch port**. Before that, the maintenance environment boots on the management port and needs **DHCP** to reach Azure and the Device API. So the switch port must carry the management network **untagged** (an access port, or a trunk with the management VLAN as the **native** VLAN) during provisioning. A **tagged-only** management VLAN (a trunk with no native VLAN) blocks it: the machine gets no address and never calls home. If your design needs a tagged-only trunk, plan the provisioning port separately and confirm the supported alternative with the owner before the run (this has not yet been verified on hardware). See Learn's [Simplified machine provisioning](https://learn.microsoft.com/en-us/azure/azure-local/deploy/simplified-machine-provisioning?view=azloc-2611) prerequisites for the network requirements. The same applies to the DHCP scope or reservation on that VLAN (see [Phase 03 Task 03](../../../../03-onprem-readiness/phase-03-network-infrastructure/task-03-firewall-endpoint-verification.mdx)).
+
 The BMC-to-host path is the one people miss. The direction matters: the BMC connects out to the host, so no inbound port is needed on the BMC. The Boot stage creates a firewall rule on the host that allows inbound TCP 445 only from the BMC addresses, and the share uses a dedicated local account. If a firewall between the BMC network and the host blocks the connection, the BMC can't read the image and the machine never boots the maintenance environment.
+
+**Check the path before the run.** From the site firewall, or from a BMC (for example a Redfish or iDRAC network test), confirm there is a route and TCP 445 from the BMC subnet to the host that serves the share. The host must be on a path the site **routes back to**: its management network, a point-to-site address, or the site itself. A host reached through a translating hub firewall (one-way NAT) cannot serve the share, because the BMC's connection to it never completes. Without this check the failure first shows at the Boot stage, on the hardware.
 
 You can check endpoint and network readiness before the first run with [azurelocal-beacon](https://azurelocal.cloud/azurelocal-beacon/).
 
@@ -124,9 +130,10 @@ The host can be a dedicated server, a VM on the management network, or a self-ho
 - [ ] `Microsoft.DeviceOnboarding/AzureLocalZTP` registered and the resource providers registered
 - [ ] The operator identity holds the required roles on the resource group
 - [ ] The administrator, BMC and deployment administrator secrets exist in Key Vault
-- [ ] The management host can reach every BMC on TCP 443, and every BMC can reach the host on TCP 445
+- [ ] The management host can reach every BMC on TCP 443, and every BMC can reach the host on TCP 445 (checked from the BMC subnet before the run, and the host is on a path the site routes back to)
+- [ ] The management switch port carries the management network untagged (or as the native VLAN) during provisioning, and DHCP is available on it
 - [ ] The management host runs Windows with PowerShell 7, elevated, signed in to Azure
-- [ ] The OEM SBE package (three files) is downloaded and available on a share the automation can read. the ZTP side-load stage, the OS configuration run and the later cluster update need it
+- [ ] The OEM SBE package (three files) is downloaded and available on a share the automation can read. The ZTP side-load stage, the OS configuration run and the later cluster update need it
 
 ---
 
