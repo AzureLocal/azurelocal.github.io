@@ -1,0 +1,170 @@
+---
+title: "Task 10a: Stage the SBE and OEM Drivers"
+sidebar_label: "Task 10a: SBE and OEM Drivers"
+sidebar_position: 10.5
+description: "Put the OEM's Solution Builder Extension package in C:\\SBE on every node and install the OEM network drivers from it, before cluster Validate. Check first, copy only what is missing; not needed for an OEM image that already carries both."
+category: "Runbook"
+scope: Staging the OEM SBE package and installing the OEM network drivers
+purpose: Make sure every node has the SBE package in C:\SBE with a matching hash and the OEM network drivers installed, for the Microsoft ISO route and the simplified provisioning route
+author: Azure Local Cloud
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags:
+  - azure-local
+  - os-configuration
+  - sbe
+  - drivers
+keywords:
+  - SBE
+  - Solution Builder Extension
+  - OEM drivers
+  - hardware.sbe.delivery
+  - winrm_copy
+  - node_pull
+status: "Active"
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Task 10a: Stage the SBE and OEM Drivers
+
+:::tip The automated run does this task for you
+The [automated OS configuration run](../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx) covers this task in its **Sbe** and **Drivers** steps. It checks each node first and copies only the files that are missing or wrong, then installs the OEM drivers from the package in the pass after it lands. See [the SBE delivery route](../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx#the-sbe-delivery-route) and [how the run works](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx).
+:::
+
+:::info Which route needs this task
+| Route | This task |
+|-------|-----------|
+| **OEM image** | **Check only.** The SBE and the drivers are in the image. Confirm the files are in `C:\SBE` and no physical adapter uses a Microsoft inbox driver |
+| **Microsoft ISO** | **Do.** The plain ISO ships with neither |
+| **Simplified provisioning (ZTP)** | **Verify, and do what is missing.** The machine starts with inbox drivers. The SBE is side-loaded in a ZTP stage and checked again by the OS configuration SBE step, which copies only if the files are missing. The drivers still install from the SBE |
+:::
+
+## Overview
+
+Learn says to install the OEM's drivers and firmware, and to place the SBE in `C:\SBE` on each machine, before cluster deployment. Inbox (Microsoft) network drivers are not supported for Azure Local. The package is the vendor's download for your model and the Azure Local version you deploy; it must be on a share before you start. See [the SBE package prerequisite](../../04-prerequisites-and-assumptions.mdx#sbe-package).
+
+This task sits after Task 10 (host name) in the manual order. The automated run does the SBE and drivers **first** (RemoteManagement, Drivers, Network, ...) and delivers the package last within a pass, because the drivers wait for the package. If you work by hand, finish this task before Task 16 and before Validate.
+
+---
+
+## Prerequisites
+
+| Requirement | Details |
+|---|---|
+| Tasks 01 to 10 complete | The node answers over WinRM (or Azure Arc Run Command) and has its management address |
+| The SBE package | Three files on a share: `SBE_Discovery_<Vendor>.xml`, `SBE_<Vendor>_<Family>_<Version>.xml` and the payload zip. See [the SBE package prerequisite](../../04-prerequisites-and-assumptions.mdx#sbe-package) |
+| The OEM's SBE manifest | Gives the published SHA-256 of the payload, to check the copy against |
+
+---
+
+## Values from infrastructure.yml
+
+| Key | What it does |
+|-----|--------------|
+| `hardware.sbe.source_path` | The share or folder that holds the three package files |
+| `hardware.sbe.delivery` | How the package reaches each node: `winrm_copy` (the default) or `node_pull` |
+| `hardware.sbe.node_pull_url` | For `node_pull`: an address the **nodes** can reach |
+| `hardware.sbe.package_sha256`, `hardware.sbe.package_size_bytes` | Optional. The payload's SHA-256 and size as the vendor publishes them |
+
+The delivery routes:
+
+| `hardware.sbe.delivery` | What happens |
+|---|---|
+| `winrm_copy` (default) | The host copies the files over WinRM to a `.part` file on the node, checks the SHA-256 there, then renames it. The host needs a route to TCP 5985 on the nodes |
+| `node_pull` | The node downloads the files from `hardware.sbe.node_pull_url` and checks the SHA-256 |
+
+---
+
+## Execution
+
+<Tabs groupId="deployment-method">
+<TabItem value="manual" label="Manual" default>
+
+Do this on every node. Check first; copy only what is missing.
+
+1. **Check the node.** In a PowerShell 7 session on the node:
+
+```powershell
+Get-ChildItem C:\SBE -File -ErrorAction SilentlyContinue | Select-Object Name, Length
+Get-NetAdapter -Physical | Select-Object Name, InterfaceDescription, DriverProvider, DriverVersion
+```
+
+   If the three files are there, go to step 3.
+
+2. **Check the package hash, then copy.** On the management host, compare the payload's hash with the OEM manifest, then copy over a WinRM session:
+
+```powershell
+(Get-FileHash -Algorithm SHA256 '<share>\SBE_<Vendor>_<Family>_<Version>.zip').Hash
+
+$session = New-PSSession -ComputerName '<node-management-address>' -Credential $credential
+Invoke-Command -Session $session -ScriptBlock { New-Item -ItemType Directory -Path C:\SBE -Force | Out-Null }
+Get-ChildItem '<share>' -Filter 'SBE_*' | ForEach-Object {
+    Copy-Item -Path $_.FullName -Destination C:\SBE\ -ToSession $session
+}
+Invoke-Command -Session $session -ScriptBlock {
+    (Get-FileHash -Algorithm SHA256 (Get-ChildItem C:\SBE -Filter 'SBE_*.zip').FullName).Hash
+}
+```
+
+   The two hashes must match the OEM manifest. If a node cannot be reached over WinRM from the host, have the node download the files from an address it can reach instead, and check the hash there.
+
+3. **Install the OEM network drivers.** Follow your OEM's deployment guide for the package: the drivers come from the SBE payload. Restart the node if a driver asks for it.
+
+4. **Check.** `Get-NetAdapter -Physical` must show no adapter with `DriverProvider` of `Microsoft`, except the iDRAC USB NIC ("Remote NDIS Compatible Device"), which has no OEM driver and must stay enabled.
+
+</TabItem>
+<TabItem value="toolkit" label="Toolkit script">
+
+### PowerShell
+
+The one entry point is `Invoke-AzureLocalOsConfiguration.ps1` (the same script as the other Phase 03 tasks). `-Step` limits it to one step.
+
+```powershell
+# Plan (the default): read every node, list what is missing, change nothing
+./Invoke-AzureLocalOsConfiguration.ps1 -InfrastructureFile ./infrastructure.yml -Step Sbe
+
+# Apply: deliver the package by hardware.sbe.delivery, hash checked against the OEM's manifest
+./Invoke-AzureLocalOsConfiguration.ps1 -InfrastructureFile ./infrastructure.yml -Step Sbe -Mode Apply
+
+# Then the drivers, which wait for the package
+./Invoke-AzureLocalOsConfiguration.ps1 -InfrastructureFile ./infrastructure.yml -Step Drivers -Mode Apply
+```
+
+The package's hash is checked against the OEM's manifest before any node is touched. A node that already has the files with a matching hash gets no copy. Drivers are matched to each port by PCI hardware ID: an older driver is replaced, a newer one is left alone, and no match leaves the inbox driver (reported as Info).
+
+</TabItem>
+</Tabs>
+
+---
+
+## Validation Checklist
+
+- [ ] `C:\SBE` holds the three package files on every node, with a matching SHA-256
+- [ ] No physical adapter reports `DriverProvider = Microsoft`, except the iDRAC USB NIC
+- [ ] [Task 16](./task-16-phase03-verification.mdx) reports the SBE and driver checks as PASS
+
+---
+
+## Troubleshooting
+
+| Issue | Cause | Resolution |
+|-------|-------|------------|
+| Hash does not match | A partial or modified copy, or the wrong package for the model | Delete the files on the node and copy again; confirm the package is for your model and Azure Local version |
+| Drivers are not installed | The package was not on the node when the driver step ran | Run the Sbe step, then the Drivers step again |
+| The host cannot reach the node over WinRM | No route to TCP 5985 | Use `node_pull`, or fix the route |
+| An inbox driver stays for a port | The package has no driver for that PCI hardware ID | Ask your OEM; the port is reported as Info |
+
+---
+
+## Navigation
+
+[← Task 10: Hostname](./task-10-configure-hostname.mdx) · [↑ Phase 03](./index.mdx) · [Task 11: Clear Storage →](./task-11-clear-previous-storage-configuration-conditional.mdx)
+
+---
+
+| Version | Date | Author | Changes |
+|---------|------|--------|---------|
+| 1.0 | 2026-12-12 | Azure Local Cloud | Initial release: stage the SBE and OEM drivers, by route |

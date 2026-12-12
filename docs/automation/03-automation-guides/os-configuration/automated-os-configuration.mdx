@@ -181,7 +181,7 @@ All keys are in the master `infrastructure.yml`. See the [variables reference](h
 
 ## The SBE package and the pre-cluster checks
 
-The package is a requirement. Download your hardware vendor's Solution Builder Extension package for your model and the Azure Local version you deploy, before you start. You need it to update the cluster, and the automation reads it from a share (`hardware.sbe.source_path`) and checks it before the cluster is created. To install it during the build, switch on the side-load with `hardware.sbe.delivery`; it is off by default and never done unasked. The same share is used for the first update later (`Add-SolutionUpdate`, then `Start-SolutionUpdate`).
+The package is a requirement. Download your hardware vendor's Solution Builder Extension package for your model and the Azure Local version you deploy, before you start. You need it to update the cluster, and the automation reads it from a share (`hardware.sbe.source_path`) and checks it before the cluster is created. The build copies it to the nodes for you (the side-load); it is not off by default. The route is the variable `hardware.sbe.delivery`: `winrm_copy` (the default) or `node_pull`. The OS configuration SBE step checks each node first and copies only the files that are missing or wrong. The same share is used for the first update later (`Add-SolutionUpdate`, then `Start-SolutionUpdate`).
 
 The pre-cluster verification gate runs six checks on the package. All of them block the cluster creation when they fail:
 
@@ -200,13 +200,13 @@ Vendors differ in how the package is delivered (some download it for the cluster
 
 ## The SBE delivery route
 
-The package must be on the share either way (see above). The side-load is the only optional part, and it is off by default. The OEM's drivers come from the SBE, and the SBE has to be in `C:\SBE` on every node. Azure Arc Run Command cannot carry a file, so how the package reaches a node is a choice you make in the file:
+The package must be on the share either way (see above). The side-load itself is not off by default: it happens in a ZTP stage on the simplified provisioning route, and in the OS configuration SBE step on every route, which checks the node first and copies only what is missing. The OEM's drivers come from the SBE, and the SBE has to be in `C:\SBE` on every node. Azure Arc Run Command cannot carry a file, so how the package reaches a node is a choice you make in the file:
 
 | `hardware.sbe.delivery` | What happens |
 |-------------------------|--------------|
-| `winrm_copy` | The run copies the files over WinRM from the host running it to a `.part` file on the node, checks the SHA-256 there, then renames it. The host needs a route to TCP 5985 on the nodes and the local administrator credential |
+| `winrm_copy` (default) | The run copies the files over WinRM from the host running it to a `.part` file on the node, checks the SHA-256 there, then renames it. The host needs a route to TCP 5985 on the nodes and the local administrator credential |
 | `node_pull` | The node downloads the files from `hardware.sbe.node_pull_url`, an address the **nodes** can reach (not necessarily the operator host), and checks the SHA-256 |
-| `skip` (default) | Nothing is delivered. The run reports the package as available on the share but not side-loaded, installs no OEM driver, and carries on with every other step |
+| `skip` | An explicit opt-out, for a site that puts the package on the nodes another way. Nothing is delivered. The run reports the package as available on the share but not side-loaded, installs no OEM driver, and carries on with every other step |
 
 The package's hash is checked against the OEM's manifest before any node is touched. The SBE is delivered **last**, and the OEM drivers install in the pass after the package has landed, which is why a node can need a second pass. A file that was delivered once and is still wrong is not sent again; the failure stays in the report.
 

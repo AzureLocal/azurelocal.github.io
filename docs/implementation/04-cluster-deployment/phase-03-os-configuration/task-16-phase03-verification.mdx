@@ -24,6 +24,10 @@ import TabItem from '@theme/TabItem';
 
 # Task 16: Phase 03 Verification
 
+:::note After simplified provisioning (ZTP): Do
+The ZTP node shows ports named `Port0` to `Port6`, and the SBE check applies. See the [by-route table](./index.mdx#what-changes-by-route).
+:::
+
 :::tip The automated run does this task for you
 The [automated OS configuration run](../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx) covers this task in the verification pass: after the last change every node is read again and compared with the file, and the run ends with a report and an exit code. Use the manual steps below when you can't use the run, or to understand or troubleshoot what it does. See [how the run works](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx).
 :::
@@ -41,7 +45,7 @@ The [automated OS configuration run](../../../automation/03-automation-guides/os
 
 ## Overview
 
-Read-only verification script that confirms all Phase 03 OS Configuration tasks completed successfully across all cluster nodes. Run this after [Task 15](./task-15-complete-combined-script-all-steps.mdx) completes — or after running individual tasks — before proceeding to Phase 04 ARC Registration.
+Read-only verification script that confirms all Phase 03 OS Configuration tasks completed successfully across all cluster nodes. Run this after [Task 15](./task-15-complete-combined-script-all-steps.mdx) or the automated run completes — or after running individual tasks — before proceeding: Phase 04 Arc Registration on the ISO or OEM image route, Phase 05 after simplified provisioning. On a ZTP node the physical adapters are named `Port0` to `Port6`; an OEM image node keeps the vendor names.
 
 :::info Read-only
 This script makes **no changes** to any node. It only reads and reports state.
@@ -63,7 +67,8 @@ This script makes **no changes** to any node. It only reads and reports state.
 | **09** | Unused adapters | No disconnected adapters still enabled |
 | **10** | Hostname | `COMPUTERNAME` matches `infrastructure.yml` hostname |
 | **11** | Storage | No non-primordial pools, no virtual disks, all non-boot **local** disks online (SAN LUNs on Fibre Channel or iSCSI are excluded and must stay RAW) |
-| **Drivers** | NIC drivers (all) | No physical adapter reports `DriverProvider = Microsoft`: Learn says inbox drivers are not supported for Azure Local |
+| **Drivers** | NIC drivers (all) | No physical adapter reports `DriverProvider = Microsoft`: Learn says inbox drivers are not supported for Azure Local. The iDRAC USB NIC ("Remote NDIS Compatible Device") has no OEM driver and must stay enabled (Task 09), so it is excluded |
+| **SBE** | SBE package ([Task 10a](./task-10a-stage-the-sbe-and-oem-drivers.mdx)) | `C:\SBE` holds the three package files (`SBE_Discovery_*.xml`, `SBE_*.xml`, `SBE_*.zip`) |
 | **12** | FC HBA Drivers (disaggregated SAN only) | FC initiator ports visible via `Get-InitiatorPort`; iSCSI adapters not on inbox drivers |
 | **13** | MPIO/MSDSM (disaggregated SAN only) | MPIO feature enabled; vendor hardware IDs registered and the array disks claimed (one MPIO disk per LUN, not one disk per path) |
 | **14** | LUN Presentation (disaggregated SAN only) | Infrastructure and perf-history LUNs RAW, all nodes, correct path count |
@@ -183,8 +188,16 @@ $bad = ($nonBoot | Where-Object OperationalStatus -ne 'Online' | Measure-Object)
 $results['Task11_Storage'] = if ($pools -eq 0 -and $vDisks -eq 0 -and $bad -eq 0) { "PASS ($($nonBoot.Count) disk(s) clean)" } else { "WARN: Pools=$pools VDisks=$vDisks BadDisks=$bad" }
 
 # Drivers - inbox drivers are not supported (Learn: an adapter uses an inbox driver if DriverProvider is Microsoft)
-$inbox = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.DriverProvider -eq 'Microsoft' })
+# The iDRAC USB NIC (Remote NDIS Compatible Device) has no OEM driver and must stay enabled, so it is not flagged
+$inbox = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.DriverProvider -eq 'Microsoft' -and $_.InterfaceDescription -notlike '*Remote NDIS*' })
 $results['Drivers_NoInbox'] = if ($inbox.Count -eq 0) { "PASS" } else { "WARN: inbox driver on $(($inbox.Name) -join ', ') - confirm with your OEM" }
+
+# SBE package staged in C:\SBE (Task 10a)
+$sbeFiles = @(Get-ChildItem -Path 'C:\SBE' -File -ErrorAction SilentlyContinue)
+$hasZip = @($sbeFiles | Where-Object Name -like 'SBE_*.zip').Count -ge 1
+$hasXml = @($sbeFiles | Where-Object { $_.Name -like 'SBE_*.xml' -and $_.Name -notlike 'SBE_Discovery_*' }).Count -ge 1
+$hasDiscovery = @($sbeFiles | Where-Object Name -like 'SBE_Discovery_*.xml').Count -ge 1
+$results['SBE_Present'] = if ($hasZip -and $hasXml -and $hasDiscovery) { "PASS" } else { "WARN: C:\SBE is missing package files - run Task 10a" }
 
 # Tasks 12-14 - disaggregated SAN only (skip for S2D or hybrid at initial deployment)
 $sanDisks = @(Get-Disk | Where-Object { $_.BusType -in 'Fibre Channel','iSCSI' })
@@ -247,7 +260,8 @@ A passing run of the script on the Direct tab produces a result like:
 | `Task0304_StaticIP` | `FAIL: DHCP=Enabled` | Re-run Task 03/04 (static IP) |
 | `Task07_NTP` | `FAIL: Source=Local CMOS Clock` | Re-run Task 07 (NTP). Check NTP server reachability |
 | `Task10_Hostname` | `FAIL: Got='WIN-XXXX'` | Re-run Task 10 (hostname rename) and reboot node |
-| `Task11_Storage` | `WARN: Pools=1 VDisks=2` | Run Task 11 (Clear Storage) before proceeding to Phase 04 |
+| `Task11_Storage` | `WARN: Pools=1 VDisks=2` | Run Task 11 (Clear Storage) before proceeding |
+| `SBE_Present` | `WARN: C:\SBE is missing package files` | Run Task 10a |
 | Connection fails | `Connection failed: ...` | Verify WinRM is enabled on the node (Task 01) |
 
 ---
@@ -288,7 +302,14 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 ## Navigation
 
-[← Task 15: Combined Script](./task-15-complete-combined-script-all-steps.mdx) · [↑ Phase 03](./index.mdx) · [Phase 04: ARC Registration →](../phase-04-arc-registration/index.mdx)
+[← Task 15: Combined Script](./task-15-complete-combined-script-all-steps.mdx) · [↑ Phase 03](./index.mdx)
+
+**Next, by route:**
+
+| Route | Next |
+|-------|------|
+| OEM image or Microsoft ISO | [Phase 04: Arc Registration →](../phase-04-arc-registration/index.mdx) |
+| Simplified provisioning (ZTP) | Skip Phase 04. Confirm the machines show **Connected** in Azure Arc (note the Arc machine name is service-assigned, `<device-id>-1`), then go to [Phase 05: Cluster Deployment →](../phase-05-cluster-deployment/index.mdx) after Active Directory preparation |
 
 ---
 

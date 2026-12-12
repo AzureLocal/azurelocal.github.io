@@ -12,7 +12,7 @@ description: "Configure every node's operating system for Azure Local deployment
 
 > **DOCUMENT CATEGORY**: Runbook   
 > **SCOPE**: Post-installation OS configuration   
-> **PURPOSE**: Prepare nodes for Azure Arc registration   
+> **PURPOSE**: Bring every node's operating system to the state cluster Validate needs   
 > **MASTER REFERENCE**: [Microsoft Learn - Install the Azure Local operating system](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-install-os?view=azloc-2611)
 
 **Status**: Active 
@@ -38,10 +38,57 @@ The automated run is documented in the [Automation guide](../../../automation/in
 ![Decision flow from the OS install method to OS configuration and on to ARM Validate and ARM Deploy.](/img/os-configuration/provisioning-to-os-configuration.png)
 
 :::info Installed with simplified machine provisioning?
-Provisioning sets the host name, registers the machine with Arc and installs the mandatory extensions. [azurelocal-ztp](../phase-02-os-installation/simplified-provisioning/automation/index.mdx) ends at the Handoff: it does **not** install the OEM drivers or the SBE, set DNS or time, create the deployment administrator, or turn DHCP and the default gateway off on the other ports, and in management Modes B and C the static address is not in place. The automated run does all of that, starting from the handoff. See the [decision matrix](../choose-your-route.mdx#decision-matrix) for each task, and check [Microsoft Learn](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-install-os?view=azloc-2611) and your OEM's deployment guide for your build before Validate.
+Provisioning sets the host name, registers the machine with Arc and installs the mandatory extensions. [azurelocal-ztp](../phase-02-os-installation/simplified-provisioning/automation/index.mdx) ends at the Handoff: it does **not** set DNS or time, create the deployment administrator, or turn DHCP and the default gateway off on the other ports, and in management Modes B and C the static address is not in place. The OEM drivers install from the SBE, which is side-loaded in a ZTP stage and checked again by the OS configuration SBE step (it copies only if the files are missing). Use the automated run, not Task 15, which covers Tasks 02 to 10 only. The Arc machine name after ZTP is assigned by the service (`<device-id>-1`), not the host name, so a page that looks a machine up by host name must use `nodes[].name` mapped to the Arc machine name. See the [decision matrix](../choose-your-route.mdx#decision-matrix) for each task, and check [Microsoft Learn](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-install-os?view=azloc-2611) and your OEM's deployment guide for your build before Validate.
 :::
 
 ---
+
+## Reaching the node the first time
+
+WinRM is the way the manual tasks reach a node, so the first session depends on the route.
+
+| Route | First session | The account |
+|-------|---------------|-------------|
+| **OEM image or Microsoft ISO** | Open the iDRAC (BMC) virtual console and run [Task 01](./task-01-enable-winrm-for-remote-management.mdx) there. WinRM cannot be enabled remotely before it exists | The local administrator you set during the OS install |
+| **Simplified provisioning (ZTP)** | Through Azure Arc. The machine is already connected, and the toolkit opens WinRM through Arc (`os_configuration.remoting.bootstrap_transport: arc`). After ZTP the WinRM firewall rule is limited to the node's own subnet | The built-in `Administrator`, whose password is set by `provisioning.simplified.admin`. The `identity.local_admin` account does not exist yet: the LocalAdmin step creates it later, and the first session must not use it |
+
+**No address to reach the node?** If you did not use DHCP, or the reservations were not made, you have no address for the node. Find or set it first:
+
+- **From the console:** sign in, then run `Get-NetIPAddress -AddressFamily IPv4` (or open SConfig, Network settings) to read the address, or set a static one there.
+- **From the DHCP server:** look up the lease by the management port's MAC address (`Get-DhcpServerv4Lease` on the DHCP server, or the lease list in its console). The MAC is on the node's BMC network inventory.
+
+---
+
+## What changes by route
+
+| Item | OEM image | Microsoft ISO | Simplified provisioning (ZTP) |
+|------|-----------|---------------|-------------------------------|
+| WinRM (Task 01) | Do, from the iDRAC console | Do, from the iDRAC console | Already on; the toolkit opens it through Arc. Verify |
+| Remote access account | The local administrator from the install | The local administrator from the install | Built-in `Administrator` (`provisioning.simplified.admin`) |
+| Adapter names | The vendor names (slot and port, for example "SLOT 6 Port 1"); the install does not rename them | The OS's own names | ZTP renames them `Port0`, `Port1` and so on |
+| Management address (Task 03) | Do | Do | Mode A: already right (verify). Modes B and C: do |
+| DHCP and gateways on other ports (Task 04) | Do | Do | Do. In Mode A, DHCP stays on the management port |
+| DNS and time (Tasks 05 to 07) | Do | Do | Do |
+| Host name (Task 10) | Do | Do | Already set. Verify |
+| SBE and OEM drivers (Task 10a) | In the image. Check | Do | Side-loaded in a ZTP stage; the OS configuration step checks and copies only if missing; drivers install from it |
+| Clear previous storage (Task 11) | On used hardware | On used hardware | On used hardware: still required, ZTP does not clear storage |
+| Arc registration (Phase 04) | Do | Do | Skip: already Arc-connected |
+
+**Adapter names matter.** The names you put in `nodes[].network_adapters[].name` must match what the node shows, and they differ by route. A mismatch stops the network and driver steps ("adapter not found"). The toolkit matches by MAC, so prefer the MAC and treat the name as a label.
+
+### The three management address modes
+
+| `ip_assignment` | Mode | What it means on the node |
+|-----------------|------|---------------------------|
+| `dhcp_reservation` | **A, Reserved** (recommended) | DHCP stays on the management port by design (warning AZL-017). The reserved address is verified, not replaced. This is what ZTP leaves |
+| `static` | **B, Static with DHCP** | The management port has a DHCP address after the install. Set the static address by MAC, then turn DHCP off |
+| `static` | **C, Static without management DHCP** | No address at first. Set the static address **before** any other port loses DHCP, so the node keeps a way out |
+
+[Tasks 03](./task-03-configure-static-ip-address.mdx) and [04](./task-04-disable-dhcp-on-management-adapter.mdx) describe the static modes (B and C). In Mode A, do not turn DHCP off on the management port.
+
+### Toolkit step order and the manual tasks
+
+The automated run goes: RemoteManagement (Task 01, 02, 08), Drivers and Sbe (Task 10a), Network (Tasks 03, 04), Dns (05, 06), Time (07), Hostname (10), UnusedAdapters (09), LocalAdmin, Mpio and SanVerify (12 to 14), ClearStorage (11). The manual order differs a little (host name after unused adapters, the SBE after the host name); the result is the same as long as the SBE and drivers are in place before Validate.
 
 ## Manual tasks
 
@@ -54,13 +101,14 @@ This stage configures the Azure Stack HCI operating system on all cluster nodes 
 1. Enable WinRM for PowerShell remote management
 2. Enable RDP for graphical remote access
 3. Configure static IP addresses on management adapters
-4. Disable DHCP on management adapters
+4. Disable DHCP on all adapters (the management adapter too, except in Mode A)
 5. Configure DNS server addresses
 6. Verify DNS client configuration
 7. Configure NTP time synchronization
 8. Enable ICMP firewall rules for network diagnostics
 9. Disable unused network adapters
 10. Set node hostnames
+10a. Stage the SBE and OEM drivers (the Microsoft ISO and simplified provisioning routes; a check on an OEM image)
 11. Clear previous storage configuration (conditional — redeployments on used hardware; local disks only, never SAN LUNs)
 12. Install FC HBA drivers or OEM iSCSI adapter drivers (conditional — disaggregated SAN deployments)
 13. Verify MPIO, register and claim the vendor MSDSM (conditional — disaggregated SAN deployments)
@@ -76,7 +124,7 @@ This stage configures the Azure Stack HCI operating system on all cluster nodes 
 - Time synchronization configured
 - Nodes accessible and properly named
 
-**Outcome:** All nodes configured with proper network settings, remote management enabled, and ready for Azure Arc registration (Stage 13).
+**Outcome:** All nodes configured with proper network settings, remote management enabled, the SBE and OEM drivers in place, and ready for the next phase (Phase 04 on the ISO or OEM image route; Phase 05 after simplified provisioning).
 
 ---
 
@@ -104,18 +152,19 @@ The picture at the top of this page is the whole flow for both routes. This is t
 | [Task 01](./task-01-enable-winrm-for-remote-management.mdx) | Enable WinRM for Remote Management | 5 min | All |
 | [Task 02](./task-02-enable-rdp.mdx) | Enable RDP (Remote Desktop Protocol) | 5 min | All |
 | [Task 03](./task-03-configure-static-ip-address.mdx) | Configure Static IP Address | 10 min | All |
-| [Task 04](./task-04-disable-dhcp-on-management-adapter.mdx) | Disable DHCP on Management Adapter | 5 min | All |
+| [Task 04](./task-04-disable-dhcp-on-management-adapter.mdx) | Disable DHCP on All Adapters (management adapter too, except Mode A) | 5 min | All |
 | [Task 05](./task-05-configure-dns-servers.mdx) | Configure DNS Servers | 5 min | All |
 | [Task 06](./task-06-verify-dns-client-configuration.mdx) | Verify DNS Client Configuration | 5 min | All |
 | [Task 07](./task-07-configure-time-synchronization-ntp.mdx) | Configure Time Synchronization (NTP) | 5 min | All |
 | [Task 08](./task-08-enable-icmp-ping.mdx) | Enable ICMP (Ping) | 5 min | All |
 | [Task 09](./task-09-disable-unused-network-adapters.mdx) | Disable Unused Network Adapters | 5 min | All |
 | [Task 10](./task-10-configure-hostname.mdx) | Configure Hostname | 5 min | All |
+| [Task 10a](./task-10a-stage-the-sbe-and-oem-drivers.mdx) | Stage the SBE and OEM Drivers | 10 min | Microsoft ISO, ZTP; check only on an OEM image |
 | [Task 11](./task-11-clear-previous-storage-configuration-conditional.mdx) | Clear Previous Storage Configuration (local disks only) | 5 min | Redeployment on used hardware |
 | [Task 12](./task-12-install-fc-hba-drivers-conditional.mdx) | Install FC HBA Drivers (and iSCSI adapter drivers) | 15 min | Disaggregated SAN only |
 | [Task 13](./task-13-configure-mpio-and-vendor-msdsm-conditional.mdx) | Verify MPIO, Register and Claim Vendor MSDSM | 15 min | Disaggregated SAN only |
 | [Task 14](./task-14-verify-san-lun-presentation-conditional.mdx) | Verify SAN LUN Presentation | 10 min | Disaggregated SAN only |
-| [Task 15](./task-15-complete-combined-script-all-steps.mdx) | Complete Combined Script | N/A | Optional |
+| [Task 15](./task-15-complete-combined-script-all-steps.mdx) | Complete Combined Script (Tasks 02 to 10) | N/A | Optional |
 | [Task 16](./task-16-phase03-verification.mdx) | Phase 03 Verification | 10 min | All |
 
 ---
@@ -124,8 +173,8 @@ The picture at the top of this page is the whole flow for both routes. This is t
 
 | Requirement | Description |
 |-------------|-------------|
-| OS installed | Stage 11 completed |
-| iDRAC access | Console access for initial config |
+| OS installed | [Phase 02](../phase-02-os-installation/index.mdx) complete |
+| First access | The iDRAC console (OEM image or ISO), or Azure Arc (after ZTP). See [Reaching the node the first time](#reaching-the-node-the-first-time) |
 | IP planning | Static IPs assigned per node |
 | DNS servers | Enterprise DNS available |
 | NTP server | Time source identified |
@@ -167,7 +216,7 @@ The following variables are used during OS configuration:
 
 **Automated, the whole phase**: the [automated run](../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx) covers every task on this page for every node, with method detection, a plan, an approval gate and a verification pass.
 
-**Automated, Tasks 02–10 only**: [Task 15: Combined Script](./task-15-complete-combined-script-all-steps.mdx).
+**Automated, Tasks 02–10 only**: [Task 15: Combined Script](./task-15-complete-combined-script-all-steps.mdx). It does not cover Task 01, the SBE or the drivers (Task 10a). Run those first, or use the whole automated run.
 
 **Disaggregated SAN deployments**: Run Tasks 12–14 after Task 11 before running the combined script. Zone the FC fabric and unmask the infrastructure and performance history LUNs now, before Arc registration, and leave them RAW. On iSCSI with 2610 and later, do not enable iSCSI on the machines first; the deployment wizard configures it.
 
@@ -197,7 +246,7 @@ After completing OS configuration:
 
 | All Steps Complete? | Next Action |
 |---------------------|-------------|
-| ✅ Yes, installed from the ISO | Proceed to [Phase 04: Arc Registration](../phase-04-arc-registration/index.mdx), unless the automated run already registered the nodes |
+| ✅ Yes, installed from the ISO or an OEM image | Proceed to [Phase 04: Arc Registration](../phase-04-arc-registration/index.mdx), unless the automated run already registered the nodes |
 | ✅ Yes, installed with simplified provisioning | Skip Phase 04: the machines are already Arc-connected. Go to [Phase 05: Cluster Deployment](../phase-05-cluster-deployment/index.mdx) after Active Directory preparation |
 | ❌ No | Complete remaining configuration steps |
 
