@@ -1,0 +1,134 @@
+---
+title: "Task 12: Prepare GPUs"
+sidebar_label: "Task 12: Prepare GPUs"
+sidebar_position: 12
+description: "Prepare GPUs on every Azure Local machine for VMs: the NVIDIA drivers, DDA dismount or GPU-P partition count, and the homogeneity check"
+category: "Runbook"
+scope: "Prepare GPUs for Azure Local VMs"
+purpose: "Make the GPUs of each machine ready for assignment to Azure Local VMs, by discrete device assignment (DDA) or GPU partitioning (GPU-P)"
+author: "Azure Local Cloud"
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags:
+  - azure-local
+  - cluster-deployment
+  - post-deployment
+  - gpu
+keywords:
+  - GPU
+  - DDA
+  - GPU-P
+status: "Active"
+---
+
+# Task 12 — Prepare GPUs
+
+> **DOCUMENT CATEGORY**: Implementation Guide
+> **SCOPE**: Phase 06 — Post-Deployment | Azure Local
+> **PURPOSE**: Prepare the GPUs of every machine for assignment to VMs
+> **MASTER REFERENCE**: [Prepare GPUs for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/gpu-preparation?view=azloc-2611)
+
+**Status**: Active (only when the design has GPUs)
+
+**Objective:** Make each GPU ready for the model chosen in Planning (see [GPUs in the Discovery Checklist](../../../planning/02-discovery-checklist.mdx)): **DDA**, which gives a whole GPU to one VM, or **GPU-P**, which shares a GPU between VMs. This task has no script step in the post-deployment orchestrator. Run it on each machine.
+
+:::info Rules that decide the work
+- A GPU is **either DDA or GPU-P, not both**.
+- The GPUs must be **the same model on every machine**. Mixing vendors or product families is not supported for GPU-P.
+- **DDA** needs the NVIDIA **mitigation driver** on every GPU-capable host (including hosts a VM can fail over to) and the NVIDIA data-center driver in the guest. DDA VMs do not live-migrate: they restart on a machine with a free GPU.
+- **GPU-P** needs the NVIDIA **vGPU host driver** on each host and the vGPU guest driver in each VM. These come with an NVIDIA vGPU license. GPU-P VMs live-migrate on OS build 26100 or later with vGPU 18 or later. One partition per VM, assigned automatically.
+- **AKS enabled by Azure Arc supports DDA only.**
+:::
+
+**Prerequisites:**
+
+- The cluster is deployed and healthy (Phase 05 complete).
+- The model (DDA or GPU-P), the driver packages and, for GPU-P, the license are in hand (`hardware.gpu` in `infrastructure.yml` records the GPUs).
+- You can run PowerShell as an administrator on each machine.
+
+---
+
+## Check the GPUs on every machine
+
+```powershell
+# Run on each machine: the GPUs appear as display or 3D video devices
+Get-PnpDevice -Class Display | Format-List FriendlyName, InstanceId
+```
+
+Confirm every machine lists the same GPU model and count. If it does not, stop: the configuration is not supported.
+
+## Option A: DDA
+
+Repeat on **each machine**, including machines that can receive the VM on failover.
+
+1. **Disable and dismount each GPU** that is not already listed by `Get-VMHostAssignableDevice`. Use the `InstanceId` from the check above.
+
+   ```powershell
+   $id1 = "<GPU instance ID>"
+   Disable-PnpDevice -InstanceId $id1 -Confirm:$false
+   Dismount-VMHostAssignableDevice -InstancePath $id1 -Force
+
+   # Confirm the GPUs are dismounted
+   Get-VMHostAssignableDevice | Format-List InstanceID, LocationPath
+   ```
+
+2. **Install the NVIDIA mitigation driver** so Hyper-V can reset the GPU when a VM restarts. Download the package for your hardware from the [NVIDIA GPU passthrough documentation](https://docs.nvidia.com/datacenter/tesla/gpu-passthrough/), check that an entry in the model-specific INF matches the hardware ID of each dismounted GPU, and install it:
+
+   ```powershell
+   pnputil /add-driver "<path>\<model>.inf" /install
+   ```
+
+   If the package is already installed, `pnputil` can return exit code 259 with a message that the driver is up to date. That is not a fresh installation; verify the device binding.
+
+3. **Install the NVIDIA data-center driver in each guest** after you assign the GPU to the VM.
+
+## Option B: GPU-P
+
+Repeat on **each machine**.
+
+1. **Install the NVIDIA vGPU host driver** (from your NVIDIA license, the Azure Local host driver package):
+
+   ```powershell
+   pnputil /add-driver .\nvgridswhci.inf /install /force
+   nvidia-smi    # lists the GPUs when the driver is installed correctly
+   ```
+
+2. **Set the partition count.** Read the valid counts, then set one of them.
+
+   ```powershell
+   Get-VMHostPartitionableGpu | Format-List Name, ValidPartitionCounts, PartitionCount
+   Set-VMHostPartitionableGpu -Name "<GPU name>" -PartitionCount <partition count>
+   ```
+
+3. **Install the vGPU guest driver** in each VM that uses a partition, and license it.
+
+## Verify homogeneity
+
+On every machine run the same commands and compare the output: the same GPU models, the same count, and for GPU-P the same `PartitionCount`.
+
+```powershell
+Get-VMHostPartitionableGpu | Format-List Name, ValidPartitionCounts, PartitionCount   # GPU-P
+Get-VMHostAssignableDevice | Format-List InstanceID, LocationPath                       # DDA
+```
+
+PowerShell does not enforce the homogeneous configuration; you must check it.
+
+## Assign a GPU to a VM
+
+Assign the GPU or partition from the Azure portal (**Virtual machines**, **Settings**, **Size**, **GPU Setup**) or with the Azure CLI. The system assigns the GPU or partition; you cannot choose a specific one. The VM is shut down, the GPU attached and the VM restarted. See [Manage GPUs via DDA](https://learn.microsoft.com/en-us/azure/azure-local/manage/gpu-manage-via-device?view=azloc-2611) and [Manage GPUs using partitioning](https://learn.microsoft.com/en-us/azure/azure-local/manage/gpu-manage-via-partitioning?view=azloc-2611).
+
+## Validation checklist
+
+- [ ] Every machine shows the same GPU models and count.
+- [ ] DDA: each GPU is dismounted and the mitigation driver is installed on every host.
+- [ ] GPU-P: the vGPU host driver is installed and `PartitionCount` is the same on every machine.
+- [ ] A test VM gets a GPU and the guest driver sees it.
+
+---
+
+## Navigation
+
+| Previous | Up | Next |
+|----------|-----|------|
+| [Task 11: SBE Update Import](./task-11-sbe-update-import.mdx) | [Phase 06: Post-Deployment](./index.mdx) | [Part 5: Operational Foundations](../../05-operational-foundations/index.mdx) |

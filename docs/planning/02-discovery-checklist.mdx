@@ -2,7 +2,7 @@
 title: 'Discovery Checklist'
 sidebar_label: 'Discovery Checklist'
 sidebar_position: 4
-description: 'Comprehensive discovery checklist for Azure Local planning'
+description: 'Discovery checklist for Azure Local planning, built on the Microsoft Learn deployment checklist, with the infrastructure.yml key for each item'
 ---
 
 # Discovery Checklist
@@ -12,502 +12,218 @@ description: 'Comprehensive discovery checklist for Azure Local planning'
 
 > **DOCUMENT CATEGORY**: Runbook
 > **SCOPE**: Pre-deployment discovery activities
-> **PURPOSE**: Comprehensive checklist for gathering deployment requirements
-> **MASTER REFERENCE**: [Microsoft Learn - Azure Local Prerequisites](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prerequisites)
+> **PURPOSE**: Gather the requirements and values a deployment needs, and say where each one goes in `infrastructure.yml`
+> **MASTER REFERENCE**: [Microsoft Learn - Azure Local deployment prerequisites and checklist](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prerequisites?view=azloc-2611)
 
 **Status**: Active
 
 ---
 
-This document consolidates **all discovery and planning activities** required before executing the Azure Local provisioning runbook. Discovery is organized into three parts that directly feed the provisioning stages:
+This checklist gathers **every discovery input** the [Implementation Guide](../implementation/index.mdx) reads. It follows the Microsoft Learn deployment checklist, and each item names the `infrastructure.yml` key that holds the answer. The output of discovery is `infrastructure.yml` (schema 5), not a spreadsheet.
 
-- **Part 1: Pre-Deployment Discovery** - Azure foundation, identity, CI/CD, and automation (feeds Stages 0-6)
-- **Part 2: On-Premises Discovery** - Active Directory and enterprise network preparation (feeds Stages 6-7)
-- **Part 3: Site-Specific Discovery** - Per-site hardware, network, and workload planning (feeds Stages 8-21)
+:::tip Use the tools for the design answers
+Once you know the hardware and the workloads (Parts 3 and 4 below), use [Surveyor](https://azurelocal.cloud/azurelocal-surveyor/) to size the cluster, then record the design in [Trailwright](https://azurelocal.cloud/azurelocal-trailwright/) instead of on paper. Trailwright records most of the answers on this page and in the [Site Assessment](./03-site-assessment.mdx), and exports `infrastructure.yml`. This page stays as the checklist of what to find out, and as the no-tools path (write `infrastructure.yml` from the toolkit template). Each item below that Trailwright records is marked **(T)**. See [Planning Tools](./10-planning-tools.mdx).
+:::
 
-All discovery outputs populate `cluster-config.csv` and `cluster-configuration.md` for use during provisioning.
+Discovery is organised in parts that feed the guide in order:
 
-## Part 1: Pre-Deployment Discovery
+- **Part 1: Azure, identity and governance** (feeds Part 2 of the guide)
+- **Part 2: On-premises: Active Directory and network** (feeds Part 3 of the guide)
+- **Part 3: The instance and the site** (feeds Part 4 of the guide)
+- **Part 4: Workloads, storage and billing** (feeds sizing and Part 5 of the guide)
+- **Part 5: CI/CD and Terraform (optional)** (feeds Part 1 of the guide, only for pipeline-driven deployments)
 
-This section covers discovery activities performed **once per deployment program** to establish Azure tenant foundation, CI/CD infrastructure, and automation capabilities.
+## Part 1: Azure, identity and governance
 
-### Section 1: Azure Tenant and Identity Requirements
+### 1. Tenant, subscription and permissions
 
-**Reference:** [Microsoft Learn - Entra ID Prerequisites](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prerequisites)
+**Reference:** [Assign required permissions for Azure Local deployment](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-arc-register-server-permissions?view=azloc-2611)
 
-#### Tenant Information
+- [ ] **Tenant and subscription (T)**: tenant ID, subscription ID for registering the instance, and the resource group (`azure.tenant_id`, `azure.subscription_id`, `azure.resource_group`, `azure.location`). Once an instance is deployed, the only way to change its subscription is to redeploy.
+- [ ] **Resource provider object ID** (`azure.hci_resource_provider_object_id`).
+- [ ] **Roles for the person who registers the machines**:
+  - On the **subscription**: Contributor and User Access Administrator.
+  - On the **resource group** that holds the instance: Azure Connected Machine Onboarding, Azure Connected Machine Resource Administrator, Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor and Storage Account Contributor (or Owner on the resource group).
+  - For **simplified provisioning**: Owner on the resource group, or Contributor plus Role Based Access Control Administrator on it.
+- [ ] **Automation identity (T)**: the identity the toolkit runs as (`azure.automation_identity`), and its roles.
+- [ ] **Key Vaults (T)**: every vault that a `keyvault://` secret reference names, with its subscription and resource group (`key_vaults[]`).
+- [ ] **Conditional Access** that could block the automation identity or the deployment user: ☐ Yes ☐ No ☐ Unknown.
+- [ ] **Azure Policy** that blocks extensions, resource types or locations, or requires tags or a region the service cannot meet (simplified provisioning cannot satisfy a tag requirement). Plan exemptions.
 
-- [ ] **Tenant Details**
-- Tenant ID: `________________________________`
-- Primary domain name: `________________________________`
-- Entra ID licensing level: ☐ P1 ☐ P2 ☐ Other: `____________`
-- Global Administrator contact: `________________________________`
-- Global Administrator email: `________________________________`
+### 2. Resource providers
 
-- [ ] **Azure Subscription Details**
-- Estimated monthly Azure spend: `$____________`
-- Budget alert threshold: `$____________`
-- Notification distribution email(s): `________________________________`
+Register these on the subscription (an owner or contributor can). The list is from [Assign required permissions](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-arc-register-server-permissions?view=azloc-2611#azure-prerequisites):
 
-#### Conditional Access Policies
+`Microsoft.HybridCompute`, `Microsoft.GuestConfiguration`, `Microsoft.HybridConnectivity`, `Microsoft.AzureStackHCI`, `Microsoft.Kubernetes`, `Microsoft.KubernetesConfiguration`, `Microsoft.ExtendedLocation`, `Microsoft.ResourceConnector`, `Microsoft.HybridContainerService`, `Microsoft.Attestation`, `Microsoft.Storage`, `Microsoft.Insights` (needed for the diagnostics and Key Vault audit logging checks) and `Microsoft.KeyVault`.
 
-- [ ] **Access Policies**
-- MFA enforced for all users: ☐ Yes ☐ No
-- Device compliance required: ☐ Yes ☐ No
-- Conditional access policies that may block service principal authentication: ☐ Yes ☐ No ☐ Unknown
-- Policy names affecting automation: `________________________________`
+For **simplified provisioning** also register `Microsoft.DeviceOnboarding`, `Microsoft.Edge`, `Microsoft.ManagedIdentity` and `Microsoft.PolicyInsights`, and register the `AzureLocalZTP` feature on the `Microsoft.DeviceOnboarding` namespace.
 
-#### Identity Model for the Cluster
+- [ ] Who registers them, and when (they are registered in [Part 2, Phase 02](../implementation/02-azure-foundation/phase-02-resource-providers/index.mdx)).
 
-Decide the identity model before the cluster is deployed. It is chosen during deployment, and the planning and design inputs differ.
+### 3. Identity model
 
-- [ ] **Identity model**
-- ☐ Active Directory (Active Directory preparation and DNS are prerequisites). Machines either stay in a workgroup and are joined to the domain by the deployment, or are joined to the domain before deployment (optional, supported from version 2604; the deployment user must be in the local Administrators group)
-- ☐ Local identity with Azure Key Vault (previously called AD-less; no Active Directory dependency; machines stay in a workgroup, static node IPs only, DHCP is not supported)
+Decide the identity model before deployment (`scenario.identity`). It is chosen during deployment and the design inputs differ.
+
+- [ ] ☐ **Active Directory** (preparation and DNS are prerequisites). Machines stay in a workgroup and the deployment joins them, or they are joined before deployment (optional, supported from version 2604; the deployment user must be in the local Administrators group).
+- [ ] ☐ **Local identity with Azure Key Vault** (no Active Directory dependency; machines stay in a workgroup; static node IPs only). Windows Admin Center is not supported in this model, and Hyper-V Manager and Failover Cluster Manager may not work in all scenarios. The Key Vault needs public network access enabled so the instance can reach it. Reference: [Local identity with Azure Key Vault](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-local-identity-with-key-vault-overview).
 - Reason for the choice: `________________________________`
-- [ ] **If local identity with Azure Key Vault**
-- Key Vault in the landing zone subscription, with public network access enabled so the instance can reach it: ☐ Yes ☐ No
-- DNS: ☐ Existing enterprise DNS ☐ Internal DNS (preview; for cluster operations only, not for VMs or applications)
-- Management tools agreed with the operations team: Azure portal, PowerShell and Azure Monitor are supported. **Windows Admin Center is not supported** in this model; Hyper-V Manager and Failover Cluster Manager may not work in all scenarios, and System Center Virtual Machine Manager has limited or no support. ☐ Accepted
-- Local administrator management: the PowerShell-based local identity management module with certificate-based authentication and Azure Key Vault ☐ Planned
-- [ ] **If Active Directory**
-- Complete Section 8 (Active Directory Planning) before deployment.
-
-**Reference:** [Microsoft Learn - Local identity with Azure Key Vault overview](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-local-identity-with-key-vault-overview)
-
-### Section 2: Source Control and CI/CD Requirements
-
-**Reference:** [CI/CD Infrastructure Setup](../implementation/01-cicd-infra/)
-
-#### Source Control Project Configuration
-
-- [ ] **Project Naming and Structure**
-- Organization short name (lowercase, hyphens): `________________________________`
-- Source control project name format: `<customer>-azurelocal`
-- Final project name: `________________________________`
-- Source control platform:
-- ☐ GitHub
-- ☐ GitLab
-- ☐ Azure DevOps
-
-- [ ] **Source Control Project Settings**
-- Template to use: ☐ Azure Local template (default) ☐ Other: `____________`
-- Project avatar/logo available: ☐ Yes ☐ No
-- Project description: `________________________________`
-- Pull/merge request approvals required: ☐ 2 (default) ☐ 3 (core repos) ☐ 0 (sandbox)
-- Approval groups: ☐ CI/CD (default)
-
-#### CI/CD Environments
-
-- [ ] **Environment Configuration**
-- Cloud provider: ☐ Azure
-- Primary environment name: `________________________________` (e.g., `azr-prod-us`)
-- Additional environments needed:
-- ☐ Development: `________________________________`
-- ☐ Testing: `________________________________`
-- ☐ Staging: `________________________________`
-- ☐ Other: `________________________________`
-
-#### Service Principal Requirements
-
-- [ ] **Automation Service Principal**
-- Service principal naming convention: `________________________________` (default: `sp-Azure Local Cloud-cicd`)
-- Permission scope: ☐ Subscription ☐ Resource Group ☐ Custom
-- Required RBAC roles:
-- ☐ Contributor (required)
-- ☐ User Access Administrator (required for RBAC assignments)
-- ☐ Other: `________________________________`
-- Required Entra ID roles:
-- ☐ Application Administrator (for runner deployment)
-- ☐ Groups Administrator (for group management)
-- ☐ Other: `________________________________`
-
-- [ ] **Credential Storage**
-- Azure Key Vault name: `________________________________`
-- Key Vault resource group: `________________________________`
-- Secret naming convention: `sp-azurelocal-cicd-*` (appid, secret, tenantid, objectid)
-- Secret rotation policy: ☐ 90 days ☐ 180 days ☐ 365 days (max)
-- Calendar reminders configured for rotation: ☐ Yes ☐ No
-
-### Section 3: CI/CD Infrastructure Requirements
-
-**Reference:** [CI/CD Runner Deployment](../automation/01-cicd-infra/phase-01-cicd-setup/task-06-deploy-runners)
-
-#### CI/CD runner Infrastructure Sizing
-
-- [ ] **Workload Characteristics**
-- Expected pipeline frequency: ☐ Hourly ☐ Daily ☐ On-demand ☐ Other: `____________`
-- Expected concurrent jobs: ☐ 1-2 ☐ 3-5 ☐ 6-10 ☐ 10+
-- Typical job duration: ☐ &lt;5 min ☐ 5-15 min ☐ 15-30 min ☐ >30 min
-- Large Terraform state files expected: ☐ Yes ☐ No
-
-- [ ] **VMSS Configuration**
-- VM instance size: ☐ Standard_D2s_v3 (default) ☐ Standard_D4s_v3 ☐ Other: `____________`
-- Autoscaling max instances: ☐ 2 (default) ☐ 3-5 ☐ 6-10
-- Azure region for runner deployment: `________________________________`
-- Resource group name: `________________________________` (default: `rg-{customer}-cicd-prod-{region}-001`)
-
-- [ ] **Network Connectivity**
-- SSH access required (for Ansible): ☐ Yes (azrshci product) ☐ No
-- Custom NSG rules needed: ☐ Yes ☐ No
-- Outbound internet access method: ☐ NAT Gateway (default) ☐ Azure Firewall ☐ Proxy
-
-#### Terraform Backend Configuration
-
-- [ ] **State Storage Requirements**
-- Storage account naming: `________________________________` (e.g., `sttfstateiic001`)
-- Storage account resource group: `________________________________` (e.g., `rg-iic-tfstate-prod-eus-001`)
-- Blob container name: `________________________________` (default: `tfstate`)
-- Storage redundancy: ☐ LRS ☐ GRS ☐ ZRS ☐ GZRS
-- Azure region for state storage: `________________________________`
-
-- [ ] **State File Security**
-- Blob versioning enabled: ☐ Yes ☐ No
-- Soft delete retention (days): `______` (default: 30)
-- Encryption at rest: ☐ Microsoft-managed keys ☐ Customer-managed keys
-- RBAC access control: ☐ Yes (recommended) ☐ Access keys
-
-- [ ] **State Locking**
-- State locking required: ☐ Yes (recommended) ☐ No
-- Lock timeout (seconds): `______` (default: Azure handles automatically)
-
-#### Pipeline Configuration
-
-- [ ] **Drift Detection**
-- Drift detection enabled: ☐ Yes ☐ No
-- Drift detection schedule: ☐ Daily (weekdays) ☐ Daily (all days) ☐ Weekly ☐ Custom: `____________`
-- Drift detection cron expression: `________________________________` (default: `00 10 * * 1-5` = 10 AM UTC weekdays)
-- Drift notification recipients: `________________________________`
-
-- [ ] **Approval Gates**
-- Manual approval required for production: ☐ Yes ☐ No
-- Approval timeout (hours): `______`
-- Approver groups: `________________________________`
-- Auto-approve for non-production: ☐ Yes ☐ No
-
-- [ ] **Pipeline Integrations**
-- Slack notifications: ☐ Yes ☐ No - Webhook: `________________________________`
-- Email notifications: ☐ Yes ☐ No - Recipients: `________________________________`
-- Microsoft Teams notifications: ☐ Yes ☐ No - Webhook: `________________________________`
-- Custom integrations: `________________________________`
-
-### Section 4: Access and Group Requirements
-
-**Reference:** [Microsoft Learn - Entra ID Role-Based Access](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/)
-
-#### Entra ID Group Configuration
-
-- [ ] **Operational Groups**
-- Operations team group name: `________________________________` (e.g., `azurelocal-ops`)
-- Engineering team group name: `________________________________` (e.g., `azurelocal-eng`)
-- Admin team group name: `________________________________` (e.g., `azurelocal-admins`)
-- Additional groups needed: `________________________________`
-
-#### RBAC Role Requirements
-
-- [ ] **Azure RBAC Roles**
-- Deployment team RBAC assignment preference:
-- ☐ Owner (full control, includes RBAC management)
-- ☐ Contributor + User Access Administrator (recommended, granular permissions)
-- ☐ Custom role (specify requirements): `________________________________`
-- Subscription-level roles required: ☐ Yes ☐ No
-- Resource group-level roles required: ☐ Yes ☐ No
-- Resource-level roles required: ☐ Yes ☐ No (not typical)
-
-#### Entra ID Role Requirements
-
-- [ ] **Entra ID Admin Roles**
-- Deployment team Entra ID role preference:
-- ☐ Default roles (Global Reader, Service Support Administrator)
-- ☐ Least-privilege roles (Directory Readers, Security Reader, Service Support Administrator)
-- ☐ Custom roles (specify): `________________________________`
-- Justification for custom roles if selected: `________________________________`
-
-### Section 5: Azure Landing Zone and Governance
-
-**Reference:** [Azure Local Toolkit — Governance Module](https://github.com/AzureLocal/azurelocal-toolkit)
-
-#### Management Group Hierarchy
-
-- [ ] **Management Group Structure**
-- Root management group name: `________________________________` (e.g., `IIC Root`)
-- Platform management group name: `________________________________` (e.g., `Platform`)
-- Landing zones management group name: `________________________________` (e.g., `Landing Zones`)
-- Additional management groups needed: `________________________________`
-
-- [ ] **Policy Inheritance**
-- Azure Policy set assignment scope: ☐ Root ☐ Platform MG ☐ Landing Zones MG ☐ Subscription
-- Custom policies required: ☐ Yes ☐ No
-- Policy exclusions needed: ☐ Yes ☐ No - Specify: `________________________________`
-
-- [ ] **RBAC Inheritance**
-- RBAC roles inherited from root: ☐ Yes ☐ No
-- Management group-level role assignments needed: ☐ Yes ☐ No
-- Custom role definitions required: ☐ Yes ☐ No
-
-#### Subscription Planning
-
-- [ ] **Management Subscription**
-- Subscription name: `________________________________` (e.g., `Management`)
-- Subscription ID (if existing): `________________________________`
-- Subscription owner: `________________________________`
-- Cost center/billing tag: `________________________________`
-- Budget alert threshold: `$____________`
-
-- [ ] **Azure Local Subscription(s)**
-- Number of subscriptions needed: ☐ 1 ☐ 2-5 ☐ 6-10 ☐ 10+
-- Subscription naming pattern: `________________________________` (e.g., `AzureLocal - {Region}`)
-- Subscription IDs (if existing):
-
-1.  `________________________________`
-2.  `________________________________`
-3.  `________________________________`
-
-- Subscription owners: `________________________________`
-- Cost centers/billing tags: `________________________________`
-- Budget alert thresholds: `________________________________`
-
-- [ ] **Subscription Settings**
-- Resource provider registrations required:
-- ☐ Microsoft.AzureStackHCI
-- ☐ Microsoft.ResourceConnector
-- ☐ Microsoft.Compute
-- ☐ Microsoft.Storage
-- ☐ Microsoft.Network
-- ☐ Microsoft.HybridCompute (Azure Arc)
-- ☐ Other: `________________________________`
-- Subscription-level tags:
-- Environment: `________________________________` (e.g., Production, Development)
-- CostCenter: `________________________________`
-- Owner: `________________________________`
-- Project: `________________________________`
-- Other: `________________________________`
-
-#### Governance Module Configuration
-
-- [ ] **Governance Module Settings**
-- Module version: `________________________________` (e.g., `~> 1.0`)
-- Deployment subscription: `________________________________`
-- Deployment resource group: `________________________________`
-- Governance scope: ☐ Management Group ☐ Subscription ☐ Resource Group
-
-- [ ] **Regulatory Compliance Requirements**
-- Compliance frameworks required:
-- ☐ None
-- ☐ HIPAA
-- ☐ PCI DSS
-- ☐ NIST 800-53
-- ☐ ISO 27001
-- ☐ SOC 2
-- ☐ FedRAMP
-- ☐ Other: `________________________________`
-- Compliance reporting frequency: ☐ Daily ☐ Weekly ☐ Monthly
-- Compliance report recipients: `________________________________`
-
-#### Resource Group Structure
-
-- [ ] **Resource Group Naming Convention**
-- Naming pattern: `________________________________` (e.g., `rg-{customer}-{purpose}-{env}-{region}-{instance}`)
-- Example resource group name: `________________________________` (e.g., `rg-iic-azlocal-prod-eus-001`)
-- Delimiter: ☐ Hyphen (-) ☐ Underscore (\_) ☐ None
-
-- [ ] **Required Resource Groups (Examples)**
-- Management infrastructure: `________________________________`
-- Networking infrastructure: `________________________________`
-- Security infrastructure (Key Vault): `________________________________`
-- Monitoring infrastructure: `________________________________`
-- Azure Local clusters (per-site):
-- Site 1: `________________________________`
-- Site 2: `________________________________`
-- Site 3: `________________________________`
-- Terraform state storage: `________________________________`
-- CI/CD runner infrastructure: `________________________________`
-
-- [ ] **Resource Group Settings**
-- Azure region(s) for resource groups: `________________________________` (e.g., `eastus`, `westus2`)
-- Resource group-level tags:
-- Purpose: `________________________________`
-- Environment: `________________________________`
-- CostCenter: `________________________________`
-- ManagedBy: ☐ Azure Local Cloud ☐ Customer ☐ Terraform
-- Other: `________________________________`
-- Resource locks required: ☐ Yes ☐ No
-- If Yes, lock type: ☐ ReadOnly ☐ CanNotDelete
-
-#### Tagging Taxonomy
-
-- [ ] **Required Tags (All Resources)**
-- Environment: ☐ Required - Values: `________________________________` (e.g., Production, Development, Testing)
-- CostCenter: ☐ Required - Values: `________________________________`
-- Owner: ☐ Required - Values: `________________________________`
-- Project: ☐ Required - Values: `________________________________`
-- ManagedBy: ☐ Required - Values: ☐ Terraform ☐ Manual ☐ Automation
-- CreatedDate: ☐ Required - Format: `________________________________`
-- ExpirationDate: ☐ Optional - Format: `________________________________`
-
-- [ ] **Optional Tags**
-- Application: `________________________________`
-- Workload: `________________________________`
-- DR-Tier: `________________________________`
-- Backup-Policy: `________________________________`
-- Compliance: `________________________________`
-- Other: `________________________________`
-
-## Part 2: On-Premises Discovery
-
-This section covers Active Directory and enterprise network preparation.
-
-### Section 8: Active Directory Planning
-
-- [ ] **Domain Configuration**
-- Domain name: `________________________________`
-- Forest functional level: `________________________________`
-- Domain functional level: `________________________________`
-- DNS servers: `________________________________`
-- NTP servers: `________________________________`
-
-- [ ] **Organizational Units (OUs)**
-- Computer OU for Azure Local nodes: `________________________________`
-- User OU for service accounts: `________________________________`
-- Group OU for security groups: `________________________________`
-
-- [ ] **Service Accounts**
-- Azure Local deployment account: `________________________________`
-- Domain join account: `________________________________`
-- Backup account: `________________________________`
-
-### Section 9: Enterprise Network Infrastructure Validation
-
-- [ ] **Network Topology**
-- Core switch models: `________________________________`
-- Distribution switch models: `________________________________`
-- Access switch models: `________________________________`
-- Firewall models: `________________________________`
-
-- [ ] **VLAN Configuration**
-- Management VLAN: `______`
-- Storage VLANs: `______`, `______`
-- VM traffic VLANs: `______`
-
-- [ ] **DHCP and DNS**
-- DHCP server: `________________________________`
-- DNS servers: `________________________________` (**cannot be changed after deployment**: the same servers on every node and on the infrastructure IP range, at least one outside the Azure Local instance, no public resolvers such as 8.8.8.8)
-- NTP servers: `________________________________`
-- Node and cluster IP assignment: ☐ Static ☐ DHCP with reservations (the management IP pool is needed either way; local identity requires static)
-- Internal ranges avoided for node, cluster, infrastructure pool, DNS, proxy and gateway IPs: ☐ `10.96.0.0/12` ☐ `10.244.0.0/16` (deployments created on 2610 or later use `10.96.0.0/24` for the Arc resource bridge service range; plan around `10.96.0.0/12` to be safe)
-
-## Part 3: Site-Specific Discovery
-
-This section covers per-site hardware, network, and workload planning.
-
-### Section 10: Site Network Infrastructure
-
-- [ ] **Site Details**
-- Site code: `________________________________`
-- Site name: `________________________________`
-- Address: `________________________________`
-- Contact: `________________________________`
-
-- [ ] **Network Configuration**
-- Management network: `________________________________`
-- Storage networks: `________________________________`
-- VM networks: `________________________________`
-
-### Section 11: Hardware Configuration
-
-- [ ] **Server Inventory**
-- Number of nodes: `______`
-- Server models: `________________________________`
-- Service tags: `________________________________`
-- iDRAC IPs: `________________________________`
-
-- [ ] **Network Interfaces**
-- Network adapter ports per node: ☐ 2 ☐ 4 ☐ 6 ☐ 8 (at least two ports per intent)
-- Intent pattern (hyperconverged): ☐ 2 ports, all traffic in one intent (switch for storage) ☐ 4 ports, management and compute on Port 1 and 2, storage on Port 3 and 4 ☐ 6 ports, management Port 1 and 2, compute Port 3 and 4, storage Port 5 and 6 ☐ 8 ports, adds a second compute or backup intent ☐ Custom
-- Storage connectivity: ☐ Switched ☐ Switchless (1 to 4 nodes; 3 and 4 nodes need an ARM template with explicit storage IPs)
-- Management NICs: `________________________________`
-- Storage NICs (RDMA-capable, RoCEv2 or iWARP; RDMA and jumbo frames apply to the storage intent; guest RDMA is not supported): `________________________________`
-- VM NICs: `________________________________`
-- If disaggregated: ☐ FC 4 ports ☐ FC 6 ports (guest backup) ☐ iSCSI 6 ports (dedicated iSCSI path A and B); cluster networks on VLANs `______`, `______` (defaults 1711 and 1712), outside Network ATC
-
-### Section 12: Naming Standards Workshop
-
-- [ ] **Cluster Naming**
-- Cluster name: `________________________________`
-- Node naming pattern: `________________________________`
-- iDRAC naming pattern: `________________________________`
-
-- [ ] **IP Address Allocation**
-- Management IPs: `________________________________`
-- Storage IPs: `________________________________`
-- VM IPs: `________________________________`
-
-### Section 13: Workload Discovery
-
-- [ ] **Current Workloads**
-- Number of VMs: `______`
-- VM types: `________________________________`
-- Storage requirements: `________________________________`
-- Network requirements: `________________________________`
-
-- [ ] **Future Workloads**
-- Planned VMs: `______`
-- Growth projections: `________________________________`
-
-### Section 14: Storage Architecture
+
+### 4. Landing zone and governance
+
+**Reference:** [Landing Zone Strategy](./06-landing-zone-strategy.mdx)
+
+- [ ] **Model**: ☐ Full CAF (management group hierarchy, several subscriptions) ☐ Simplified (one subscription).
+- [ ] **Management groups** (`landing_zone.management_groups[]`): root, platform, landing zones, others.
+- [ ] **Subscriptions** (`landing_zone.subscriptions[]`): names, IDs if they exist, owners, cost centre, budget alert threshold (`landing_zone.budgets`).
+- [ ] **Resource groups** (`landing_zone.resource_groups[]`): management, networking, security (Key Vault), monitoring, the cluster resource group per site. Follow the [Naming Standards](./01-naming-standards.mdx) or your own.
+- [ ] **Tags** required on resources (`tags`): environment, cost centre, owner, project, managed by.
+- [ ] **Policy and compliance** (`landing_zone.policy`): frameworks required (HIPAA, PCI DSS, NIST 800-53, ISO 27001, SOC 2, FedRAMP, none), the assignment scope, exclusions, resource locks.
+
+## Part 2: On-premises: Active Directory and network
+
+### 5. Active Directory (if the identity model is Active Directory)
+
+**Reference:** [Prepare Active Directory](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prep-active-directory?view=azloc-2611)
+
+- [ ] **Domain** (`identity.active_directory.domain_fqdn`, `netbios_name`): the fully qualified domain name (ASCII characters only), the forest and domain functional levels, the domain controllers (`domain_controllers`).
+- [ ] **Deployment OU** (`identity.active_directory.ou_path`): a new OU made for this deployment by the Active Directory preparation module, given as a distinguished name. The path cannot contain `&`, `"`, `'`, `<` or `>`. It holds every object of the instance.
+- [ ] **LCM user** (`identity.active_directory.lcm_user`): a new user with the rights on the deployment OU that the preparation module sets. Its name must be **unique for each instance** and cannot be `admin`; the password is at least 14 characters with lowercase, uppercase, a numeral and a special character, held as a secret reference. Azure Local uses this one account; it does not use a separate domain join account or backup account.
+- [ ] **Security groups** (`identity.active_directory.security_groups[]`): the groups the guide creates and their members.
+- [ ] **DNS** servers that resolve the domain (see section 6). Dynamic updates and forwarders (`dns_secure_dynamic_updates`, `dns_forwarders`).
+- [ ] **Time**: NTP source (domain controllers or an appliance; `networking.ntp_servers`).
+
+### 6. Network
+
+**Reference:** [Network considerations for cloud deployments](https://learn.microsoft.com/en-us/azure/azure-local/plan/cloud-deployment-network-considerations?view=azloc-2611) and [Physical network requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/physical-network-requirements?view=azloc-2611)
+
+- [ ] **Top-of-rack (ToR) switches (T)**: make, model and firmware of the ToR switches the machines connect to (`network_devices[]`), their link speed per port, and whether storage is switched or switchless (`scenario.storage_connectivity`). The core, distribution and access layers are not part of the design unless you are changing them.
+- [ ] **Management network (T)** (`networking.management`): subnet, gateway, VLAN ID, and how addresses are assigned to the machines (static or DHCP with reservations; local identity needs static).
+- [ ] **Management IP pool (T)** (`networking.management.infrastructure_pool`): a range of **at least 6 contiguous addresses** in the management subnet. They serve infrastructure services; the first goes to failover clustering.
+- [ ] **Network ATC intents (T)** (`networking.intents`): which adapter ports carry management, compute and storage (2, 4, 6 or 8 ports per machine, at least two per intent), and whether the management and compute intents are grouped.
+- [ ] **Storage networks (T)** (`networking.storage`, `networking.vlans`): two storage VLAN IDs (the Network ATC defaults are 711 and 712) and whether Network ATC assigns the storage IPs automatically (the default) or you define them.
+- [ ] **RDMA and DCB (T)**: RDMA type (RoCEv2 or iWARP), and priority flow control and enhanced transmission selection for the storage intent (switched hyperconverged storage).
+- [ ] **Link speed**: the speed each port runs at, which is the lower of the adapter and the switch port. Every machine needs the same speeds per intent: from 2611 inconsistent link speeds across machines are a critical error.
+- [ ] **DNS servers** (`networking.management.dns_servers`): the same servers on every machine and on the infrastructure range; they must resolve the Active Directory domain; at least one outside the instance; no public resolvers; and **they cannot be changed after deployment**. They must not use an address in `10.96.0.0/12` or `10.244.0.0/16` (the reserved Kubernetes ranges), and neither may any node, cluster, pool, proxy or gateway address.
+- [ ] **Logical networks for VMs (T)** (`networking.logical_networks`): VLANs and address ranges for workloads.
+- [ ] **Outbound path (T)** (`scenario.outbound_path`, `networking.outbound`): direct, proxy, Arc gateway, proxy plus Arc gateway or private path, the firewall allow list and the Environment Checker result. Plan it on [Outbound Connectivity and Firewall](./12-outbound-connectivity-and-firewall.mdx).
+
+## Part 3: The instance and the site
+
+### 7. Site
+
+- [ ] **Site (T)** (`site.code`, `site.name`, `site.location`, `site.customer`, `site.owner`): code, name, address and contact. Several sites mean one `infrastructure.yml` per instance.
+- [ ] **Rack aware?** (`scenario.topology`): standard or rack aware. See [Rack Aware Clustering](./09-rack-aware-clustering.mdx).
+- [ ] **Connectivity mode** (`scenario.connectivity`): connected or disconnected; a disconnected site is covered in [Disconnected Operations](../disconnected-operations/index.mdx).
+
+### 8. Machines
+
+- [ ] **Machine names (T)** (`nodes[].name`): a unique name per machine, 15 characters or fewer (NetBIOS). Set them now, not in the naming workshop only. See [Naming Standards](./01-naming-standards.mdx).
+- [ ] **Local administrator (T)** (`identity.local_admin`): one user name and password, **identical on every machine**, the password at least 14 characters with lowercase, uppercase, a numeral and a special character, held as a secret reference.
+- [ ] **Hardware (T)** (`hardware.vendor`, `hardware.model`, `hardware.cpu_cores`, `hardware.memory_gib`, `hardware.drives`, `hardware.boot_drives`, `hardware.network_cards`): see [Hardware Requirements](./05-hardware-requirements.mdx).
+- [ ] **Out-of-band access (T)** (`nodes[].bmc`): the BMC address and login for each machine (the login is a secret reference).
+- [ ] **Serial numbers and MAC addresses**: not known at planning time. Hardware discovery fills them in later (`nodes[].serial_number`, the BMC and port MAC addresses).
+- [ ] **OEM support contract**: provider, level and who raises cases.
+
+### 9. Instance resources
+
+- [ ] **Custom location (T)** (`azure.custom_location`): an optional name for the custom location used for VM management.
+- [ ] **Cloud witness (T)** (`cluster.witness`): a storage account is **required for a two-machine instance**, and **one per instance** (it cannot be shared between systems). Name it to the Azure storage account rules.
+- [ ] **Instance Key Vault (T)** (`cluster.key_vault`): a vault for the instance's secrets, local administrator credentials and BitLocker recovery keys. It must allow public network access while deploying, and a Key Vault behind a private endpoint is not supported for the deployment.
+- [ ] **Cluster name (T)** (`cluster.name`): 15 characters or fewer.
+
+### 10. Operating system, release and install method
+
+- [ ] **OS route (T)** (`scenario.os_install`): ☐ the OEM image ☐ the Microsoft ISO ☐ simplified provisioning (ZTP). Say who supplies the Solution Builder Extension (SBE) package and the drivers (`hardware.sbe`).
+- [ ] **Release and SBE compatibility** (`deployment.solution_version`): the Azure Local release to deploy, and whether your hardware's SBE supports it. See [Releases and Support Lifecycle](./08-release-and-support-lifecycle.mdx).
+- [ ] **Deployment method (T)** (`scenario.deploy_method`): the Azure portal or an ARM template.
+- [ ] **If simplified provisioning**: the validated hardware list (at the time of writing Dell AX-750 and AX-650, HPE ProLiant DL360 Gen11, Lenovo ThinkAgile MX650 V3 and V4); the East US region for the provisioning resources (a preview limit); DHCP on the provisioning network, and an untagged path on the provisioning port; a media share reachable from the BMCs; the call-home endpoints; and no Azure Policy that requires tags or a region the service cannot meet. See [simplified machine provisioning](https://learn.microsoft.com/en-us/azure/azure-local/deploy/simplified-machine-provisioning?view=azloc-2611) (`provisioning.simplified`).
+
+### 11. Security and operations
+
+- [ ] **Security baseline** (`security`): the security level, BitLocker, Windows Defender Application Control and the other settings.
+- [ ] **Monitoring, updates, backup** (`operations`): Azure Monitor and Log Analytics, the update method, backup and disaster recovery.
+- [ ] **SDN** (`sdn`): whether SDN enabled by Azure Arc is needed.
+
+## Part 4: Workloads, storage and billing
+
+### 12. Workloads and sizing
+
+Surveyor needs these numbers. Enter them in Surveyor during this step.
+
+- [ ] **Current workloads**: number of VMs, vCPU and memory per VM, storage per VM, network needs. For a net-new deployment with no VMs to migrate, give the planned workloads and the planned growth instead (a migration inventory such as RVTools covers only existing VMs).
+- [ ] **Capacity and resiliency**: usable capacity needed, the resiliency level (a two-machine instance uses a two-way mirror), and growth over the planning period.
+- [ ] **Virtual desktops**: sessions per user, session host size and count, profile storage (for Azure Virtual Desktop).
+- [ ] **Future workloads**: planned VMs and growth projection.
+
+### 13. GPUs
+
+**Reference:** [Prepare GPUs for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/gpu-preparation?view=azloc-2611) and [Manage GPUs using partitioning](https://learn.microsoft.com/en-us/azure/azure-local/manage/gpu-manage-via-partitioning?view=azloc-2611)
+
+If any workload needs a GPU, decide the assignment model before you order hardware (`hardware.gpu`):
+
+- [ ] **Model**: ☐ **Discrete device assignment (DDA)**: a whole GPU goes to one VM. Needs the NVIDIA mitigation driver on every host and the NVIDIA data-center driver in the guest. ☐ **GPU partitioning (GPU-P)**: one GPU is shared by several VMs. Needs the NVIDIA vGPU host and guest drivers, which come with an **NVIDIA vGPU license**.
+- [ ] A GPU is either DDA or GPU-P, not both. **GPUs must be the same model on every machine.**
+- [ ] **VM count per GPU** (GPU-P partition count; one VM per GPU for DDA).
+- [ ] **Migration behaviour accepted**: DDA VMs do not live-migrate (they restart on a machine with a free GPU); GPU-P VMs live-migrate on build 26100 or later with vGPU 18 or later.
+- [ ] **AKS enabled by Azure Arc supports DDA only.**
+- [ ] **License** in hand (GPU-P), and the driver versions.
+
+The guide's task to prepare GPUs follows from this choice.
+
+### 14. Storage architecture
 
 **Reference:** [Storage Architecture Planning](./07-storage-planning.mdx)
 
-- [ ] **Storage Topology Decision**
+- [ ] **Storage topology** (`scenario.storage_architecture`): ☐ Storage Spaces Direct (hyperconverged) ☐ Hybrid (S2D now, SAN attached after deployment) ☐ Disaggregated SAN (no S2D). Rationale: `________________________________`
+- [ ] **SAN protocol** (if any): ☐ Fibre Channel ☐ iSCSI ☐ Dell PowerFlex (software initiator).
+- [ ] **Billing impact reviewed**: SAN means the Azure Local L2 tier and no Azure Hybrid Benefit.
+- [ ] **If SAN**: array vendor, model and firmware; admin contact; FC switch vendor, model and firmware for both fabrics; HBA vendor and model per machine (Windows Server 2025 certified) and ports; dual fabrics confirmed; for iSCSI, dedicated physical iSCSI ports per machine and the portal IPs and VLANs.
+- [ ] **LUN layout (disaggregated only)**: infrastructure LUN of at least 250 GB and performance history LUN of at least 20 GB, provisioned and RAW; workload LUNs configured after deployment.
+- [ ] **FC zoning**: the policy (redundant single-initiator or single-initiator, single-target), WWPNs collected, zoned before Arc registration for disaggregated, and **not** done until after deployment for hybrid.
 
-  - Storage topology selected: ☐ Storage Spaces Direct (S2D/hyperconverged) ☐ Hybrid (S2D now, SAN attached after deployment) ☐ Disaggregated SAN (no S2D)
-  - SAN protocol (if any): ☐ Fibre Channel ☐ iSCSI ☐ Dell PowerFlex (software initiator)
-  - Decision rationale: `________________________________`
-  - Billing impact reviewed (SAN means the Azure Local L2 tier and no Azure Hybrid Benefit): ☐ Yes
+### 15. Licensing, billing and support
 
-- [ ] **If SAN (hybrid or disaggregated):**
+- [ ] **Azure Hybrid Benefit** for Azure Local (and Windows Server subscription for guest VMs): ☐ Yes ☐ No (`operations.licensing`).
+- [ ] **Azure Virtual Desktop** or other billed services: ☐ Yes ☐ No.
+- [ ] **Billing owner and budget** for the subscription.
+- [ ] **OEM support** and Microsoft support plan.
 
-  - SAN array vendor and model: `________________________________`
-  - SAN array firmware version: `________________________________`
-  - SAN admin contact: `________________________________`
-  - FC switch vendor and model (Fabric A): `________________________________`
-  - FC switch vendor and model (Fabric B): `________________________________`
-  - FC switch firmware version: `________________________________`
-  - HBA vendor and model (per node, Windows Server 2025 certified): `________________________________`
-  - Number of HBA ports per node: `______`
-  - Dual-fabric topology confirmed: ☐ Yes ☐ No
-  - If iSCSI: dedicated physical iSCSI ports per node (no vNICs): `______`, target portal IPs and VLANs documented: ☐ Yes ☐ Pending
+## Part 5: CI/CD and Terraform (optional)
 
-- [ ] **LUN Layout (disaggregated SAN only)**
+Only needed if you deploy through pipelines ([Part 1 of the guide](../implementation/01-cicd-infra/)). Skip this part for a manual or script-driven deployment.
 
-  - Infrastructure LUN size (≥250 GB): `____ GB`
-  - Infrastructure LUN provisioned and RAW: ☐ Yes ☐ Pending
-  - Performance history LUN size (≥20 GB): `____ GB`
-  - Performance history LUN provisioned and RAW: ☐ Yes ☐ Pending
-  - Workload LUN count and sizes (configured after deployment): `________________________________`
+### 16. Source control and CI/CD
 
-- [ ] **FC Zoning Policy and Timing**
-  - Zoning policy: ☐ Redundant single-initiator (Microsoft wording) ☐ Single-initiator/single-target (Azure Local Cloud standard) ☐ Other
-  - Disaggregated: WWPNs collected from all nodes (Phase 03 Task 12) and zones configured before Arc registration: ☐ Yes ☐ Pending
-  - Hybrid: zoning deliberately **not** done until after the S2D cluster is deployed: ☐ Confirmed
+- [ ] **Platform** (`devops.platform`): ☐ GitHub ☐ GitLab ☐ Azure DevOps, the organisation, project and repository name (`devops.organization`, `devops.project`, `devops.repository`).
+- [ ] **Environments** (`devops.environments`): cloud, primary environment name, development, test, staging.
+- [ ] **Branch protection**: approvals required (two by default, three for core repositories, none for a sandbox) and the approval groups.
+- [ ] **Automation identity**: naming, scope (subscription, resource group or custom), and RBAC roles (Contributor and User Access Administrator), plus the Entra roles for runner deployment and group management (`devops.authentication`).
+- [ ] **Credential storage**: the Key Vault, the secret naming convention, rotation policy (90, 180 or 365 days) and reminders.
+- [ ] **Runners** (`devops.runners`): pipeline frequency, concurrent jobs, job duration, VM size, maximum instances, region, resource group, outbound method (NAT gateway, Azure Firewall or proxy), SSH access for Ansible.
+- [ ] **Notifications and approvals**: approval gates for production, timeout, approver groups, email, Teams or Slack notifications.
 
+### 17. Terraform backend
+
+- [ ] **State storage** (`devops.state`): storage account, resource group, container (default `tfstate`), redundancy (LRS, GRS, ZRS, GZRS) and region.
+- [ ] **Security**: blob versioning, soft delete retention (default 30 days), encryption (Microsoft-managed or customer-managed keys), RBAC rather than access keys.
+- [ ] **Locking**: state locking on (recommended).
+- [ ] **Drift detection**: enabled, the schedule (a cron expression such as weekdays at 10:00 UTC) and the notification recipients.
 
 ## Implementation Readiness Checklist
 
-- [ ] All Part 1 discovery completed
-- [ ] All Part 2 discovery completed
-- [ ] All Part 3 discovery completed per site
-- [ ] cluster-config.csv populated
-- [ ] cluster-configuration.md populated
-- [ ] Naming standards finalized
-- [ ] Network configuration validated
-- [ ] Hardware inventory complete
+- [ ] Parts 1 to 4 completed (Part 5 only if you use pipelines).
+- [ ] Each answer is in `infrastructure.yml`, either exported from Trailwright or written from the toolkit template.
+- [ ] `Test-InfrastructureFile.ps1` passes. Serial numbers, MAC addresses and the Arc machine names are filled in later by hardware discovery and ZTP.
+- [ ] Naming standards finalised (yours, or the recommendations).
+- [ ] Network configuration and the outbound path agreed with the network team.
+- [ ] Hardware inventory and the GPU decision complete.
+- [ ] The firewall request raised.
 
 ## Discovery Deliverables
 
-- Completed discovery checklist
-- cluster-config.csv
-- cluster-configuration.md
+- The completed checklist, or the Trailwright design
+- `infrastructure.yml` (schema 5)
+- The Surveyor sizing handoff
 - Network diagrams
 - Hardware inventory
-- Naming standards document
+- The naming standard in use
