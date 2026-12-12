@@ -43,7 +43,8 @@ Learn also states that all parameters in the JSON file must be filled out, inclu
 | Requirement | Description | Validation |
 |-------------|-------------|------------|
 | Azure CLI or PowerShell | Az module installed | `Get-Module -Name Az` |
-| Subscription access | User Access Administrator and Contributor on the subscription | Verify in IAM |
+| Azure sign-in | The identity that runs the deployment: the automation identity (a managed identity on the runner or workstation VM, `Connect-AzAccount -Identity`) or the signed-in operator account | `Get-AzContext` |
+| Subscription access | The deployment identity has User Access Administrator and Contributor on the subscription | Verify in IAM |
 | Resource group roles | On the Arc resource group: Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, Storage Account Contributor, plus Azure Connected Machine Onboarding and Azure Connected Machine Resource Administrator | Verify in IAM |
 | Resource group | Created for cluster deployment | `Get-AzResourceGroup` |
 | Platform Key Vault | Stores deployment credentials (local admin, LCM passwords) | Secrets populated in prior phases |
@@ -58,15 +59,33 @@ Learn also states that all parameters in the JSON file must be filled out, inclu
 Before starting the deployment procedure, confirm each item:
 
 1. **`infrastructure.yml` complete for this design** — the master file (schema 5) with `scenario.identity: active_directory`, `cluster.*`, `nodes[]`, `networking.management`, `networking.intents[]`, `identity.local_admin` and `identity.active_directory.*`. The optional `deployment` block holds the run settings of the toolkit script. Check the file with `./scripts/common/infrastructure/Test-InfrastructureFile.ps1 -Path ./infrastructure.yml`
-2. **Authenticated to Azure** — run `Connect-AzAccount` (PowerShell) or `az login` (CLI) on the machine where you will execute commands
+2. **Authenticated to Azure as the deployment identity** — the toolkit scripts do not sign in. Sign in first as the identity that holds the roles above: the automation identity (`Connect-AzAccount -Identity` on an Azure VM or runner with a managed identity, or `az login --identity`) or, when an operator runs it by hand, `Connect-AzAccount` (PowerShell) or `az login` (CLI). Confirm with `Get-AzContext` that the account is the one you expect. With a managed identity, set `azure.hci_resource_provider_object_id` in the file (Task 2), because a managed identity cannot read the directory by default. The same identity needs the subscription and resource group roles in the table above (User Access Administrator and Contributor on the subscription; the Azure Stack HCI Administrator, Key Vault and Storage Account roles on the resource group); it does not need to be a person
 3. **PowerShell modules installed** — the toolkit scripts need PowerShell 7 with `powershell-yaml`, `Az.Accounts` and `Az.KeyVault`
 4. **Arc machines registered** — Phase 04 complete. The toolkit takes the Arc machine resource IDs from the ZTP handoff (`-HandoffFile`). Without a handoff it uses `nodes[].arc_machine_name` (default: `nodes[].name`) in `azure.resource_group`
 5. **Secrets stored** — the secrets that `identity.local_admin.password` and `identity.active_directory.lcm_user.password` reference (`keyvault://<vault>/<secret>`) exist in the platform Key Vault (from prior phases)
 6. **AD infrastructure ready** — domain reachable, OU created, LCM service account has the delegated OU permissions (created by `New-HciAdObjectsPreCreation`)
-7. **Domain membership decided** — the nodes are either in a workgroup (default; the deployment joins them to the domain) or, with Azure Local 2604 or later, already domain joined with the deployment user in the local Administrators group. See [Optional: domain join before deployment](../../../../phase-02-os-installation/manual-installation/task-03-manual-os-installation.mdx#optional-domain-join-before-deployment)
+7. **Domain membership known** — the nodes are either in a workgroup (the deployment then joins them to the domain) or already domain joined with the deployment user in the local Administrators group (Azure Local 2604 or later). See [Optional: domain join before deployment](../../../../phase-02-os-installation/manual-installation/task-03-manual-os-installation.mdx#optional-domain-join-before-deployment)
+
+:::info Nodes already joined (the toolkit route)
+With `scenario.identity: active_directory`, the Phase 03 OS configuration (and ZTP) has already joined the nodes to the domain and put the accounts named in `identity.active_directory.local_admin_members` (by default the instance's administrators group and the LCM user) in each node's local Administrators group. Do not expect a workgroup node on this route. Check it before Validate:
+
+```powershell
+# Run on a machine that can reach the nodes; <node> is each node name from nodes[].name
+Invoke-Command -ComputerName <node> -ScriptBlock {
+    [pscustomobject]@{
+        Node          = $env:COMPUTERNAME
+        Domain        = (Get-CimInstance Win32_ComputerSystem).Domain
+        SecureChannel = Test-ComputerSecureChannel
+        Administrators = (Get-LocalGroupMember -Group 'Administrators').Name -join '; '
+    }
+}
+```
+
+Expected: `Domain` is the domain of `identity.active_directory.domain_fqdn`, `SecureChannel` is `True`, and the LCM user (the deployment user) is in `Administrators`. The pre-cluster verification (Task 4, Step A) checks the join state of every node (`ID-AD-010`). A node that is joined but missing the local administrator: run the OS configuration again in Apply mode (its `DomainJoin` step adds the accounts of `identity.active_directory.local_admin_members` after the join), or add the account by hand with `Add-LocalGroupMember`.
+:::
 
 :::info Where to Run From
-All commands in this runbook run on a management or jump box that is signed in to Azure, with a clone of azurelocal-toolkit. Every toolkit script takes the master file as `-InfrastructureFile` (mandatory). There is no default path.
+All commands in this runbook run from a workstation (or a pipeline runner) that is signed in to Azure as the deployment identity, has a clone of azurelocal-toolkit, and can reach the nodes, a domain controller and the DNS servers of the file: the pre-cluster verification reads them. A jump host works the same way but is not required. Every toolkit script takes the master file as `-InfrastructureFile` (mandatory). There is no default path.
 :::
 
 :::info Key Vault Architecture
@@ -93,6 +112,10 @@ Per Microsoft Learn, starting with software version 12.2512 new deployments do n
 | `azure.hci_resource_provider_object_id` | string | HCI RP Object ID |
 | `key_vaults[]` | object | Key Vault references |
 | `networking` | object | Network intents and IP allocation |
+| `deployment.solution_version` | string | The solution version the nodes run (four numeric parts, for example `12.2611.1004.9`). Set it to the version ZTP installed (the `vsrVersion` of the ZTP handoff) or the version you passed as `TargetSolutionVersion` at Arc registration. The pre-cluster verification check SB-006 blocks the verdict when the target solution version is unknown or the SBE package is not validated for it |
+| `deployment.pre_cluster_verification_max_age_hours` | int | How long a passing verification result stays valid for the ARM run (default 4, 1 to 168) |
+| `deployment.acknowledge_known_issues` | list of string | Known-issue ids you accept, so a precondition or a resume that a known issue would block goes ahead |
+| `deployment.events_directory` | string | The one folder where the toolkit writes event feeds and Sonar reads them |
 
 ---
 
@@ -305,6 +328,31 @@ Requires: PowerShell 7.
 
 ### Task 4: Validate Deployment
 
+Task 4 has two steps, in this order: **Step A** checks the whole environment (read only), **Step B** submits the ARM template in **Validate** mode. The toolkit's ARM run refuses Step B unless Step A passed and is still current.
+
+#### Step A: Verify the whole environment (toolkit route)
+
+Run the full pre-cluster verification from the workstation, after the OS configuration and before Validate. It is read only and checks the Azure side, the identity, the nodes, the network, the storage and the readiness prerequisites (SBE package included) against `infrastructure.yml`.
+
+```powershell
+./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -Mode Verify -ReportDirectory ./verification
+```
+
+- **It must be the full run.** The Phase 03 Task 16 check, and any run with `-Category` (for example `-Category nodes` or `-Category identity`), is a partial check: it never satisfies the ARM run. Run `-Mode Verify` with no `-Category` so that all six categories are covered. Exit code 0 means the verdict is Pass; 1 means a check failed; 3 means a partial run.
+- **The result expires.** The ARM run accepts only a passing result that is for the same `infrastructure.yml` (a changed file changes its hash) and is not older than `deployment.pre_cluster_verification_max_age_hours` (default **4 hours**, up to 168). When Validate starts later than that, or after you edit the file, run Step A again.
+- **`-Mode Plan` does not count.** It lists the checks without a verdict.
+- **Set `deployment.solution_version`** (see the Variables table) before Step A: the SBE check SB-006 blocks the verdict when the target solution version is unknown.
+
+**The OS configuration report you hand over.** `-OsConfigurationReport` (here and in Step B) must be one report of an OS configuration run whose mode is `Apply`, whose exit code was 0 and in which **every node** says `converged`. A Plan run, a verification run, or the report of one node does not count. If you ran the OS configuration node by node (`-Node`), step by step (`-Step`), or as separate runs (a static-address run, a storage wipe), you have several reports and none of them covers every node. Finish with one run over all nodes, without `-Node` and `-Step`:
+
+```powershell
+./Invoke-AzureLocalOsConfiguration.ps1 -InfrastructureFile ./infrastructure.yml -Mode Apply -ReportDirectory ./osconfig-report
+```
+
+The run reads each node, changes only what still differs from `infrastructure.yml` (nothing, when the earlier runs did their work) and writes one report that covers every node. Hand that folder to the ARM run. Without a report, the adapter names come from the `networkAdapters` of the ZTP handoff (`-HandoffFile`).
+
+#### Step B: Validate
+
 Run the ARM template in **Validate** mode first. Validation executes the full deployment pipeline — environment checks, connectivity tests, credential validation — but stops before provisioning. Fix all errors before proceeding to Deploy.
 
 <Tabs groupId="deployment-method">
@@ -474,7 +522,7 @@ The `New-AzResourceGroupDeployment` command blocks until deployment completes (1
 ./Invoke-AzureLocalArmDeployment.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -HandoffFile ./ztp-handoff.json -Mode Deploy -ReportDirectory ./arm-deploy
 ```
 
-The deployment takes about 2.5 to 3 hours. A running deployment is attached to. A failed one is submitted again only with `-Resume`. To run Validate and Deploy in one run, use `-Mode ValidateAndDeploy` with `-ApprovalMode stop` (the default: the run ends after a good Validate; run `-Mode Deploy` after the approval) or `-ApprovalMode none` (it continues at once). The same setting is `deployment.approval` in the file. Nothing asks on the console.
+The deployment takes about 1.5 hours with one node, about 2.5 hours with two and about 3 hours with four (see the table under the tabs). A running deployment is attached to. A failed one is submitted again only with `-Resume`. To run Validate and Deploy in one run, use `-Mode ValidateAndDeploy` with `-ApprovalMode stop` (the default: the run ends after a good Validate; run `-Mode Deploy` after the approval) or `-ApprovalMode none` (it continues at once). The same setting is `deployment.approval` in the file. Nothing asks on the console.
 
 The secrets (the local administrator and the LCM user, as `keyvault://` references) are read from Key Vault into memory and sent as secure parameters. They are never written to the parameter file or to the report. To watch the steps while it runs, use [Azure Local Sonar](../../../deployment-monitoring/index.mdx).
 
@@ -512,11 +560,13 @@ After deployment starts, watch it with [Azure Local Sonar](../../../deployment-m
 
 **Expected Duration:**
 
-| Node Count | Approximate Time |
-|------------|-----------------|
-| 1-node | ~1.5 hours |
-| 2-node | ~2.5 hours |
-| 4-node | ~3 hours |
+| Node count | Deploy (this task) | Whole Phase 05 (Validate 10 to 30 minutes, Deploy, Verify 15 to 30 minutes) |
+|------------|-----------------|-----------------|
+| 1-node | about 1.5 hours | about 2 to 3 hours |
+| 2-node | about 2.5 hours | about 3 to 4 hours |
+| 4-node | about 3 hours | about 3.5 to 4.5 hours |
+
+The same table is in the [Phase 05 overview](../../../index.mdx#estimated-deployment-time).
 
 ---
 
@@ -646,6 +696,14 @@ It checks that the Azure Local instance `cluster.name` is `Succeeded`, that its 
 | Arc extension failed | Node not reachable from Azure | Verify WinRM/HTTPS and Arc agent status |
 | `deploymentMode` stuck on `Validate` | Forgot to switch mode | Run `Invoke-AzureLocalArmDeployment.ps1 -Mode Deploy`, or set `deploymentMode` to `Deploy` in the JSON |
 | Parameter file has `{{` placeholders | Incomplete placeholder replacement | Search file for `{{` and replace all remaining |
+
+### When Validate or Deploy fails
+
+1. **Do not Validate again.** Microsoft says a second Validate after a failure resets the system properties and can break license sync. The toolkit refuses it while the instance is in a failed deployment state (`-AllowRevalidate` is for support-guided recovery only).
+2. **Read the failure in Sonar.** Sonar (see [Deployment Monitoring](../../../deployment-monitoring/index.mdx)) shows the failed step, its evidence and the known failures it recognises, with the next action. Start with the failed step, not the portal summary.
+3. **Check for a known issue.** The toolkit matches the failure against its known-issues list. A known issue whose guidance is "do not retry" blocks the next run until you accept it: put its id in `deployment.acknowledge_known_issues` in `infrastructure.yml` once you have read it and decided to go on.
+4. **Fix the cause, then resume.** After a failed **Deploy**, resubmit with `-Mode Deploy -Resume` (the same parameters, the same deployment name). After a failed **Validate**, fix the cause, then run Step A again and Validate once. Without `-Resume` the toolkit does not resubmit a failed Deploy.
+5. **Attach these to a support request:** the toolkit report folder of the run (`report.json` and `summary.md`, and `arm-deployment-events.jsonl` from the events folder), the pre-cluster verification report (`report.json` and `summary.md`), the OS configuration report, the Azure deployment operations (`Get-AzResourceGroupDeploymentOperation`, below) and the node logs under `C:\CloudDeployment\Logs` from the seed node. Remove secrets and addresses you do not want to share first; the reports hold no secret values.
 
 ### Deployment Logs
 
