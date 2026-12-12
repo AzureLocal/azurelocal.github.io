@@ -8,8 +8,8 @@ scope: Standalone Environment Checker readiness assessment
 purpose: Find blocking problems in connectivity, hardware, software, Active Directory, network and Arc onboarding before the deployment wizard runs
 author: Azure Local Cloud
 created: 2026-11-08
-updated: 2026-11-08
-version: "1.0.0"
+updated: 2026-12-12
+version: "1.1.0"
 tags:
   - azure-local
   - environment-checker
@@ -87,6 +87,8 @@ The "Run it" column for the first four and the Arc integration validator is guid
 
 The module is `AzStackHci.EnvironmentChecker` in the PowerShell Gallery. It works with Windows PowerShell 5.1.
 
+**Install it on the management host** (the machine you deploy from) and run Steps 2 to 7 from there. The Software and Network validators compare the nodes, so they need PowerShell sessions to all of them. The machine that opens the sessions needs the module. Learn's examples run them from a node, but a node is the wrong place for a deployment host: the module must be removed from it before deployment (Step 8), and sessions opened from a node can fail with error `0x8009030e` because Credential Guard is on by default on Azure Local. If you see that error, run the validator from the management host instead.
+
 1. Run PowerShell as administrator.
 2. Install the latest PowerShellGet, then close the window and open a new administrator session:
 
@@ -145,15 +147,17 @@ Invoke-AzStackHciHardwareValidation -PsSession $session
 
 | Test source | Test | Severity |
 |---|---|---|
-| Processor | Desired properties, consistent properties, Hyper-V virtualization enabled | Warning |
+| Processor | Desired properties, consistent properties | Warning |
+| Processor | **Hyper-V virtualization enabled** | Critical |
 | Memory | Consistent properties, desired properties | Warning |
 | Network adapter | Consistent properties, desired properties, adapter groups consistent | Critical |
+| Firmware | TPM desired certificates and desired properties | Critical |
 | GPU | Video controller desired properties | Warning |
 | Storage | PhysicalDisk count | Critical |
 | Storage | PhysicalDisk desired properties, PhysicalDisk groups consistent | Warning |
 | Storage | **No storage pools exist** | Critical |
 | Firmware | BIOS desired properties | Warning |
-| Firmware | **Secure Boot enabled**, **TPM 2.0**, TPM desired certificates, TPM desired properties | Critical |
+| Firmware | **Secure Boot enabled**, **TPM 2.0** | Critical |
 
 A machine that still has a storage pool from earlier use fails the "No storage pools exist" test. For nodes that were used before, see [Phase 03 Task 11: Clear previous storage configuration](../../04-cluster-deployment/phase-03-os-configuration/task-11-clear-previous-storage-configuration-conditional.mdx).
 
@@ -231,18 +235,22 @@ Invoke-AzStackHciNetworkValidation -DeployAnswerFile "<answer-file-path>" -PSSes
 
 Limits stated by Microsoft: it can only run once the portal wizard has continued to the last step, just before the deployment starts, and you must run it on the final hardware you will deploy to. Learn's sample failure is a network adapter that has two IP addresses when it should have one.
 
+**Without the portal wizard (ARM template deployment).** An ARM template deployment has no wizard and so no answer file. Learn's other form gives the individual parameters instead: `-IpPools` (the starting and ending address of each infrastructure pool), `-ManagementSubnetValue` (the management subnet in CIDR form), `-PSSession`, `-SessionCredential`, `-OutputPath` and `-AtcHostIntents` (the host network intents). Take these from your `infrastructure.yml` (`networking.management.infrastructure_pool` and the intents) and the template parameters. Nothing in the toolkit files runs this validator for you. If you do not run it, run the other validators and rely on the deployment's own integrated checks, which run all validators by default.
+
+**Module version.** Run the validator with the same module version the nodes carry. Check it on a node with `Get-Module AzStackHci.EnvironmentChecker -ListAvailable`. The nodes can carry a newer version than the PowerShell Gallery lists. A newer gallery release has been seen to fail with a null-array error in the AKS CIDR overlap test when the individual-parameter form is called from a workstation. If you hit that, use the version from the nodes (copy the module folder from a node to the management host) rather than the latest gallery release.
+
 ---
 
 ## Reading the report
 
 Every validator prints a readiness report and saves it:
 
-| Item | Standalone mode default |
-|---|---|
-| Log file (contains PII) | `$HOME\.AzStackHci\AzStackHciEnvironmentChecker.log` |
-| Report file, JSON (contains PII) | `$HOME\.AzStackHci\AzStackHciEnvironmentReport.json` |
+| Item | Standalone mode default | What a new run does |
+|---|---|---|
+| Log file (contains PII) | `$HOME\.AzStackHci\AzStackHciEnvironmentChecker.log` | Adds its entries to the end of the existing file |
+| Report file, JSON (contains PII) | `$HOME\.AzStackHci\AzStackHciEnvironmentReport.json` | Overwrites the existing file, so copy it if you want to keep the result |
 
-During a deployment the same files go to `C:\CloudDeployment\Logs`. Each run overwrites the existing file, so copy them if you want to keep the result. Treat both as containing PII.
+When the Environment Checker runs as part of the deployment or another lifecycle operation, both files go to the `MASLogs` folder under `$env:LocalRootFolderPath` (run that variable in PowerShell on the machine to find the root folder). At the start of each run it deletes its files older than 14 days from `MASLogs` and renames the existing file with a date and time suffix. The deployment logs in `C:\CloudDeployment\Logs` also carry Environment Checker messages. Treat all of these as containing PII.
 
 Results are classified as success, critical, warning or informational. **Critical issues block deployment.** The results reflect the settings only at the time you ran the tool: a change to Active Directory or network settings later can turn a passed item into a critical one, so re-run the affected validator before deployment.
 
@@ -301,6 +309,7 @@ For help with validation issues during deployment or pre-registration, see [Get 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-11-08 | Azure Local Cloud | Initial document, written against Learn view azloc-2610 |
+| 1.1.0 | 2026-12-12 | Azure Local Cloud | Checked against Learn view azloc-2611: Hyper-V test is Critical, log appends and report overwrites, MASLogs cleanup, install on the management host, Credential Guard error, ARM route and module version for the network validator |
 
 ---
 
