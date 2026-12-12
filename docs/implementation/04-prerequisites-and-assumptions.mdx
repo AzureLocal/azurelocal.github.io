@@ -55,10 +55,14 @@ Azure Local deployment requires completion of comprehensive planning activities,
 | **Site Assessment** | ✅ Required | Physical infrastructure and network evaluation | [Site Assessment](../planning/03-site-assessment.mdx) |
 | **Naming Standards** | ✅ Required | Resource naming conventions and patterns | [Naming Standards](../planning/01-naming-standards.mdx) |
 | **Landing Zone Strategy** | ✅ Required | Azure foundation architecture and governance | [Landing Zone Strategy](../planning/06-landing-zone-strategy.mdx) |
+| **Hardware Requirements** | ✅ Required | The machines, drives, network adapters and firmware the deployment uses | [Hardware Requirements](../planning/05-hardware-requirements.mdx) |
+| **Storage Planning** | ✅ Required | The storage design and the sizing that goes with it | [Storage Planning](../planning/07-storage-planning.mdx) |
+| **Planning Tools** | Recommended | Sizing in Surveyor and the recorded design in Trailwright | [Planning Tools](../planning/10-planning-tools.mdx) |
 
 ### Planning Deliverables
 
-- **infrastructure.yml** populated with environment-specific values
+- **A sizing result** (the Surveyor sizing handoff, or the equivalent numbers) and the **Trailwright design export**, if you used the tools
+- **infrastructure.yml** populated with environment-specific values (the Trailwright export, completed as in [How to Use This Runbook](./02-how-to-use-this-runbook.mdx#from-a-blank-file-to-a-file-ready-for-deployment))
 - **Variable schema** aligned with customer requirements
 - **Network architecture** documented and approved
 - **Security and compliance** requirements identified
@@ -69,7 +73,7 @@ Azure Local deployment requires completion of comprehensive planning activities,
 
 :::warning Critical Assumption
 **Hardware must be racked, powered, and cabled per vendor guidance before beginning provisioning stages.** This includes:
-- All Dell AX servers physically installed in racks
+- All servers physically installed in racks
 - Power cables connected to redundant PDUs
 - Network cables installed per cabling design specifications
 - iDRAC/BMC interfaces accessible and configured
@@ -136,7 +140,7 @@ The pre-cluster verification gate checks the package on the share with six check
 | SB-003 | The three files are present |
 | SB-004 | The files are unmodified: the hashes match the manifest and, when you set them, `package_sha256` and `package_size_bytes` |
 | SB-005 | The hardware model of every node is listed in the package's own supported models. A package for the wrong hardware family fails: a 17G Intel package fails on AX-760 nodes, and the right one is `16G-45n0c-Intel` 5.0.2609.1611 |
-| SB-006 | The package version is validated for the target solution version (the package's discovery manifest lists the target solution version, for example `12.2611.1004.9`) |
+| SB-006 | The package version is validated for the target solution version (the package's discovery manifest lists the target solution version, for example `12.2611.1004.12`) |
 
 #### Keys in `infrastructure.yml`
 
@@ -175,7 +179,7 @@ Where your hardware has no SBE, or the cluster downloads it itself, set `hardwar
 
 ### Operating System
 
-- This runbook targets the Azure Local **12.x release train (OS build 26100)**. The latest release is **12.2611** (solution version 12.2611.1004.9, November 2026). In the 2611 release all new and existing deployments run OS version **26100.33822**, so network adapter and other drivers must be compatible with that OS version or with Windows Server 2025. See [Releases and Support Lifecycle](../planning/08-release-and-support-lifecycle.mdx). Azure Stack HCI 23H2 (OS build 25398) is out of support
+- This runbook targets the Azure Local **12.x release train (OS build 26100)**. The latest release is **12.2611** (solution version 12.2611.1004.12, December 2026). In the 2611 release all new and existing deployments run OS version **26100.34029**, so network adapter and other drivers must be compatible with that OS version or with Windows Server 2025. See [Releases and Support Lifecycle](../planning/08-release-and-support-lifecycle.mdx). Azure Stack HCI 23H2 (OS build 25398) is out of support
 - **Core installation** (no Desktop Experience available; management via Windows Admin Center or remote tools)
 - **Identity**: Active Directory (the default; domain recommended for production) or local identity with Azure Key Vault. With Active Directory, the machines can either stay in a workgroup until the deployment joins them to the domain, or be joined to the domain before deployment (optional, supported starting with version 2604; add the deployment user to the local Administrators group). With local identity the machines stay in a workgroup
 - **Inbox network drivers are not supported**: an adapter whose `DriverProvider` is Microsoft uses the inbox driver. Install the OEM driver first
@@ -202,7 +206,7 @@ If you are not using Dell hardware, or do not require hardware health telemetry 
 - **Git** for repository access
 - **PowerShell 7+** for advanced scripting
 - **VS Code** with PowerShell extension (recommended)
-- **GitLab** access for CI/CD pipelines
+- Access to your CI/CD platform (for example GitHub, GitLab or Azure DevOps), if you use pipelines
 
 ---
 
@@ -270,9 +274,9 @@ If `Microsoft.Insights` is not registered, the diagnostic account and Key Vault 
 
 ### Azure Arc Prerequisites
 
-- **Azure Stack HCI OS** installed on all cluster nodes (see [Section 3: Software Prerequisites](#3-software-prerequisites))
+- **Azure Local OS** installed on all cluster nodes (see [Section 3: Software Prerequisites](#3-software-prerequisites))
 - **Outbound internet connectivity** to required Azure Arc endpoints (see [Section 5: Network Prerequisites](#5-network-prerequisites))
-- **Arc Gateway** configured if deploying through a proxy environment (optional)
+- **Arc gateway** (optional): reduces the endpoints to open; see [Arc Gateway](#arc-gateway-optional). Its endpoint, `<gateway id>.gw.arc.azure.com`, goes on the firewall allow list
 - RBAC roles for Arc registration (`Azure Connected Machine Onboarding` + `Azure Connected Machine Resource Administrator`) assigned per the permissions table above
 - Since software version 12.2512 a new deployment no longer creates a Microsoft Entra application or service principal for the instance; the instance uses a system-assigned managed identity. A Key Vault that uses Private Endpoints is not supported as the deployment Key Vault, and the Key Vault must allow public network access
 
@@ -331,6 +335,8 @@ Microsoft publishes region-specific consolidated endpoint lists that include Azu
 | HPE | [HPE Azure Local endpoints](https://github.com/Azure/AzureStack-Tools/blob/master/HCI/OEMEndpoints/HPE/HPEAzureLocalEndpoints.md) |
 | Lenovo | [Lenovo Azure Local endpoints](https://github.com/Azure/AzureStack-Tools/blob/master/HCI/OEMEndpoints/Lenovo/LenovoAzureLocalEndpoints.md) |
 
+**With the Arc gateway**, add the gateway endpoint (`<gateway id>.gw.arc.azure.com`) and keep the endpoints the gateway does not redirect (see [Arc Gateway](#arc-gateway-optional)); you do not need the full list of redirected endpoints.
+
 **Additional service endpoints** may be required depending on enabled features (Azure Monitor Agent, Azure Site Recovery, Microsoft Defender, etc.). See [Firewall requirements for additional Azure services](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611#firewall-requirements-for-additional-azure-services).
 
 ### DNS decisions are permanent
@@ -382,7 +388,28 @@ RDMA, a jumbo MTU, and DCB priorities belong to the **storage** intent. Learn li
 
 ### Arc Gateway (Optional)
 
-If cluster nodes cannot reach Azure endpoints directly, deploy an [Arc Gateway](https://learn.microsoft.com/en-us/azure/azure-arc/servers/arc-gateway) to proxy Arc traffic. Arc Gateway configuration is defined in `infrastructure.yml` under `deployment.arc_gateway`.
+The [Arc gateway](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611) significantly reduces the number of outbound endpoints you must open. Supported HTTPS traffic goes through one gateway endpoint instead of many, and anything the gateway does not carry goes to your enterprise proxy or firewall. It works with or without a proxy, so the question is not whether the nodes can reach Azure directly, but how many endpoints you want to open and manage.
+
+- **When to use it.** Use it when you want a short firewall allow list, or when the firewall team asks for one. You can enable it on new deployments of 2506 and later; enabling it on an existing instance is in preview.
+- **What you create.** An Arc gateway resource in Azure, in the subscription of the Azure Local instance when workloads share the gateway. Creation takes about 9 to 10 minutes. Its endpoint (`<gateway id>.gw.arc.azure.com`) must be on the firewall allow list.
+- **What stays on the allow list.** The endpoints the gateway does not redirect: the bootstrap and Arc registration endpoints, the Key Vault and cloud witness storage endpoints, the certificate revocation list endpoints, and all HTTP traffic (the gateway does not carry HTTP). Use the [Azure Local endpoints not redirected](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611#azure-local-endpoints-not-redirected) table and the region lists above.
+- **Limit.** The gateway does not support TLS terminating proxies.
+- **Where it is configured.** In `infrastructure.yml`, under `deployment.arc_gateway`.
+
+## Simplified provisioning (ZTP) prerequisites
+
+Skip this section if you install the OS yourself. If you use [simplified machine provisioning](https://learn.microsoft.com/en-us/azure/azure-local/deploy/simplified-machine-provisioning?view=azloc-2611) (also called ZTP or zero-touch provisioning), which Microsoft lists as a preview, these apply in addition to everything else on this page:
+
+- **Preview, and East US.** In the preview only the East US region supports the provisioning resources. The resource group that holds them can be in another region.
+- **Validated hardware.** Microsoft lists the validated SKUs for the preview (at the time of writing, Dell AX-750 and AX-650, HPE ProLiant DL360 Gen11, and Lenovo ThinkAgile MX650 V3 and V4). Check the [Learn list](https://learn.microsoft.com/en-us/azure/azure-local/deploy/simplified-machine-provisioning?view=azloc-2611#hardware-prerequisites) before you choose the route.
+- **Azure.** The `AzureLocalZTP` feature registered on the `Microsoft.DeviceOnboarding` namespace, and the resource providers it needs registered (Microsoft.HybridCompute, AzureStackHCI, DeviceOnboarding, Edge, GuestConfiguration, HybridConnectivity, KeyVault, ManagedIdentity, PolicyInsights, Storage, Insights). Owner on the resource group, or Contributor plus Role Based Access Control Administrator.
+- **Azure Policy.** No policy that requires tags or a region the service cannot meet; add an exemption if one does.
+- **The site and the Arc gateway.** The site configuration you create in Azure, and the Arc gateway resource if you use one. ZTP supports the Arc gateway; check each tool in your chain for it (see [The Tool Chain](./03-the-tool-chain.mdx)).
+- **The provisioning network.** DHCP on the provisioning network, an untagged path on the provisioning port, and a media host the BMCs can reach.
+- **The machines.** A BMC with Redfish and virtual media on each machine, and an ownership voucher for each.
+- **Active Directory prepared**, as for any other deployment.
+
+The tool's own list is [ZTP prerequisites](https://azurelocal.cloud/azurelocal-ztp/prerequisites).
 
 ---
 
@@ -444,7 +471,7 @@ Use this checklist to verify all prerequisites before proceeding to implementati
 ### ☐ Software Validation
 - [ ] Azure CLI installed and authenticated
 - [ ] Azure PowerShell modules installed
-- [ ] GitLab access configured
+- [ ] CI/CD platform access configured (if you use pipelines)
 - [ ] PowerShell execution policy allows scripts
 - [ ] Windows Admin Center installed *(optional — required only for Dell OMIMSWAC hardware monitoring)*
 
@@ -475,7 +502,7 @@ Use this checklist to verify all prerequisites before proceeding to implementati
 
 ## Supported Builds
 
-- This runbook targets the Azure Local **12.x release train (OS build 26100)**. The latest release is **12.2611** (12.2611.1004.9, OS build 26100.33822); see [Releases and Support Lifecycle](../planning/08-release-and-support-lifecycle.mdx). Azure Stack HCI 23H2 (OS build 25398) is out of support
+- This runbook targets the Azure Local **12.x release train (OS build 26100)**. The latest release is **12.2611** (12.2611.1004.12, OS build 26100.34029); see [Releases and Support Lifecycle](../planning/08-release-and-support-lifecycle.mdx). Azure Stack HCI 23H2 (OS build 25398) is out of support
 - Always verify latest guidance in [Microsoft Azure Local documentation](https://learn.microsoft.com/en-us/azure/azure-local/?view=azloc-2611)
 - Check [Azure Local release notes](https://learn.microsoft.com/en-us/azure/azure-local/whats-new?view=azloc-2611) for latest features and fixes
 

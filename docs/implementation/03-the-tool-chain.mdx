@@ -8,8 +8,8 @@ scope: "Azure Local tool set"
 purpose: "Show the route from planning to day 2, the file each tool writes or reads, and where a person still carries a value from one tool to the next"
 author: "Azure Local Cloud"
 created: 2026-11-24
-updated: 2026-11-24
-version: "1.1.0"
+updated: 2026-12-12
+version: "1.2.0"
 ---
 
 # The Tool Chain
@@ -19,7 +19,7 @@ version: "1.1.0"
 > **PURPOSE**: Show which tool writes and which tool reads each file on the route
 > **MASTER REFERENCE**: [Key Inputs and Variables](./03-key-inputs-and-variables.mdx)
 
-**Status**: Active. Checked on 2026-11-24 against the `main` branch of each tool repository and the Azure Local 2611 release (solution `12.2611.1004.9`, OS `26100.33822`). The toolkit's `infrastructure.yml` schema is 5.6.35.
+**Status**: Active. Checked against the `main` branch of each tool repository and the Azure Local 2611 release (solution `12.2611.1004.12`, OS `26100.34029`, as listed on the Microsoft Learn [release information](https://learn.microsoft.com/azure/azure-local/release-information-23h2?view=azloc-2611) page, which is the place to check the current build). The version of the `infrastructure.yml` schema is the one in the toolkit's [master registry](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/config/variables/schema/master-registry.yaml); this page does not repeat it.
 
 ---
 
@@ -37,10 +37,10 @@ One variable system sits under the whole route. The master registry in the toolk
 | Tool | Reads | Writes | Status on `main` |
 | --- | --- | --- | --- |
 | [Surveyor](https://azurelocal.cloud/azurelocal-surveyor/) | For the as-built comparison: `infrastructure.yml` (paste it as it is, YAML or JSON): machines from `nodes[]`, cores and memory per machine, drives, and rack aware from `scenario.topology` | The **sizing handoff** `azure-local-sizing-handoff-*.json` (kind `azurelocal-sizing-handoff`, `schemaVersion` 1.1), in the key names of `infrastructure.yml`. 1.1 added `storage.volumes[].provisioning_type`; `provisioning` carries the same value for 1.0 readers | Connected: Trailwright imports the handoff |
-| [Trailwright](https://azurelocal.cloud/azurelocal-trailwright/) | The sizing handoff (1.0 and 1.1), a Surveyor plan manifest or its own project file | `infrastructure.yml` with `_metadata.scope: trailwright` (a planning scope). Every machine lists its ports in `nodes[].network_adapters[]` (name, slot, port index, make, model, speed, RDMA, roles); the management port carries the machine's address and MAC; the MACs of the other ports are left to hardware discovery. The Azure virtual network table asks for `address_space` | Connected. The schema version in the file is the one Trailwright last synced from the toolkit (`npm run schema:sync`), 5.6.31 on its `main` at the time of writing. Its separate environment file (`environment.yml`) is retired and stays one more release with a deprecation notice |
+| [Trailwright](https://azurelocal.cloud/azurelocal-trailwright/) | The sizing handoff (1.0 and 1.1), a Surveyor plan manifest or its own project file | `infrastructure.yml` with `_metadata.scope: trailwright` (a planning scope). Every machine lists its ports in `nodes[].network_adapters[]` (name, slot, port index, make, model, speed, RDMA, roles); the management port carries the machine's address and MAC; the MACs of the other ports are left to hardware discovery. The Azure virtual network table asks for `address_space` | Connected. The schema version in the file is the one Trailwright last synced from the toolkit (`npm run schema:sync`), which can be behind the toolkit's version. Its separate environment file (`environment.yml`) is retired and stays one more release with a deprecation notice |
 | Hardware discovery (toolkit: `Invoke-HardwareDiscovery.ps1`, `Get-HardwareInventory.ps1`) | Redfish on each BMC, plus the BMC addresses in the file | `<ServiceTag>.json`, `discovery-summary.json`, `infrastructure.discovered.yml` and `hardware-inventory-*.json` in the discovery folder | Connected through the write-back below |
 | Discovery write-back (`Update-InfrastructureYml-FromDiscovery.ps1`) | The discovery files | Into entries that exist: `nodes[].serial_number`, `nodes[].bmc.mac_address`, the port MACs and port facts, `hardware.drives.*` (with the model), `hardware.boot_drives`, `hardware.gpu`. A preview unless you give `-Apply`; a backup first | Connected. It never creates a missing machine or port entry. Firmware and BIOS versions, TPM and Secure Boot state and per-drive serials stay evidence |
-| [ZTP](https://azurelocal.cloud/azurelocal-ztp/) | `infrastructure.yml` (schema 5) | `ztp-handoff.json` (Arc machine names, `arcMachineResourceId`, the adapters Azure reports). `Convert-ZtpHandoffToClusterInputs.ps1 -InfrastructureFile` writes `nodes[].arc_machine_name` and `deployment.solution_version` into the file, with a backup | Connected. A plan makes no Azure sign-in and reads no local adapter |
+| [ZTP](https://azurelocal.cloud/azurelocal-ztp/) | `infrastructure.yml` (schema 5) | `ztp-handoff.json` (Arc machine names, `arcMachineResourceId`, the adapters Azure reports). `Convert-ZtpHandoffToClusterInputs.ps1 -InfrastructureFile` writes `nodes[].arc_machine_name` and `deployment.solution_version` into the file, with a backup | Connected. A plan makes no Azure sign-in and reads no local adapter. ZTP supports the Arc gateway, but Trailwright and some toolkit checks still treat the gateway as unavailable with simplified provisioning, so enter that combination in the file by hand and run the checks before you rely on it |
 | OS configuration (toolkit: `Invoke-AzureLocalOsConfiguration.ps1`) | `infrastructure.yml` and the ZTP handoff (`-HandoffPath`) | `report.json`, `summary.md` and `os-configuration-events.jsonl` in the report directory | Connected. The report of an **Apply** run is the one the ARM run accepts |
 | Pre-cluster gate (toolkit: `Invoke-AzureLocalPreClusterVerification.ps1`) | `infrastructure.yml` and the OS configuration report | `report.json`, `summary.md` and `precluster-verification-events.jsonl` in its report directory; in Plan mode `precluster-plan-events.jsonl` in the events folder | Connected: the ARM run refuses to go on without a passing, current result |
 | ARM Validate and Deploy (toolkit: `Invoke-AzureLocalArmDeployment.ps1`) | `infrastructure.yml`, the gate result, the OS configuration report (Apply), the ZTP handoff | `arm-deployment-events.jsonl` and the run report | Connected. The OS names of the ports come from the OS report, else from the handoff by MAC |
@@ -67,6 +67,18 @@ One variable system sits under the whole route. The master registry in the toolk
 | Day 2 as-built | `as-built-snapshot.v1` | The Ranger output folder | Ranger's `Compare-RangerDesign`, and Trailwright's as-built compare |
 
 Sonar resolves the events folder without the `-ReportDirectory` step. A run that you give `-ReportDirectory` writes its events there, where Sonar does not look, unless `deployment.events_directory` is set; the toolkit warns about this. Set `deployment.events_directory` once and every run and Sonar use the same folder.
+
+## The route with Trailwright
+
+If you recorded the design in Trailwright, the file it exports is a starting point, not a finished file. After the export:
+
+1. **Check it.** Run `Test-InfrastructureFile.ps1 -Path ./infrastructure.yml`. Fix what it lists. Trailwright's export can lag the toolkit's schema, can list fewer Key Vaults than the file refers to, and leaves out some sections (network devices, the NIC inventory, logical networks, tags and the OS configuration). Add those by hand from a template.
+2. **Discover the hardware.** Run `Invoke-HardwareDiscovery.ps1`, then `Update-InfrastructureYml-FromDiscovery.ps1` as a preview and again with `-Apply`. This fills the serial numbers, the BMC and port MAC addresses, the drives and the GPU into the entries Trailwright wrote.
+3. **Provision with ZTP**, then convert its handoff with `Convert-ZtpHandoffToClusterInputs.ps1 -InfrastructureFile`. This writes the Arc machine names and the solution version into the file.
+4. **Check it again** before the OS configuration and the pre-cluster gate.
+5. **Still by hand:** the secret references (every credential is a `keyvault://` reference to a secret that exists), the ZTP provisioning network if it is not DHCP, and anything in the list below that the export does not carry.
+
+The click-by-click steps in Trailwright are in its user guide. [How to Use This Runbook](./02-how-to-use-this-runbook.mdx#from-a-blank-file-to-a-file-ready-for-deployment) gives the same order for a file that did not come from Trailwright.
 
 ## What is not connected yet
 
@@ -96,3 +108,4 @@ These are the places where a person still carries a value from one tool to the n
 |---------|------|--------|---------|
 | 1.0.0 | 2026-11-24 | Azure Local Cloud | Initial page |
 | 1.1.0 | 2026-11-24 | Azure Local Cloud | Rewritten against the `main` branch of each tool: Beacon, Ranger, S2D Cartographer, LoadTools, Surveyor (as-built) and Draftsman read `infrastructure.yml`; Trailwright writes the ports and a planning scope; the write-back keys; the Apply report; the update and gate Plan events |
+| 1.2.0 | 2026-12-12 | Azure Local Cloud | Release line updated to 12.2611.1004.12; the schema version is taken from the toolkit registry instead of being named; the Trailwright route (export, check, discovery write-back, ZTP conversion, what stays manual); the Arc gateway note on the ZTP row |
