@@ -44,13 +44,24 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-Verify that firewall rules permit outbound access to required Azure and Dell endpoints. Work with the customer's network team to ensure all required rules are in place before proceeding with cluster deployment.
+Verify that firewall rules permit outbound access to the required Azure endpoints and, where your hardware vendor needs them, the OEM endpoints (Dell shown as the example). Work with the customer's network team to ensure all required rules are in place before proceeding with cluster deployment.
 
 :::warning Critical Requirements
 - **No HTTPS inspection** - Azure Local does not support SSL/TLS interception
 - **Ports 80 and 443** must be open for outbound traffic
-- **Azure Arc Gateway** can reduce endpoint count when enabled
+- **Azure Arc Gateway** can reduce endpoint count when enabled; see [the Arc gateway case](#arc-gateway-case)
 :::
+
+### Arc gateway case
+
+Pick the list by how the nodes reach Azure:
+
+| Outbound path | What the firewall must allow |
+|---------------|------------------------------|
+| **Direct (no Arc gateway)** | The full endpoint list on this page, and the plain HTTP (port 80) endpoints for certificate revocation checks |
+| **Arc gateway** | The endpoints the gateway does **not** redirect (Learn's [Azure Local endpoints not redirected](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611#azure-local-endpoints-not-redirected): the bootstrap and Arc registration endpoints, the Key Vault and cloud witness endpoints, and the certificate revocation endpoints over plain HTTP, because the gateway carries HTTPS only), **plus** your gateway endpoint, `<gateway-id>.gw.arc.azure.com`, on TCP 443 with **no TLS inspection**. Arc gateway does not support a TLS-terminating proxy |
+
+With a gateway the firewall still needs the not-redirected endpoints and plain HTTP; the gateway shortens the list, it does not replace it. Check Learn's [Firewall requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611) for the list for your release and region.
 
 ---
 
@@ -60,8 +71,9 @@ Verify that firewall rules permit outbound access to required Azure and Dell end
 |-------------|-------------|
 | Network Team | Coordination with firewall administrators |
 | Endpoint Lists | Azure and Dell endpoint tables (below) |
-| Testing Access | Management workstation on same VLAN as nodes |
-| Dell PowerSwitch | Step 2 completed - switches configured |
+| Testing Access | A host on the management VLAN, or Beacon booted on a node (the nodes have no OS before Part 4). See [where the test runs](#endpoint-connectivity-test-script) |
+| Switches | Step 2 completed - switches configured |
+| DHCP (simplified provisioning) | The provisioning adapter on the management VLAN needs a DHCP scope, or a reservation per management MAC, to reach Azure and the Device API |
 
 ---
 
@@ -118,11 +130,11 @@ The following Azure endpoints must be accessible from Azure Local cluster nodes:
 | `*.ods.opinsights.azure.com` | 443 | Monitoring | ✅ | Log Analytics ODS |
 | `*.oms.opinsights.azure.com` | 443 | Monitoring | ✅ | Log Analytics OMS |
 
-### Storage & Updates (Cannot use Arc Gateway)
+### Storage & Updates (Cannot use Arc Gateway, except as noted)
 
 | Endpoint | Port | Component | Arc GW | Notes |
 |----------|------|-----------|--------|-------|
-| `*.blob.core.windows.net` | 443 | Storage | ✅ | Azure Blob Storage |
+| `*.blob.core.windows.net` | 443 | Storage | ❌ Never | Azure Blob Storage. The cloud witness storage account name is one of the endpoints the gateway does not redirect; allow it on the firewall |
 | `dl.delivery.mp.microsoft.com` | 443, 80 | Updates | ❌ Never | Windows Update delivery |
 | `*.windowsupdate.com` | 443, 80 | Updates | ❌ Never | Windows Update |
 | `*.update.microsoft.com` | 443, 80 | Updates | ❌ Never | Microsoft Update |
@@ -202,7 +214,10 @@ The following endpoints are unique to each deployment:
 
 ## Endpoint Connectivity Test Script
 
-Run from management workstation on the same VLAN as cluster nodes:
+The nodes have no operating system before Part 4, so nothing runs on them yet. Run the test **either** with [Beacon](https://azurelocal.cloud/azurelocal-beacon/) booted on a node (its category 4 sweeps the per-region endpoint list from Learn and is Arc gateway and proxy aware), **or** from a host on the management VLAN with PowerShell 7:
+
+The endpoint list is kept by hand on this page and changes by release and region. For the current list, use Learn's per-region endpoint list for your release (linked from [Firewall requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611)) and treat the tables here as a summary.
+
 
 ```powershell
 # Azure Local Endpoint Connectivity Test
@@ -282,7 +297,14 @@ Write-Host "`n=== Validation Complete ===" -ForegroundColor Cyan
 - [ ] Windows Update accessible (`windowsupdate.microsoft.com`)
 - [ ] Azure Monitor endpoints accessible
 
-### Dell Endpoints
+### Firewall checklist
+- [ ] Policies allow the endpoint list above for the chosen path (direct, or gateway plus not-redirected)
+- [ ] TLS/SSL inspection is **off** for the Azure endpoints and the gateway endpoint
+- [ ] NAT for the management VLAN works both ways for the BMC-to-share path (the share host must be on a path the site routes back to)
+- [ ] DNS resolves the endpoints, and NTP is reachable
+- [ ] Simplified provisioning: a DHCP scope or a reservation per management MAC on the management VLAN
+
+### Dell Endpoints (OEM example)
 - [ ] Dell downloads accessible (`downloads.dell.com`)
 - [ ] Dell SupportAssist accessible (`supportassist.dell.com`)
 - [ ] Dell SBE storage accessible (`auabormmzpd.blob.core.windows.net`)
