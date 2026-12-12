@@ -31,24 +31,17 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-This phase deploys all Azure-side infrastructure needed for Azure Local management and operations. The deployment is organized into three steps:
+This phase deploys the Azure-side infrastructure of the reference design: networking, secure access, monitoring and management VMs. The deployment is organized into three steps:
 
-1. **Deploy Infrastructure** — Provision Azure networking, security, and VM resources (choose CI/CD or manual)
-2. **Configure VMs** — Configure management VM workloads (AD DS, utility server, NDM, Lighthouse, WAC)
+1. **Deploy Infrastructure** — Provision Azure networking, security, and VM resources with the toolkit scripts and the manual tasks (or, optionally, Terraform and the pipelines)
+2. **Management Servers** — Capture the management server details as variables; configure each server where it is used
 3. **Validate** — Verify connectivity and service health
 
-:::warning Hybrid Connectivity Required
-This phase deploys resources in Azure. **Site-to-Site VPN or ExpressRoute** connectivity between Azure and your on-premises environment is required for management VMs to communicate with Azure Local clusters. Ensure hybrid connectivity is planned before proceeding.
+:::info What Azure Local itself needs
+**Azure Local needs none of the resources in this phase.** It needs outbound access from the machines to Azure, by one of: direct internet access, a proxy, an Arc gateway, or a private path (ExpressRoute or a site-to-site VPN). A VPN gateway, VPN connection, NSGs, NAT gateway, Bastion, Key Vault and management VMs are part of this **reference design** (a management network in Azure, with secure access and a place for the management servers). The tables below say for each item whether Azure Local requires it, whether this reference design does, and where it lands. See the [firewall requirements](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements) for what the machines must reach.
 :::
 
-```mermaid
-flowchart LR
-  A["Step 1\nDeploy Infrastructure"] --> B["Step 2\nConfigure VMs"]
-  B --> C["Step 3\nValidate"]
-  
-  A1[CI/CD Pipeline] --> A
-  A2[Manual Deployment] --> A
-```
+The three steps run in this order: deploy the infrastructure (Step 1), capture the management servers (Step 2), then validate (Step 3).
 
 ---
 
@@ -57,46 +50,37 @@ flowchart LR
 Provision Azure networking, platform resources, and management VMs. Choose the deployment method that best suits your needs:
 
 <Tabs groupId="deployment-method">
-<TabItem value="pcs-cicd" label="CI/CD Pipeline (Recommended)" default>
+<TabItem value="manual" label="Toolkit Scripts and Manual Tasks" default>
 
-**✅ Recommended for production deployments**
+**The default route.** Each task has an Azure portal tab and a toolkit script (PowerShell and Azure CLI) that read `infrastructure.yml`, and each script is idempotent: you can run any task on its own, in the order of the manual index, and run it again.
 
-Deploy the complete Azure management infrastructure using the automated CI/CD Pipeline with the `azurelocal-toolkit` Terraform modules.
+**Use it when:**
+- You deploy the components your design needs, not everything in the list
+- You want to see and approve each step
+- You deploy a single component, or need to troubleshoot or customize one
+- You are learning or validating the deployment process
+
+**👉 [Go to the Manual Deployment Tasks](./02-manual-deployment/)**
+
+</TabItem>
+<TabItem value="pcs-cicd" label="Terraform and Pipelines">
+
+Deploy the same infrastructure with the `azurelocal-toolkit` Terraform modules, from a pipeline or by hand. The guide lives in the Automation section; this repository's page [Toolkit and Pipeline Deployment](./01-cicd-pipeline-deployment/) says what the modules do and do not create.
 
 **Benefits:**
-- ✅ Consistent, repeatable deployments
-- ✅ Infrastructure as Code (IaC) with version control
-- ✅ Automated testing and validation
-- ✅ Proper state management via CI/CD pipeline
-- ✅ Faster deployment with parallel resource creation
+- Infrastructure as Code with version control
+- Consistent, repeatable deployments and proper state management
+- Faster deployment with parallel resource creation
 
 **Repository:** `github.com/AzureLocal/azurelocal-toolkit`
 
-:::info CI/CD Module Scope
-The CI/CD module deploys core infrastructure but has the following limitations:
+:::info Terraform module scope
+The modules deploy the core networking, identity, monitoring and compute resources. They do **not** create the Arc gateway, the point-to-site VPN configuration, a private DNS zone or resolver, the cluster Log Analytics workspace, the witness storage account or DNS records. OS-level configuration of the management VMs is always separate, see [Management Servers](./03-vm-configuration/).
 
-**Not Included in CI/CD Module:**
-- ❌ **Management VM workloads** — OS-level configuration (AD DS, WAC, etc.) is always manual — see [Management Servers](./03-vm-configuration/)
-
-**Fixed Configuration:**
-- 📌 **Landing Zone**: Uses [single subscription model](../phase-01-landing-zones/)
-- 📌 **Resource Groups**: Predefined naming and structure
-
-For deployments requiring these components or custom landing zones, supplement with [Manual Deployment](./02-manual-deployment/) steps.
+**Fixed configuration:** the landing zone follows the model of [Phase 01](../phase-01-landing-zones/); supplement with the [manual tasks](./02-manual-deployment/) for what the modules do not cover.
 :::
 
-**👉 [Go to CI/CD Pipeline Deployment](./01-cicd-pipeline-deployment/)**
-
-</TabItem>
-<TabItem value="manual" label="Manual Deployment">
-
-**When to use:**
-- The CI/CD pipeline is unavailable or experiencing issues
-- You need to troubleshoot or customize individual components
-- You're learning or validating the deployment process
-- You need to deploy a single component without running the full pipeline
-
-**👉 [Go to Manual Deployment Procedures](./02-manual-deployment/)**
+**👉 [Go to Terraform and Pipeline Deployment](./01-cicd-pipeline-deployment/)**
 
 </TabItem>
 </Tabs>
@@ -109,15 +93,15 @@ Capture management server details as variables for use across all deployment pha
 
 **👉 [Go to Management Servers](./03-vm-configuration/)**
 
-| Server | Variable Key | Role | Configuration Phase |
+| Server | `role` in `landing_zone.virtual_machines[]` | What it does | Where it is configured |
 |--------|-------------|------|---------------------|
-| Domain Controllers (dc1, dc2) | `compute.vms.management.dc1/dc2` | Active Directory, DNS | Environment-specific |
-| Jumpbox / Utility | `landing_zone.virtual_machines[]` | Admin jump server | [Part 5, Phase 02, Task 05](../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
-| Windows Admin Center | `landing_zone.virtual_machines[]` | Cluster management portal | [Part 5, Phase 02, Task 05](../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
-| Syslog / NDM | `landing_zone.virtual_machines[]` | Syslog + SNMP receiver | [Part 5, Phase 02, Task 07](../../05-operational-foundations/phase-02-monitoring-observability/task-07-configure-network-device-logging.mdx) |
+| Domain Controllers | `domain_controller` | Active Directory, DNS | Environment-specific (see [Management Servers](./03-vm-configuration/)) |
+| Jumpbox / Utility | `jumpbox` | Admin jump server | [Part 5, Phase 02, Task 05](../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
+| Windows Admin Center | `windows_admin_center` | Cluster management portal | [Part 5, Phase 02, Task 05](../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
+| Syslog / NDM | `syslog` | Syslog + SNMP receiver | [Part 5, Phase 02, Task 07](../../05-operational-foundations/phase-02-monitoring-observability/task-07-configure-network-device-logging.mdx) |
 
 :::info Deployment-Agnostic
-These servers can reside in Azure, Azure Local, or on-premises. Set `deployment_target: azure | azurelocal | onprem` per server in your variables. See [Management Servers](./03-vm-configuration/) for all variable details.
+These servers can reside in Azure, Azure Local, or on-premises. Set `deploy_target: azure | azure_local | onprem` on each entry of `landing_zone.virtual_machines[]`. See [Management Servers](./03-vm-configuration/) for all variable details.
 :::
 
 ---
@@ -126,51 +110,50 @@ These servers can reside in Azure, Azure Local, or on-premises. Set `deployment_
 
 After completing VM configuration, verify:
 
-- [ ] VPN connectivity between Azure and on-premises is operational
+- [ ] VPN or ExpressRoute connectivity between Azure and on-premises is operational (only if your design includes it)
 - [ ] Domain Controllers are reachable and DNS resolves correctly
 - [ ] Jumpbox can reach Azure Local cluster nodes
 - [ ] Management server variables captured in `infrastructure.yml`
-- [ ] Log Analytics Workspace is collecting data
+- [ ] Log Analytics Workspace is collecting data (only if you deployed it)
 
 ---
 
 ## Component Summary
 
-All components deployed across Steps 1 and 2:
+What each component is for, whether Azure Local needs it, and where it lands. **Required for Azure Local** answers "does Azure Local fail without it"; **Required for this reference design** answers "does this guide's design assume it". "Lands in" gives the subscription and resource group for the two landing zone models: **Single** (one subscription, one management resource group, `rg-azrlmgmt-{env}-{region}-01`) and **CAF** (the Connectivity, Management or Identity subscription). The exact names come from `infrastructure.yml`.
 
-### Management Mode (Once per Environment)
+### Infrastructure Resources (Step 1)
 
-#### Infrastructure Resources (Step 1)
+| Component | Required for Azure Local | Required for this reference design | Lands in (Single / CAF) | Purpose |
+|-----------|--------------------------|------------------------------------|-------------------------|---------|
+| Virtual Network & Subnets | No | Yes | Single: management RG. CAF: Connectivity subscription, `rg-azrlconn-*` | Management network for the Azure VMs |
+| VPN Gateway | No | Only if you connect Azure to the site by VPN | Single: management RG. CAF: Connectivity | Site-to-site connectivity to on-prem |
+| VPN Connection | No | Only with the VPN gateway | Single: management RG. CAF: Connectivity | Tunnel to the on-prem site (per site) |
+| P2S VPN | No | No (optional) | Same RG as the VPN gateway | Engineer remote access |
+| Azure Bastion | No | Recommended | Single: management RG. CAF: Connectivity | Secure RDP/SSH to the Azure VMs |
+| Network Security Groups | No | Recommended for the management subnet | Single: management RG. CAF: Connectivity | Subnet-level security rules |
+| NAT Gateway | No | Only if Azure VMs need outbound internet (new VNets have no default outbound since 31 March 2026) | Single: management RG. CAF: Connectivity | Explicit outbound path for the Azure VMs |
+| Arc Gateway | No (an outbound option) | No | The Azure Local instance's subscription, in both models | One of the ways Azure Local reaches Azure |
+| Log Analytics Workspace | No | Recommended | Single: management RG. CAF: Management subscription | Monitoring, Insights for Azure Local |
+| Key Vault (management) | No (the cluster Key Vault is created by the deployment) | Yes, for the toolkit's `keyvault://` secrets | Single: management RG. CAF: Management subscription | The toolkit's secrets |
+| Management VMs | No | Depends on your design; domain controllers can be on-premises, and local identity needs none | Single: management RG. CAF: Management (Identity for domain controllers) | Domain controllers, jumpbox, WAC, syslog |
 
-| Component | Classification | CI/CD Module | Manual | Purpose |
-|-----------|----------------|------------|--------|----------|
-| Virtual Network & Subnets | **Required** | ✅ | ✅ | Azure Local management network |
-| VPN Gateway | **Required** | ✅ | ✅ | Site-to-site connectivity to on-prem |
-| VPN Connection | **Required** | ✅ | ✅ | Establish tunnel to on-prem site |
-| Azure Bastion | **Recommended** | ✅ | ✅ | Secure RDP/SSH access to VMs |
-| Network Security Groups | **Required** | ✅ | ✅ | Subnet-level security rules |
-| NAT Gateway | **Required** | ✅ | ✅ | Outbound internet for management VMs |
-| Arc Gateway | **Optional** | ✅ | ✅ | Azure Arc hybrid connectivity |
-| Log Analytics Workspace | **Recommended** | ✅ | ✅ | Monitoring and HCI Insights |
-| Key Vault | **Required** | ✅ | ✅ | Secrets management (passwords, keys) |
-| Management VMs | **Required** | ⚠️ Optional | ✅ | DC, Utility/Jumpbox, WAC, Syslog VMs |
+### Management Servers (Step 2)
 
-#### Management Servers (Step 2)
-
-| Server | Variable Key | Role | Configuration |
-|--------|-------------|------|---------------|
-| Domain Controllers | `compute.vms.management.dc1/dc2` | Active Directory, DNS | Environment-specific |
-| Jumpbox / Utility Server | `landing_zone.virtual_machines[]` | Jump server, admin tooling | Part 5, Phase 02, Task 05 |
-| Windows Admin Center | `landing_zone.virtual_machines[]` | Web-based cluster management | Part 5, Phase 02, Task 05 |
-| Syslog / NDM Server | `landing_zone.virtual_machines[]` | rsyslog + SNMP → Azure Monitor | Part 5, Phase 02, Task 07 |
+| Server | `role` | Role | Configuration |
+|--------|--------|------|---------------|
+| Domain Controllers | `domain_controller` | Active Directory, DNS | Environment-specific |
+| Jumpbox / Utility Server | `jumpbox` | Jump server, admin tooling | Part 5, Phase 02, Task 05 |
+| Windows Admin Center | `windows_admin_center` | Web-based cluster management | Part 5, Phase 02, Task 05 |
+| Syslog / NDM Server | `syslog` | rsyslog + SNMP → Azure Monitor | Part 5, Phase 02, Task 06 |
 
 ### Cluster Mode (Once per Cluster)
 
 Cluster-specific resources are deployed separately for each Azure Local cluster:
 
-- **VPN Connection** (Local Network Gateway + Connection): Deploy per-site
-- **Cluster Key Vault**: See cluster deployment stages
-- **Cluster Log Analytics Workspace**: See cluster deployment stages
+- **VPN Connection** (Local Network Gateway + Connection): deploy per site
+- **Cluster Key Vault**: created by the cluster deployment
+- **Cluster Log Analytics Workspace**: see the cluster deployment stages
 
 ## Prerequisites
 
@@ -180,13 +163,13 @@ Before starting this phase, ensure:
 - [ ] [Phase 02: Resource Providers](../phase-02-resource-providers/) completed - Required providers registered
 - [ ] [Phase 03: RBAC Permissions](../phase-03-rbac-permissions/) completed - Deployment identity has required roles
 - [ ] Network IP address ranges documented (avoid conflicts with on-prem)
-- [ ] VPN configuration details from on-prem team (ASN, BGP peer IP, public IP)
+- [ ] VPN configuration details from on-prem team (ASN, BGP peer IP, public IP), if you deploy the VPN gateway
 
 ## Next Steps
 
 After completing this phase:
 
-1. **Verify VPN connectivity** with on-premises network team
+1. **Verify VPN connectivity** with on-premises network team (if deployed)
 2. **Configure AD sites and services** on Domain Controllers
 3. **Store credentials** in Key Vault (admin passwords, service accounts)
 4. Proceed to [Phase 05: Identity & Access Management](../phase-05-identity-security/)

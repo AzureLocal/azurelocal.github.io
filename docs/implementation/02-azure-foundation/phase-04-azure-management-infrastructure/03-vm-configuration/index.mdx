@@ -29,12 +29,12 @@ status: active
 
 ## Overview
 
-Management servers support Azure Local operations regardless of where they are deployed. Each server may live in Azure (IaaS VM), Azure Local (AzureStack HCI VM), or on-premises (physical or virtual). Variable capture happens here; server-specific configuration steps live in the phases that consume each server.
+Management servers support Azure Local operations regardless of where they are deployed. Each server may live in Azure (IaaS VM), Azure Local (AzureStack HCI VM), or on-premises (physical or virtual). Variable capture happens here. Phase 04 does **not** configure AD DS, Network Device Monitoring, Lighthouse or WAC: each server is configured in the phase that uses it, as the table above says.
 
 :::info Deployment-Agnostic Design
 These servers are **not required to be Azure VMs**. Use whatever deployment target fits your environment:
 - **`azure`** — Azure IaaS VM (recommended for greenfield deployments)
-- **`azurelocal`** — VM running on an Azure Local cluster
+- **`azure_local`** — VM running on an Azure Local cluster
 - **`onprem`** — Physical server or VM in an on-premises environment
 :::
 
@@ -42,64 +42,37 @@ These servers are **not required to be Azure VMs**. Use whatever deployment targ
 
 | Server | Variable Key | Role | Configuration Phase |
 |--------|-------------|------|---------------------|
-| Domain Controller 1 | `landing_zone.virtual_machines[]` | Active Directory, DNS | Environment-specific |
-| Domain Controller 2 | `landing_zone.virtual_machines[]` | Active Directory (secondary), DNS | Environment-specific |
-| Jumpbox / Utility | `landing_zone.virtual_machines[]` | Admin jump server, line-of-sight to cluster | [Part 5, Phase 02, Task 05](../../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
-| Windows Admin Center | `landing_zone.virtual_machines[]` | Web-based cluster management portal | [Part 5, Phase 02, Task 05](../../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
-| Syslog / NDM | `landing_zone.virtual_machines[]` | Syslog + SNMP receiver → Azure Monitor | [Part 5, Phase 02, Task 07](../../../05-operational-foundations/phase-02-monitoring-observability/task-07-configure-network-device-logging.mdx) |
+| Domain Controller(s) | `landing_zone.virtual_machines[]` with `role: domain_controller` | Active Directory, DNS | Environment-specific |
+| Jumpbox / Utility | `landing_zone.virtual_machines[]` with `role: jumpbox` | Admin jump server, line-of-sight to cluster | [Part 5, Phase 02, Task 05](../../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
+| Windows Admin Center | `landing_zone.virtual_machines[]` with `role: windows_admin_center` | Web-based cluster management portal | [Part 5, Phase 02, Task 05](../../../05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) |
+| Syslog / NDM | `landing_zone.virtual_machines[]` with `role: syslog` | Syslog + SNMP receiver → Azure Monitor | [Part 5, Phase 02, Task 07](../../../05-operational-foundations/phase-02-monitoring-observability/task-07-configure-network-device-logging.mdx) |
 
 ## Variable Capture
 
-Capture server details in `infrastructure.yml` under `landing_zone.virtual_machines[]`. These variables are referenced by automation scripts across all phases.
-
-### Domain Controllers
+Capture server details in `infrastructure.yml` under `landing_zone.virtual_machines[]`: one entry per machine, with a `role` and a `deploy_target`. These keys are read by the automation scripts across all phases. Every key, with its type and default, is in the [variables reference](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/config/variables/docs/VARIABLES.md).
 
 ```yaml
-compute:
-  vms:
-    management:
-      dc1:
-        dc1_hostname: "dc01"
-        dc1_ip: "10.20.1.10"
-        dc1_fqdn: "dc01.corp.example.com"
-        dc1_deployment_target: "azure"    # azure | azurelocal | onprem
-      dc2:
-        dc2_hostname: "dc02"
-        dc2_ip: "10.20.1.11"
-        dc2_fqdn: "dc02.corp.example.com"
-        dc2_deployment_target: "azure"    # azure | azurelocal | onprem
+landing_zone:
+  virtual_machines:
+    - name: "dc01"
+      role: domain_controller       # domain_controller | jumpbox | windows_admin_center | syslog | management | other
+      deploy_target: azure          # azure | azure_local | onprem
+      private_ip: "<ip>"
+    - name: "jumpbox01"
+      role: jumpbox
+      deploy_target: azure
+      private_ip: "<ip>"
+    - name: "wac01"
+      role: windows_admin_center
+      deploy_target: azure
+      private_ip: "<ip>"
+    - name: "syslog01"
+      role: syslog
+      deploy_target: azure
+      private_ip: "<ip>"
 ```
 
-### Jumpbox / Utility Server
-
-```yaml
-      jumpbox:
-        jumpbox_hostname: "jumpbox01"
-        jumpbox_ip: "10.20.1.20"
-        jumpbox_fqdn: "jumpbox01.corp.example.com"
-        jumpbox_deployment_target: "azure"  # azure | azurelocal | onprem
-```
-
-### Windows Admin Center
-
-```yaml
-      wac:
-        wac_hostname: "wac01"
-        wac_ip: "10.20.1.21"
-        wac_fqdn: "wac01.corp.example.com"
-        wac_port: 443
-        wac_deployment_target: "azure"    # azure | azurelocal | onprem
-```
-
-### Syslog / NDM Server
-
-```yaml
-      syslog:
-        syslog_hostname: "syslog01"
-        syslog_ip: "10.20.1.50"
-        syslog_fqdn: "syslog01.corp.example.com"
-        syslog_deployment_target: "azure"   # azure | azurelocal | onprem
-```
+For a machine in Azure, the entry also takes `size`, `os`, `admin_username`, `admin_password` (a `keyvault://` reference) and the network placement; see [Task 11](../02-manual-deployment/task-11-deploy-management-vms.mdx). A domain controller entry can also set `dc_promotion` and `dsrm_password`.
 
 ## Configuration Phases
 

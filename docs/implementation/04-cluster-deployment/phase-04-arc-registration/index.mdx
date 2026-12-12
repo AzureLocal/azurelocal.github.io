@@ -25,6 +25,32 @@ description: "Register Azure Local cluster nodes with Azure Arc for cloud-based 
 
 :::info Already Arc-Registered? Skip This Phase
 If you installed the OS using **[Simplified Machine Provisioning](../phase-02-os-installation/simplified-provisioning/index.mdx)**, your servers are **already registered with Azure Arc** as part of the provisioning process. You do not need to complete this phase — proceed directly to **[Phase 05: Cluster Deployment](../phase-05-cluster-deployment/index.mdx)**, after the Phase 03 steps that still apply. See [Choose your route](../choose-your-route.mdx#decision-matrix).
+
+**Confirm before you skip.** Check that every machine is registered and **Connected**. This is the read-only check of [Task 04](./task-04-verify-arc-registration-and-connectivity.mdx), one command, and it changes nothing:
+
+```powershell
+./Invoke-ArcVerification-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -ReportDirectory ./out
+```
+
+Or, from a host with the Azure CLI, `./Test-ArcRegistration.azcli.ps1 -InfrastructureFile ./infrastructure.yml`. Every node must be reported as existing in the resource group with the status `Connected`. A node that is missing or not Connected is not registered: do this phase for it.
+:::
+
+:::info Where registration happens, by route
+Registration happens once per machine, in one of three places. Know which one applies to you, so you do not register twice or skip it by mistake.
+
+| Route | Where the machine is registered | What to do in this phase |
+|---|---|---|
+| Simplified machine provisioning (ZTP) | During provisioning | Nothing. Confirm with the check above, then go to Phase 05 |
+| OS installed from an ISO or OEM image, OS configuration run from the toolkit | In the **ArcRegistration** step of the Phase 03 OS configuration (`Invoke-AzureLocalOsConfiguration.ps1`). The combined Phase 03 run ([Task 15](../phase-03-os-configuration/task-15-complete-combined-script-all-steps.mdx)) includes this step, so it **may already have registered the machines** | Check first. If every node is Connected, skip Task 02 and continue with Task 04 |
+| Manual (Direct tabs) | On each node, with `Invoke-AzStackHciArcInitialization` ([Task 02](./task-02-register-cluster-nodes-with-azure-arc.mdx)) | Do Tasks 01 to 04 |
+
+**How to tell whether the Phase 03 run already registered the nodes:** run the ArcRegistration step in Plan mode. It reads each machine and lists whether its Arc machine exists and is Connected, and changes nothing:
+
+```powershell
+./Invoke-ArcRegistration-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml
+```
+
+A node reported as already Connected needs no registration. The step does nothing for it when you run it in Apply mode, so running Task 02 after a combined Phase 03 run does no harm.
 :::
 
 > **MASTER REFERENCE**: [Register Azure Local with Azure Arc](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-arc-register-server-permissions?view=azloc-2611)
@@ -48,6 +74,13 @@ If you installed the OS using **[Simplified Machine Provisioning](../phase-02-os
 - Nodes ready for Azure Local cluster deployment
 - The standalone Environment Checker module is uninstalled from every node before Phase 05 starts (it ships with Azure Local; a leftover copy can conflict with the deployment)
 
+:::info Before you register: the SBE package and the drivers
+Registration does not install your hardware vendor's **Solution Builder Extension (SBE)** package or the NIC drivers, and it does not check them. But both matter here:
+
+- **NIC drivers.** A node must reach Azure, so its management NIC needs a working vendor (OEM) driver. A NIC on an inbox Microsoft driver (`DriverProvider` is `Microsoft`) is not supported for Azure Local. Install the drivers in Phase 03 (the `Drivers` step).
+- **SBE.** Registration on an outdated image downloads LCM updates and reboots (see below). The SBE package for your hardware and the Azure Local version should be on the node (or on the share the automation reads) before Phase 05, because the pre-cluster verification checks it there. [Task 01](./task-01-pre-registration-validation.mdx#prerequisites) lists the check.
+:::
+
 **Outcome:** All cluster nodes registered with Azure Arc and visible in Azure Portal, enabling cloud-based deployment orchestration and management for Azure Local cluster deployment. Without Arc-enabled nodes, the cloud deployment orchestrator cannot communicate with the cluster. Arc also enables centralized monitoring, update management, and security posture management across hybrid infrastructure.
 
 :::warning Critical Warning
@@ -60,18 +93,21 @@ Arc deregistration requires OS reinstallation. Verify subscription and resource 
 
 When you run `Invoke-AzStackHciArcInitialization`, the following sequence occurs:
 
-```mermaid
-graph TD
- A[Run Invoke-AzStackHciArcInitialization] --> B{OEM Image Check}
- B -->|Current| E[Install Arc Agent]
- B -->|Outdated| C[Download LCM Updates]
- C --> D[System Reboot]
- D --> E
- E --> F[Register with Azure Arc]
- F --> G[Install Required Extensions]
- G --> H[Arc Registration Complete]
- H --> I[Node Ready for Cluster Deployment]
-```
+Follow the flow top to bottom:
+
+1. You run `Invoke-AzStackHciArcInitialization` (directly on the node, or through the toolkit's OS configuration `ArcRegistration` step).
+2. **OEM image check.**
+   - **Current image:** the registration goes straight on to step 6.
+   - **Outdated image:** the node downloads the Lifecycle Manager (LCM) updates (step 3), applies them and **reboots** (step 4), and the registration **resumes by itself** after the reboot (step 5). This can happen more than once.
+3. Download LCM updates (outdated image only).
+4. System reboot (outdated image only).
+5. Registration resumes after the reboot (outdated image only).
+6. The Arc agent is installed.
+7. The node registers with Azure Arc.
+8. The required extensions are installed.
+9. Registration is complete and the node is ready for cluster deployment (Phase 05).
+
+For an OEM user the long part is steps 3 to 5: the node updates itself, reboots and continues without you. Do not restart the registration when a node reboots, and do not interrupt it. [Task 03](./task-03-monitor-bootstrap-process.mdx) shows how to watch it.
 
 ### OEM Image Validation
 

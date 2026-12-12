@@ -29,20 +29,16 @@ status: active
 
 ## Overview
 
-This section provides **manual deployment procedures** for each Azure management infrastructure component. These procedures are intended for troubleshooting, learning, or deploying individual components when the CI/CD pipeline is unavailable.
+This section provides the **default deployment procedures** for each Azure management infrastructure component: an Azure portal procedure, and a toolkit script (PowerShell and Azure CLI) that reads `infrastructure.yml`. Each script is idempotent, so you can run a task on its own and run it again.
 
-:::info Automated Deployment Recommended
-For production deployments, use the **[CI/CD Pipeline Deployment](../01-cicd-pipeline-deployment/)** for consistent, repeatable results.
+:::info Terraform and pipelines are the alternative
+You can also deploy most of these components with the toolkit's Terraform modules and pipelines, see [Toolkit and Pipeline Deployment](../01-cicd-pipeline-deployment/). The modules do not create everything on this list (for example the Arc gateway and the point-to-site VPN configuration), so this section stays the complete reference.
 
 **Repository:** `github.com/AzureLocal/azurelocal-toolkit`
 :::
 
-:::tip When to Use Manual Procedures
-Use these manual procedures when:
-- The CI/CD pipeline is unavailable or experiencing issues
-- You need to troubleshoot or customize individual components
-- You are learning or validating the deployment process
-- You need to deploy a single component without running the full pipeline
+:::tip You do not need every task
+Deploy the components your design needs. **Azure Local itself requires none of these resources**; the table below says which are required for the reference design.
 :::
 
 ## Landing Zone Considerations
@@ -60,32 +56,32 @@ Before starting, confirm with your project lead which landing zone model applies
 
 ## Component Summary
 
-This stage deploys all Azure-side infrastructure needed for Azure Local management. Tasks 01-10 create Azure resources; Task 11 deploys all management VMs.
+This section deploys the Azure-side infrastructure of the reference design for Azure Local management. Tasks 01-10 create Azure resources; Task 11 deploys the management VMs of your design.
 
 :::tip VM Configuration
-After completing Task 11, proceed to the **[VM Configuration](../03-vm-configuration/)** section to configure individual VM workloads (AD DS, Utility Server, NDM, Lighthouse, WAC). VM Configuration applies regardless of whether you used CI/CD or manual deployment.
+After completing Task 11, proceed to the **[Management Servers](../03-vm-configuration/)** page. It captures the server variables; each server is configured where it is used (Part 5 for WAC, the jumpbox and syslog; the domain controllers per your environment).
 :::
 
 ### Networking and Platform Resources (Tasks 01-10)
 
-| Task | Component | Classification | Purpose |
+| Task | Component | Required for the reference design | Purpose |
 |------|-----------|----------------|---------|
-| 1 | [Virtual Network and Subnets](./task-01-virtual-network) | **Required** | Azure Local management network |
-| 2 | [VPN Gateway](./task-02-vpn-gateway) | **Required** | Site-to-site connectivity to on-prem |
-| 3 | [S2S VPN Connection](./task-03-s2s-vpn-connection) | **Required** | Establish tunnel to on-prem site |
-| 4 | [P2S VPN Connection](./task-04-p2s-vpn-connection) | **Optional** | Engineer remote access via Azure VPN Client (Entra ID auth) |
-| 5 | [Azure Bastion](./task-05-azure-bastion) | **Recommended** | Secure RDP/SSH access to VMs |
-| 6 | [Network Security Groups](./task-06-network-security-groups) | **Required** | Subnet-level security rules |
-| 7 | [NAT Gateway](./task-07-nat-gateway) | **Required** | Outbound internet for management VMs |
-| 8 | [Arc Gateway](./task-08-arc-gateway) | **Optional** | Azure Arc hybrid connectivity |
-| 9 | [Log Analytics Workspace](./task-09-log-analytics) | **Recommended** | Monitoring and HCI Insights |
-| 10 | [Key Vault](./task-10-key-vault) | **Required** | Secrets management (passwords, keys) |
+| 1 | [Virtual Network and Subnets](./task-01-virtual-network) | **Yes** | Management network for the Azure VMs |
+| 2 | [VPN Gateway](./task-02-vpn-gateway) | Only if you connect Azure to the site by VPN (Azure Local needs none) | Site-to-site connectivity to on-prem |
+| 3 | [S2S VPN Connection](./task-03-s2s-vpn-connection) | Only with the VPN gateway | Establish tunnel to on-prem site |
+| 4 | [P2S VPN Connection](./task-04-p2s-vpn-connection) | No (optional) | Engineer remote access via Azure VPN Client (Entra ID auth) |
+| 5 | [Azure Bastion](./task-05-azure-bastion) | Recommended | Secure RDP/SSH access to the Azure VMs |
+| 6 | [Network Security Groups](./task-06-network-security-groups) | Recommended for the management subnet | Subnet-level security rules |
+| 7 | [NAT Gateway](./task-07-nat-gateway) | Only if the Azure VMs need outbound internet | Explicit outbound path for the Azure VMs (not Azure Local's own outbound) |
+| 8 | [Arc Gateway](./task-08-arc-gateway) | No (one of Azure Local's outbound options) | Azure Arc outbound connectivity |
+| 9 | [Log Analytics Workspace](./task-09-log-analytics) | Recommended (optional for Azure Local) | Monitoring and Insights for Azure Local |
+| 10 | [Key Vault](./task-10-key-vault) | Yes, for the toolkit's `keyvault://` secrets | Secrets management (passwords, keys) |
 
 ### Virtual Machine Deployment (Task 11)
 
-| Task | Component | Classification | Purpose |
+| Task | Component | Required for the reference design | Purpose |
 |------|-----------|----------------|---------|
-| 11 | [Deploy Management VMs](./task-11-deploy-management-vms) | **Required** | Create all management VM resources in Azure |
+| 11 | [Deploy Management VMs](./task-11-deploy-management-vms) | Depends on your design (domain controllers can be on-premises; local identity needs none) | Create the management VMs you list in `landing_zone.virtual_machines[]` |
 
 
 ### Cluster Mode (Once per Cluster)
@@ -120,25 +116,12 @@ Before starting this stage, ensure:
 
 ## Deployment Order
 
-Components should be deployed in the order listed (Tasks 1-16). Some resources have dependencies:
+Deploy in the order of the tasks (Tasks 1-11). Some resources depend on others:
 
-```mermaid
-graph TD
- A[Task 1: VNet and Subnets] --> B[Task 2: VPN Gateway]
- B --> C[Task 3: S2S VPN Connection]
- B --> D[Task 4: P2S VPN Connection]
- A --> E[Task 5: Azure Bastion]
- A --> F[Task 6: NSGs]
- A --> G[Task 7: NAT Gateway]
- A --> H[Task 8: Arc Gateway]
- A --> I[Task 9: Log Analytics]
- A --> J[Task 10: Key Vault]
- F --> K[Task 11: Deploy Mgmt VMs]
- G --> K
- J --> K
- I --> K
- K --> L[VM Configuration Section]
-```
+- **Task 1 (VNet and subnets)** comes first; everything else needs the network.
+- **Task 2 (VPN gateway)** needs Task 1; **Task 3 (S2S connection)** and **Task 4 (P2S)** need Task 2.
+- **Task 5 (Bastion)**, **Task 6 (NSGs)**, **Task 7 (NAT gateway)**, **Task 8 (Arc gateway)**, **Task 9 (Log Analytics)** and **Task 10 (Key Vault)** need Task 1 only. Task 6 attaches the security groups to the subnets of Task 1, so run it after Task 1.
+- **Task 11 (management VMs)** comes last: it needs the network (Task 1), the NSGs (Task 6), outbound connectivity (Task 7), Log Analytics (Task 9) and the Key Vault with the VM passwords (Task 10).
 
 ## Estimated Deployment Time
 
@@ -151,14 +134,14 @@ graph TD
 | Azure Bastion | ~10 minutes |
 | NSGs | ~2 minutes |
 | NAT Gateway | ~5 minutes |
-| Arc Gateway (optional) | ~5 minutes |
+| Arc Gateway (optional) | ~9 to 10 minutes |
 | Log Analytics Workspace | ~2 minutes |
 | Key Vault | ~3 minutes |
 | Deploy Management VMs (all) | ~20 minutes |
 | **Total (Infrastructure)** | **~2 hours** |
 
 :::info
-VM configuration time (~1.5 hours) is tracked in the **[VM Configuration](../03-vm-configuration/)** section.
+Configuration time of the management servers is tracked where each server is configured (see [Management Servers](../03-vm-configuration/)).
 :::
 
 :::warning VPN Gateway Deployment
@@ -176,12 +159,12 @@ Upon completion of this stage:
 - Network security rules applied
 - NAT Gateway providing outbound connectivity
 - Arc Gateway ready for hybrid connectivity (if deployed)
-- Log Analytics Workspace ready for HCI Insights
+- Log Analytics Workspace ready for Insights for Azure Local
 - Key Vault provisioned with deployment secrets
 - All management VMs deployed and ready for configuration
 
 :::tip Next
-Proceed to **[VM Configuration](../03-vm-configuration/)** to configure AD DS, utility server, NDM, Lighthouse, and WAC.
+Proceed to **[Management Servers](../03-vm-configuration/)**.
 :::
 
 ## Next Steps
@@ -199,7 +182,7 @@ After completing this stage:
 
 | Previous | Up | Next |
 |----------|-----|------|
-| [CI/CD Pipeline Deployment](../01-cicd-pipeline-deployment/) | [Phase 04: Management Infrastructure](../index.mdx) | [Task 01: Virtual Network](./task-01-virtual-network) |
+| [Toolkit and Pipeline Deployment](../01-cicd-pipeline-deployment/) | [Phase 04: Management Infrastructure](../index.mdx) | [Task 01: Virtual Network](./task-01-virtual-network) |
 
 ---
 

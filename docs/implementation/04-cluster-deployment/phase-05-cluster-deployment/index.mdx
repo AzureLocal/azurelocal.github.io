@@ -16,7 +16,7 @@ description: "Deploy the Azure Local cluster using Azure Portal or ARM templates
 > **MASTER REFERENCE**: [Microsoft Learn - Deploy Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deploy-via-portal?view=azloc-2611)
 
 **Status**: Active 
-**Estimated Time**: 1.5-3 hours (Learn gives 2.5-3 hours for the ARM deployment itself) 
+**Estimated Time**: about 2 to 4.5 hours in total, by node count (see [Estimated Deployment Time](#estimated-deployment-time)) 
 **Last Updated**: 2026-11-08 (verified against Microsoft Learn `view=azloc-2611`)
 
 ---
@@ -32,6 +32,26 @@ Every machine needs its OS steps done first: OEM drivers and SBE, one static man
 :::
 
 **Automated route.** The toolkit's ARM run (`Invoke-AzureLocalArmDeployment.ps1`) refuses to Validate or Deploy without a passing, current result of the [pre-cluster verification gate](../../../automation/03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate) (`Invoke-AzureLocalPreClusterVerification.ps1`) for the same infrastructure file. Run the gate after the OS configuration, by hand or with its pipeline (`pipelines/github-actions/pre-cluster-verification.yml`, `pipelines/gitlab/stages/pre-cluster-verification.yml`, `pipelines/azure-devops/pre-cluster-verification.yml`). The pipeline fails when the verdict is not Pass.
+
+---
+
+## Phase 05 in Order
+
+Phase 05 is one sequence. Whatever method you choose below, the steps and their order are the same. The ARM page of each method numbers its tasks the same way (Task 1 to Task 6).
+
+| # | Step | Script or place | Runs on | When | What passes | What Sonar shows |
+|---|------|-----------------|---------|------|-------------|------------------|
+| 1 | **Prepare** | The Phase 03 OS configuration (`Invoke-AzureLocalOsConfiguration.ps1 -Mode Apply`), Phase 04 Arc registration (or ZTP), and the AD preparation (`New-HciAdObjectsPreCreation`) | The workstation, against the nodes and the domain | Before anything below | One OS configuration report: mode Apply, exit code 0, every node converged. All nodes Connected in Azure Arc | The OS configuration view (`-Monitor OsConfiguration`) |
+| 2 | **Check Active Directory** (ARM Task 1) | `Invoke-VerifyADPrerequisites-Orchestrated.ps1`, or the manual commands of the task | The workstation | After step 1, before generating the file | The OU, the LCM user and its delegated rights, and domain reachability pass | The verification view (`-Monitor Verification`) |
+| 3 | **Look up the resource provider ID** (ARM Task 2) | The lookup in the task, or leave `azure.hci_resource_provider_object_id` empty for the toolkit to look it up | The workstation, signed in to Azure | Once per tenant | A GUID in `infrastructure.yml` (or a toolkit run that finds it) | - |
+| 4 | **Generate the parameter file** (ARM Task 3) | `New-AzureLocalArmParameters.ps1` (the ARM run does this itself too) | The workstation | After step 2 | A parameter file with no placeholder left | - |
+| 5 | **Verify the whole environment** (ARM Task 4, Step A) | `Invoke-AzureLocalPreClusterVerification.ps1 -Mode Verify` (no `-Category`) | The workstation, signed in to Azure, with a path to the nodes | Right before Validate; the result expires after 4 hours by default | Verdict Pass for this `infrastructure.yml` | The verification view: the verdict, the counts, the checks by category |
+| 6 | **Validate** (ARM Task 4, Step B) | `Invoke-AzureLocalArmDeployment.ps1 -Mode Validate` (or the portal) | The workstation | After step 5 passed | Validate succeeds (about 10 to 30 minutes). Do not run it again after a failure | The validate view: the step tree, known failures |
+| 7 | **Deploy** (ARM Task 5) | `Invoke-AzureLocalArmDeployment.ps1 -Mode Deploy` (`-Resume` after a failed Deploy) | The workstation | After a successful Validate | The instance is Succeeded (about 1.5 to 3 hours by node count) | The deployment view, the seed node log |
+| 8 | **Monitor** | `Start-AzlSonar.ps1 -InfrastructureFile ./infrastructure.yml` | The workstation | Start it before step 6 and leave it open to the end of step 7 | - | See [Deployment Monitoring](./deployment-monitoring/index.mdx) |
+| 9 | **Verify the deployment** (ARM Task 6) | `Invoke-VerifyPostDeployment.ps1` | The workstation | After step 7 | Every node is Up, the identity and storage checks pass | - |
+
+Plan, Validate and Deploy are **modes of one script** (`Invoke-AzureLocalArmDeployment.ps1 -Mode Plan | Validate | Deploy`, or `-Mode ValidateAndDeploy` with the approval setting). Plan checks the preconditions and writes the parameter file without submitting anything. Run it first to see what the run would do.
 
 ---
 
@@ -75,7 +95,7 @@ For Azure Local Cloud Azure Local deployments, **Active Directory with ARM Templ
 |-------------|------------|
 | Arc registration complete (Phase 04) | All nodes show "Connected" in Azure Portal |
 | Network infrastructure configured | Management, storage, and compute networks ready |
-| Required Azure permissions | Subscription: user access administrator and contributor. Resource group used for the Arc machines: Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, Storage Account Contributor, plus Azure Connected Machine Onboarding and Azure Connected Machine Resource Administrator |
+| Required Azure permissions | Held by the identity that runs the deployment: the automation identity (a managed identity, `Connect-AzAccount -Identity`) or the signed-in operator, from a workstation or runner, not necessarily a jump host. Subscription: user access administrator and contributor. Resource group used for the Arc machines: Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, Storage Account Contributor, plus Azure Connected Machine Onboarding and Azure Connected Machine Resource Administrator |
 | Storage infrastructure ready | S2D: physical disks clean and enclosures configured. SAN: infrastructure LUN (250 GB or more) and performance history LUN (20 GB or more) visible and RAW |
 
 ### Active Directory Deployments Only
@@ -83,7 +103,7 @@ For Azure Local Cloud Azure Local deployments, **Active Directory with ARM Templ
 | Requirement | Validation |
 |-------------|------------|
 | AD pre-created with `New-HciAdObjectsPreCreation` | OU exists, LCM user created in OU, GPO inheritance blocked at OU level |
-| Nodes in workgroup (default) or domain-joined before deployment (optional, 2604 and later) | `(Get-WmiObject Win32_ComputerSystem).Domain` returns `WORKGROUP`, or the domain name if you joined first. If domain-joined, the deployment user is in the local Administrators group. If not joined, the wizard joins the machines to the domain during deployment |
+| Nodes in workgroup or domain-joined before deployment (domain join first is supported from 2604) | `(Get-CimInstance Win32_ComputerSystem).Domain` returns `WORKGROUP`, or the domain name if joined first. **On the toolkit route the nodes are already joined:** the Phase 03 OS configuration (and ZTP) joined them and added the deployment user to the local Administrators group (the `DomainJoin` step, `identity.active_directory.local_admin_members`). Check with `Get-LocalGroupMember -Group Administrators` on each node; see [the check](./deployment-methods/s2d/active-directory/arm-template-instructions.mdx#what-you-need-ready). A node that was not joined is joined by the deployment |
 | DNS resolves the AD domain FQDN from all nodes | `Resolve-DnsName <domain.fqdn>` succeeds on each node |
 
 ### Local Identity Deployments Only
@@ -99,22 +119,15 @@ For Azure Local Cloud Azure Local deployments, **Active Directory with ARM Templ
 
 ## Deployment Workflow
 
-```mermaid
-graph TD
- A[Start Deployment] --> B{Authentication Type?}
- B -->|Active Directory| C[AD Pre-checks]
- B -->|Local Identity| D[Local Admin Setup]
- C --> E{Deployment Method?}
- D --> E
- E -->|Portal| F[Portal Wizard]
- E -->|ARM Template| G[ARM Deployment]
- F --> H[Validation]
- G --> H
- H --> I{Deployment Successful?}
- I -->|Yes| J[Phase 16: Post-Deployment]
- I -->|No| K[Troubleshooting]
- K --> E
-```
+Follow the flow top to bottom. A failure at any check or at Validate or Deploy sends you to the troubleshooting guidance of the method page, never to a second Validate.
+
+1. **Choose the authentication type.**
+   - Active Directory: run the AD pre-checks (the OU, the LCM user and its rights).
+   - Local identity: set up the local administrator, with the same credentials on every node.
+2. **Choose the deployment method:** the Azure portal wizard, or the ARM template (the toolkit's `Invoke-AzureLocalArmDeployment.ps1`).
+3. **Verify the whole environment** with the pre-cluster verification (toolkit route), then **Validate**.
+4. **Deploy.** If the deployment succeeds, continue to [Phase 06: Post-Deployment](../phase-06-post-deployment/index.mdx).
+5. **If it fails,** read the failure in Sonar and the method page's "When Validate or Deploy fails" section, fix the cause and resume (`-Resume` for a failed Deploy).
 
 ---
 
@@ -171,13 +184,15 @@ Starting with software version 12.2512, new deployments no longer create a Micro
 
 ## Estimated Deployment Time
 
-| Phase | Duration |
-|-------|----------|
-| Pre-deployment validation | 15-30 minutes |
-| Cluster deployment | 45-90 minutes |
-| Extension installation | 15-30 minutes |
-| Post-deployment validation | 15-30 minutes |
-| **Total** | **1.5-3 hours** |
+| Stage | 1 node | 2 nodes | 4 nodes |
+|-------|--------|---------|---------|
+| Pre-cluster verification (Step A) | 15-30 minutes | 15-30 minutes | 15-30 minutes |
+| Validate | 10-30 minutes | 10-30 minutes | 10-30 minutes |
+| Deploy | about 1.5 hours | about 2.5 hours | about 3 hours |
+| Verify the deployment (Task 6) | 15-30 minutes | 15-30 minutes | 15-30 minutes |
+| **Total** | **about 2 to 3 hours** | **about 3 to 4 hours** | **about 3.5 to 4.5 hours** |
+
+Microsoft Learn gives 2.5 to 3 hours for the ARM deployment itself. The other stages are the toolkit's own and vary with the number of checks and your network.
 
 ---
 
@@ -203,7 +218,11 @@ Select your deployment method:
 | Local Identity | Portal | [Portal Instructions (SAN)](./deployment-methods/san/local-identity/portal-instructions.mdx) |
 | Local Identity | ARM Template | [ARM Template Instructions (SAN)](./deployment-methods/san/local-identity/arm-template-instructions.mdx) |
 
-After completing cluster deployment, proceed to [Phase 16: Post Deployment](../phase-06-post-deployment/index.mdx).
+After completing cluster deployment, proceed to [Phase 06: Post-Deployment](../phase-06-post-deployment/index.mdx).
+
+:::info Updates follow straight after the deployment
+Plan the cluster updates as the next step, not a later one. The cluster is deployed from the solution version the nodes carry (the version ZTP installed or the OEM image shipped), which is often older than the current release, so the first update check will show updates available at once. Import the SBE package ([Phase 06 Task 11: SBE update import](../phase-06-post-deployment/task-11-sbe-update-import.mdx)), then check for and install the updates: [Day-2 Task 01: Check for updates](../../08-day2-operations/task-01-check-for-updates.mdx) and [Task 02: Start the solution update](../../08-day2-operations/task-02-start-solution-update.mdx).
+:::
 
 ---
 
@@ -211,7 +230,7 @@ After completing cluster deployment, proceed to [Phase 16: Post Deployment](../p
 
 | Previous | Up | Next |
 |----------|-----|------|
-| [Phase 14: Arc Registration](../phase-04-arc-registration/) | [Cluster Deployment Index](../index.mdx) | [Phase 16: Post-Deployment](../phase-06-post-deployment/) |
+| [Phase 04: Arc Registration](../phase-04-arc-registration/) | [Cluster Deployment Index](../index.mdx) | [Phase 06: Post-Deployment](../phase-06-post-deployment/) |
 
 ---
 
