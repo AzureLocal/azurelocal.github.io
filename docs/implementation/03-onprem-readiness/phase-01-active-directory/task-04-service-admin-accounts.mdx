@@ -120,11 +120,31 @@ Values from `infrastructure.yml`: `scenario.identity` (`local_identity` does not
 |---|---|
 | `username` | The logon name (sAMAccountName). At most 20 characters and none of `" / \ [ ] : ; | = , + * ? < > @` or a space, so a name that carries the cluster id will not fit: use a short form. The forms `NETBIOS\name` and `name@domain` are accepted and only the name part is used |
 | `display_name` | The long form, for example `adm-AzureLocal-BreakGlass-<clusterId>`. Optional; it is set as the display name when given |
-| `password` | A secret reference (for example a Key Vault secret). The secret must already exist in the vault: the script reads it in memory, never generates, shows or stores it, and stops with exit code 1 when it cannot be read |
+| `password` | A secret reference (for example a Key Vault secret). The secret must already exist in the vault when this script runs (`New-BreakGlassSecret.ps1`, below, can make it): this script reads it in memory, never generates, shows or stores it, and stops with exit code 1 when it cannot be read |
 
 The break-glass account is created enabled, with the password set to never expire and the user unable to change it, because it is for emergency access and nobody should rotate it by accident. The domain join account is created without those two flags: the domain's own password policy applies. Without a `break_glass_account` nothing is created for it. The domain join account and the break-glass account must not have the same logon name.
 
 Requires: PowerShell 7; modules ActiveDirectory.
+
+**Generate the break-glass password (`New-BreakGlassSecret.ps1`).** `New-ADAccounts.ps1` reads the password secret and never creates it. Either you create the secret in the vault yourself, or this script generates it. Run it before `New-ADAccounts.ps1`. Its path is `scripts/deploy/03-onprem-readiness/phase-01-active-directory/task-04-service-admin-accounts/powershell/New-BreakGlassSecret.ps1`.
+
+| Rule | What it means |
+|---|---|
+| `-GeneratePassword` is required | The explicit order. Without the switch nothing is generated, nothing is called in Azure, and the script stops with exit code 2 |
+| Never overwrites | The secret must not exist (any version, enabled or disabled). If it does, the script stops with exit code 1 and names the reference |
+| Length | 32 to 128 characters through `-Length`; the default is 40. A cryptographic random generator makes it, with an upper case letter, a lower case letter, a digit and a symbol, and none of the characters that the Azure CLI and `cmd.exe` read as syntax |
+| Never shown | The value is held as a secure string and handed to the vault. It is not printed, logged, returned or put in a message; the script reports the reference, the action and the length only |
+| The reference | Must be a `keyvault://<vault>/<secret>` reference to a vault listed under `key_vaults`. `env://`, `file://` and `command://` references are not written and stop the run with exit code 2 |
+
+It reads the vault name from `key_vaults[].name` and the reference from `identity.active_directory.break_glass_account.password`, and nothing else. Parameters: `-InfrastructureFile` (mandatory), `-GeneratePassword`, `-Length`; it supports `-WhatIf`. It needs the Az.KeyVault module and a sign-in you made yourself (`Connect-AzAccount`) with the **Key Vault Secrets Officer** role on the vault; the script signs in nowhere. Under `-WhatIf` it checks, read only, that the secret is absent and stops before it writes.
+
+```powershell
+./New-BreakGlassSecret.ps1 -InfrastructureFile ./infrastructure.yml -GeneratePassword -WhatIf
+
+./New-BreakGlassSecret.ps1 -InfrastructureFile ./infrastructure.yml -GeneratePassword
+```
+
+Exit codes: `0` the secret was created (or would be, under `-WhatIf`); `1` the secret exists, or the vault could not be reached or written; `2` an input is wrong (no `-GeneratePassword`, a reference that is not `keyvault://`, a vault that is not listed, or a file that cannot be read). Because the script never overwrites, a password you must replace is a deliberate step of your own in the vault.
 
 #### Run
 

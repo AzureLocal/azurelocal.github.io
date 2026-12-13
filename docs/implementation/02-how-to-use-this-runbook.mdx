@@ -80,6 +80,29 @@ The four steps above start the file. Other values only exist later: the serial n
 | 4 | The Arc machine names and the solution version | After ZTP registers the machines, convert its handoff into cluster inputs. A backup of the file is made first | ZTP handoff, then `Convert-ZtpHandoffToClusterInputs.ps1 -InfrastructureFile` |
 | 5 | A second check | Run the validator again before the OS configuration and the pre-cluster gate | `Test-InfrastructureFile.ps1` |
 
+#### One script for steps 2, 3 and 5 when the file is for ZTP
+
+`Initialize-InfrastructureForZtp.ps1` (in `scripts/common/infrastructure`) takes a file from Trailwright, or a blank file, through these steps in order and prints a pass or fail summary. It uses no network and signs in nowhere.
+
+| Step | What it does |
+|---|---|
+| 1 Read | The file exists and is not blank. A blank file stops the run, or is started from `config/variables/examples/infrastructure.ztp.example.yml` with `-SeedFromExample` (replace every placeholder value afterwards) |
+| 2 Validate | The schema and the design rules |
+| 3 Registry | The file's schema version is not newer than the registry's, and the registry and the generated schema agree. `-SkipRegistryCheck` leaves it out |
+| 4 Discovery | Writes the discovered values back through `Update-InfrastructureYml-FromDiscovery.ps1 -Apply`. This is the only way the script changes the file. With no discovery output it is Skipped: run `Invoke-HardwareDiscovery.ps1` or `Get-HardwareInventory.ps1`, then run it again |
+| 5 Validate | The same check on the filled file |
+| 6 Scope | A warning when `_metadata.scope` is a planning scope (`trailwright`, `surveyor`). Set it to `full` (or `ztp`) when the file is complete, before the ZTP run |
+
+Each step shows Pass, Warn, Fail or Skipped, then the errors still open. Nothing is written without `-Apply`: without it step 4 is a preview, and `-WhatIf` is a preview too (a blank file is not seeded under it). With `-Apply` the updater keeps a backup, `<file>.bak.<time>`. Parameters: `-InfrastructureFile` (mandatory), `-DiscoveryPath` (default: `hardware.discovery.output_directory` and the other defaults of the toolkit's discovery folder lookup), `-SeedFromExample`, `-SkipRegistryCheck`, `-Apply`. Exit codes: `0` every step passed (warnings allowed); `1` a step failed or errors are still open; `2` the file cannot be read.
+
+```powershell
+./Initialize-InfrastructureForZtp.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+
+./Initialize-InfrastructureForZtp.ps1 -InfrastructureFile ./infrastructure.yml -DiscoveryPath ./discovery -Apply
+```
+
+It does not enter what discovery cannot read (the port roles, intents, VLANs and the IP plan), it does not convert the ZTP handoff (step 4 of the table above), and it does not create secrets. A `RESULT: PASS` means the file is ready for azurelocal-ztp; it does not mean the design is right.
+
 Without Trailwright, step 1 is the template edit in the list above. With a Trailwright export, start at step 2 and see [The Tool Chain](./03-the-tool-chain.mdx) for the route and what is still entered by hand. Each task page of the guide names the script it uses and the keys the script reads.
 
 ## Execution Workflow

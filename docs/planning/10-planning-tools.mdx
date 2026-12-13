@@ -43,7 +43,7 @@ The Discovery Checklist and the Site Assessment remain the no-tools path: collec
 4. Import the handoff into Trailwright and review the conflict preview before applying anything. A new design names the machines `node1`, `node2` and so on, without addresses.
 5. Record the rest of the design in Trailwright, and review its findings (each links to its Microsoft Learn source). You can also start from a saved Trailwright project.
 6. Export the design handoff and `infrastructure.yml`.
-7. Check and complete the file in the order given in [How to Use This Runbook](../implementation/02-how-to-use-this-runbook.mdx#from-a-blank-file-to-a-file-ready-for-deployment): validate it with the toolkit's `Test-InfrastructureFile.ps1`, run hardware discovery and its write-back (the serial numbers and MAC addresses a design cannot know), and convert the ZTP handoff if you use simplified provisioning.
+7. Check and complete the file (for simplified provisioning, `Initialize-InfrastructureForZtp.ps1` runs the checks and the discovery write-back in order) in the order given in [How to Use This Runbook](../implementation/02-how-to-use-this-runbook.mdx#from-a-blank-file-to-a-file-ready-for-deployment): validate it with the toolkit's `Test-InfrastructureFile.ps1`, run hardware discovery and its write-back (the serial numbers and MAC addresses a design cannot know), and convert the ZTP handoff if you use simplified provisioning.
 8. Follow the Implementation Guide.
 
 ## Current limits of the Trailwright export
@@ -52,11 +52,33 @@ Treat the exported `infrastructure.yml` as a draft, not a file that is ready for
 
 - **It can fail the toolkit validator.** The export can reference a Key Vault in a credential that is not listed under `key_vaults`, and it fixes some secret names. Check every `keyvault://` reference and add any missing vault.
 - **The schema version can lag the toolkit's.** Keys added to the toolkit after the last sync are not written.
-- **It leaves sections out.** Network devices, the NIC inventory, logical networks, tags and the OS configuration are not exported, and Trailwright cannot import an existing `infrastructure.yml` to round-trip a file.
-- **No GPU mode.** It records that GPUs are present, not whether they are assigned directly (DDA) or partitioned (GPU-P).
+- **It leaves some sections out.** The OS configuration has no question in Trailwright (the Tool Chain page lists other sections the export has left out). When you start from an existing file, every key no screen owns is kept and written back (see the next section); a design that did not start from a file does not have them.
+- **No GPU mode question yet.** It records that GPUs are present and their model, but has no question for whether they are assigned directly (DDA) or partitioned (GPU-P). The key `hardware.gpu.mode` exists in the toolkit schema: add it by hand, or import a file that carries it and Trailwright keeps it.
 - **No Arc gateway with simplified provisioning.** Trailwright cannot select that combination, although ZTP supports it, and it does not ask about the provisioning network. Add the gateway settings to the exported file by hand.
 
 The [Tool Chain](../implementation/03-the-tool-chain.mdx#the-route-with-trailwright) page lists what to run and add after the export.
+
+## Import an existing infrastructure.yml into Trailwright
+
+Trailwright can open a file you already have (a blank-start file, one written by hand from the toolkit template, or an earlier export). Choose the file in the import box on the start page or the project step (**Open a Surveyor sizing handoff or plan, a Trailwright project (JSON), or an infrastructure.yml**), read the preview and choose **Open design**. It opens as a new design.
+
+**Accepted.** A YAML file that is a mapping and whose `_metadata.schema_version` starts with `5.`. Anything else is refused with the reason shown.
+
+**What is kept.**
+
+- Every key a screen or question of Trailwright owns is read into the design, so you can edit it there.
+- Every other key (for example `hardware.bios.*` or a section Trailwright has no question for) is carried as it was and written back on export. A key a question owns always takes the value of the design, not the carried one.
+- Secret references (`keyvault://...`) are kept.
+
+**What is dropped.** A credential in clear text is never kept. A key whose name ends in `password`, `passwd`, `secret`, `token`, `private_key`, `access_key` or `connection_string`, with a value that is not a `keyvault://` reference, is left out, and the preview lists its path under "Not kept (a secret in clear text, use a Key Vault reference)". Put the secret in the Key Vault and give the reference.
+
+**The limit: the export is not a copy of your file.** The exported `infrastructure.yml` is built from the design, not copied from the file. It can therefore **add keys the file did not have**: it writes its own `_metadata` (scope `trailwright`, its own file version and schema version), and every key the design gives a value for. It also writes a few older forms in the current form or not at all: for example the site-wide `networking.management.ip_assignment` is written on the management port instead, and an older per-node `management` address form is superseded by `network_adapters`. Compare the export with your original (a plain diff) before you replace the original, and run the toolkit validator on it.
+
+Because the export sets `_metadata.scope` to `trailwright`, `Initialize-InfrastructureForZtp.ps1` warns that it is a planning scope. Set it to `full` (or `ztp`) when the file is complete.
+
+## From the export to a file ZTP can read
+
+After the export, run `Initialize-InfrastructureForZtp.ps1` from the toolkit. It reads the file, validates it, checks it against the registry, writes in the discovered hardware values (only with `-Apply`), validates again and prints a pass or fail summary. A blank file works too: use `-SeedFromExample` to start it from the toolkit's ZTP example. The steps, the parameters and the exit codes are in [How to Use This Runbook](../implementation/02-how-to-use-this-runbook.mdx#one-script-for-steps-2-3-and-5-when-the-file-is-for-ztp); the hand-off from planning to the implementation guide is this file.
 
 ## What gets recorded
 
