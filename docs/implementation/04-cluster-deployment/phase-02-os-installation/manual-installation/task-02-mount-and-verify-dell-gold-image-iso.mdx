@@ -2,14 +2,14 @@
 title: "Task 02: Mount and Verify Dell Gold Image ISO"
 sidebar_label: "Task 02: Mount Gold Image"
 sidebar_position: 2
-description: "Mount the Dell Azure Stack HCI OS gold image ISO to all cluster nodes via iDRAC virtual media or USB drive, and verify mount status before BOSS card preparation."
+description: "Mount the Dell Azure Stack HCI OS gold image ISO on all cluster nodes through iDRAC virtual media, and verify the mount before the installer is started."
 category: "Runbook"
 scope: Azure Local OS installation
-purpose: Prepare installation media on all cluster nodes so nodes boot from the gold image ISO after BOSS virtual disk recreation in Task 02
+purpose: Mount the installation media on all cluster nodes so each node can boot from the gold image ISO in Task 03
 author: Azure Local Cloud
 created: 2026-01-31
-updated: 2026-03-04
-version: "1.1.0"
+updated: 2026-12-13
+version: "1.3.0"
 tags:
   - azure-local
   - os-installation
@@ -38,21 +38,17 @@ import TabItem from '@theme/TabItem';
 
 > **DOCUMENT CATEGORY**: Runbook   
 > **SCOPE**: Azure Local OS installation   
-> **PURPOSE**: Prepare installation media on all cluster nodes so nodes boot from the gold image ISO after BOSS virtual disk recreation in Task 02   
+> **PURPOSE**: Mount the installation media on all cluster nodes so each node can boot from the gold image ISO in Task 03   
 > **MASTER REFERENCE**: [Phase 02: OS Installation](../index.mdx)
 
 **Status**: Active
 
 ## Overview
 
-Mount the Dell Azure Stack HCI OS gold image ISO to all cluster nodes, then verify mount status **before** proceeding to Task 02. BOSS virtual disk recreation (Task 02) triggers an automatic reboot — nodes must have a valid boot source ready before that reboot occurs.
+Mount the Dell Azure Stack HCI OS gold image ISO on all cluster nodes through iDRAC virtual media, then verify the mount **before** you start the installer in Task 03. The BOSS disk was recreated in [Task 01](./task-01-delete-and-recreate-virtual-disk-on-dell-boss-card.mdx) and is empty, so the node boots from this ISO only when you select it (Task 03, Step 2).
 
-:::warning Mount Media Before BOSS Deletion
-Task 02 deletes and recreates the BOSS virtual disk, which triggers an automatic reboot. After reboot the BOSS has no OS and the node falls back to the next boot device. **ISO or USB must be in place before Task 02 starts.**
-:::
-
-:::tip On-Site Deployments
-If you are physically at the data centre, use the **USB Drive (On-Site)** tab. It is faster, more reliable, and has no network dependencies.
+:::tip On-site deployments
+If you are at the machine, you can instead insert a USB stick with the installation media. This task covers the virtual media path only; the USB path has no steps here. (The portal route's [Task 01](../simplified-provisioning/task-01-create-usb-media.mdx) makes a USB stick for simplified provisioning, which is a different image.)
 :::
 
 ---
@@ -63,8 +59,9 @@ If you are physically at the data centre, use the **USB Drive (On-Site)** tab. I
 |-------------|-------------|--------|
 | Task 01 Complete | BOSS card virtual disk deleted and recreated | [Task 01](./task-01-delete-and-recreate-virtual-disk-on-dell-boss-card.mdx) |
 | iDRAC Access | Virtual Console and Virtual Media enabled | `infrastructure.yml`: `nodes[].bmc.ip_address` |
-| Gold Image ISO | Dell Azure Stack HCI OS gold image ISO available | Azure Local Cloud build team |
-| Network Share (iDRAC tabs) | SMB/CIFS share accessible from iDRAC OOB network | Network team |
+| Gold Image ISO | Dell Azure Stack HCI OS gold image ISO, or the Microsoft ISO ([download](https://learn.microsoft.com/en-us/azure/azure-local/deploy/download-23h2-software?view=azloc-2611)) | Build team |
+| ISO address | An `http`, `https`, `nfs` or `cifs` address the iDRAC can fetch the ISO from, in `provisioning.iso.image_uri` | `infrastructure.yml`, network team |
+| Network share | The share reachable from the iDRAC out-of-band network | Network team |
 
 ---
 
@@ -87,7 +84,7 @@ Perform the following steps on **each node**:
  - **Share Type**: CIFS
  - **Share Address**: IP or hostname of the file server
  - **Share Path**: Path to the ISO file on the share
- - **Image Name**: `Dell-AzureStackHCI-24H2-Gold.iso`
+ - **Image Name**: the file name of your ISO (for example `<gold-image>.iso`)
  - **Username / Password**: Share credentials (if required)
 4. Click **Map Device**
 5. Verify status shows **Connected** / **Inserted: True**
@@ -105,9 +102,13 @@ Repeat for all nodes, then verify all mounts with the validation checklist below
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-02-os-installation/task-02-mount-and-verify-dell-gold-image-iso/powershell/Invoke-MountGoldImageISO.ps1` | Mount and verify a Dell gold image ISO via iDRAC Virtual Media (Redfish API). Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-02-os-installation/task-02-mount-and-verify-dell-gold-image-iso/powershell/Invoke-MountGoldImageISO.ps1` | For each node, ejects any media in the virtual CD and inserts the ISO at `provisioning.iso.image_uri` (read-only), then reads the virtual CD back and reports PASS or FAIL. Dell iDRAC only. Parameters: `-InfrastructureFile` (required), `-Credential` (optional; without it the login is the secret reference in `hardware.bmc`) and `-WhatIf`. Exit code 2: the file, the ISO address or the login is missing or not usable. It does not change the boot order. |
 
-Requires: PowerShell 7.
+```powershell
+./Invoke-MountGoldImageISO.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf   # preview first
+```
+
+Requires: PowerShell 7 and an Az PowerShell sign-in to the vault's tenant when the login is a `keyvault://` reference (see [Authentication](../../../05-authentication.mdx#sign-in-for-keyvault-references)).
 
 </TabItem>
 
@@ -120,11 +121,10 @@ Requires: PowerShell 7.
 - [ ] ISO mounted on all nodes (`Inserted: True`)
 - [ ] Image path shows correct Dell gold image filename
 - [ ] `WriteProtected: True` (read-only mount)
-- [ ] USB drives inserted in all nodes (on-site deployments)
 - [ ] All nodes verified — no mount failures
 
 :::danger Do Not Proceed Until Verified
-Do **not** start Task 02 (BOSS virtual disk recreation) until all nodes show `Inserted: True`. Nodes that reboot without a boot source will require manual console intervention.
+Do **not** start Task 03 until all nodes show `Inserted: True`.
 :::
 
 ---
@@ -135,10 +135,10 @@ Do **not** start Task 02 (BOSS virtual disk recreation) until all nodes show `In
 |-------|-------|------------|
 | ISO not mounting | Network share not reachable from iDRAC OOB network | Verify share is accessible from OOB VLAN; check firewall |
 | Authentication failure | Wrong share credentials | Verify SMB username/password |
-| `Inserted: False` after mount | Mount timeout | Retry; increase `Start-Sleep` delay |
+| `Inserted: False` after mount | The iDRAC could not fetch the ISO yet, or the address is wrong | Retry; check `provisioning.iso.image_uri` is reachable from the iDRAC network |
 | No CD/DVD slot found | iDRAC virtual media disabled | Enable in iDRAC: **Configuration** → **Virtual Media** |
 | Redfish Unauthorized | Wrong iDRAC credentials | Verify credentials in Key Vault |
-| USB not appearing in boot manager | USB drive not properly written | Re-create bootable USB with Rufus |
+| ISO not offered in the boot menu | The virtual CD is not inserted, or the image is not bootable | Check `Inserted: True` and that the ISO is the full installation image |
 
 ---
 

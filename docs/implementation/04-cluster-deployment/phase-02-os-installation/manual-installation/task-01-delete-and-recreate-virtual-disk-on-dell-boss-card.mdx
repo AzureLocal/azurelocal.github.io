@@ -8,8 +8,8 @@ scope: Boot device configuration
 purpose: Ensure a clean, initialized BOSS RAID-1 virtual disk exists on every node before OS installation begins
 author: Azure Local Cloud
 created: 2026-01-31
-updated: 2026-03-04
-version: "1.1.0"
+updated: 2026-12-13
+version: "1.3.0"
 tags:
   - azure-local
   - os-installation
@@ -54,7 +54,7 @@ This task is **optional**. Perform it only if the BOSS card contains a residual 
 New hardware shipped with no OS typically arrives with the BOSS virtual disk already initialized and healthy — verify first before deleting.
 :::
 
-Delete and recreate the virtual disk on the Dell BOSS (Boot Optimized Storage Solution) card, then confirm the node reboots from the ISO/USB will be mounted in Task 02.
+Delete and recreate the virtual disk on the Dell BOSS (Boot Optimized Storage Solution) card. The node reboots to apply each job and then has no operating system, so it stops at a boot-device message. That is expected: you mount the ISO in [Task 02](./task-02-mount-and-verify-dell-gold-image-iso.mdx) and boot from it in [Task 03](./task-03-manual-os-installation.mdx).
 
 **Why this step is required when needed:** Per the Dell Boot-Optimized Storage Solution-N1 User's Guide for Azure Local deployments:
 
@@ -92,13 +92,14 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 
 ## Dell BOSS Card Reference
 
-| Feature | BOSS-S1 | BOSS-S2 / BOSS-N1 |
-|---------|---------|---------|
-| Interface | PCIe 3.0 | PCIe 4.0 |
-| M.2 Slots | 2 | 2 |
-| Max Capacity | 480 GB × 2 | 960 GB × 2 |
-| RAID Level | RAID 1 | RAID 1 |
-| Purpose | Mirrored M.2 SATA SSDs for OS boot resilience |
+| Item | Description |
+|------|-------------|
+| Models | BOSS-S1, BOSS-S2 and BOSS-N1 are the models this task names |
+| M.2 slots | Two |
+| RAID level | RAID 1 (mirror) |
+| Purpose | Mirrored M.2 drives for OS boot resilience |
+
+The interface, drive type and capacity differ by model; this guide does not confirm them. Check your model in Dell's BOSS documentation.
 
 ---
 
@@ -142,7 +143,7 @@ After the second reboot, return to **Configuration** → **Storage** → **Virtu
 - **RAID Level**: RAID 1
 - **Both physical disks**: Online
 
-The node will boot from the ISO (Task 01) after the BOSS recreation reboot.
+The node has no OS now. Continue with Task 02 (mount the ISO) and Task 03 (boot from it).
 
 :::tip BIOS Alternative (Off-line)
 If iDRAC Storage Management is unavailable, the BOSS controller can also be configured at POST:
@@ -160,9 +161,13 @@ press **Ctrl+R** when prompted during server boot, then use **Device Settings** 
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-02-os-installation/task-01-delete-and-recreate-virtual-disk-on-dell-boss-card/powershell/Invoke-ResetBossVirtualDisk.ps1` | Delete and recreate the virtual disk on Dell BOSS cards via the Redfish API. Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-02-os-installation/task-01-delete-and-recreate-virtual-disk-on-dell-boss-card/powershell/Invoke-ResetBossVirtualDisk.ps1` | Delete and recreate the virtual disk on Dell BOSS cards via the Redfish API. Destructive by design. Parameters: `-InfrastructureFile` (required), `-Credential` (optional; without it the login is the secret reference in `hardware.bmc`), `-VolumeName` (default `BOSS-RAID1`) and `-WhatIf`. Reads `nodes[].name`, `nodes[].bmc.ip_address` and `hardware.bmc`. Exit code 2: the file or the login is missing or not usable (nothing was sent). |
 
-Requires: PowerShell 7.
+```powershell
+./Invoke-ResetBossVirtualDisk.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf   # preview first
+```
+
+Requires: PowerShell 7 and an Az PowerShell sign-in to the vault's tenant when the login is a `keyvault://` reference (see [Authentication](../../../05-authentication.mdx#sign-in-for-keyvault-references)).
 
 </TabItem>
 </Tabs>
@@ -173,9 +178,8 @@ Requires: PowerShell 7.
 
 1. iDRAC schedules a RAID configuration job and **reboots the node automatically**
 2. On reboot, BOSS initializes the new RAID-1 virtual disk
-3. At next boot, the node falls back to the ISO/USB will be mounted in Task 02
-4. **"Press any key to boot from CD/DVD..."** appears → Windows Setup begins loading
-5. Proceed to Task 03
+3. At next boot the node has no OS and stops at a boot-device message (no bootable device)
+4. Proceed to Task 02 to mount the ISO, then Task 03 to boot from it
 
 ---
 
@@ -185,11 +189,10 @@ Requires: PowerShell 7.
 - [ ] RAID Level: `RAID 1` (mirror)
 - [ ] Both M.2 physical disks: `Online`
 - [ ] No failed or degraded drives
-- [ ] All nodes rebooted and booting from ISO
-- [ ] Windows Setup loading on all nodes (verify via iDRAC Virtual Console)
+- [ ] All nodes have finished the reboots and sit at the no-bootable-device message (verify via iDRAC Virtual Console)
 
 :::danger Do Not Proceed Until Verified
-Do not start Task 03 until all nodes show Windows Setup loading. A node that reboots without a mounted ISO will halt at a "Boot device not found" prompt and require manual intervention.
+Do not start Task 02 until the BOSS job queue is empty on every node. Mounting media while a RAID job is still running can interrupt it.
 :::
 
 ---
@@ -202,7 +205,7 @@ Do not start Task 03 until all nodes show Windows Setup loading. A node that reb
 | Cannot delete virtual disk | Insufficient iDRAC permissions | Use account with Administrator role |
 | RAID job stuck | iDRAC job queue blocked | Clear stuck jobs: **Maintenance** → **Job Queue** → **Delete All Jobs** |
 | Server not rebooting after job | iDRAC connectivity issue | Reboot manually via iDRAC: **Power** → **Power Cycle** |
-| Boot to wrong device after reboot | ISO not mounted | Return to Task 01 and verify ISO is inserted |
+| Boot to the wrong device after the later reboot | ISO not mounted, or the one-time boot did not select the virtual CD | Check the mount in [Task 02](./task-02-mount-and-verify-dell-gold-image-iso.mdx) and the boot step of [Task 03](./task-03-manual-os-installation.mdx) |
 | Disk degraded / one drive offline | M.2 drive failure | Replace faulty drive and recreate virtual disk |
 | `Members@odata.count: 0` on volumes | Virtual disk already clean | Skip deletion; proceed directly to creation |
 
