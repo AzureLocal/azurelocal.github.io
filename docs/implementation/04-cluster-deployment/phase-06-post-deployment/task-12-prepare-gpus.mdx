@@ -31,14 +31,19 @@ status: "Active"
 
 **Status**: Active (only when the design has GPUs)
 
-**Objective:** Make each GPU ready for the model chosen in Planning (see [GPUs in the Discovery Checklist](../../../planning/02-discovery-checklist.mdx)): **DDA**, which gives a whole GPU to one VM, or **GPU-P**, which shares a GPU between VMs. This task has no script step in the post-deployment orchestrator. Run it on each machine.
+**Objective:** Make each GPU ready for the model chosen in Planning (see [GPUs in the Discovery Checklist](../../../planning/02-discovery-checklist.mdx)): **DDA**, which gives a whole GPU to one VM, or **GPU-P**, which shares a GPU between VMs.
+
+:::warning The orchestrator does not do this task
+`Invoke-AzureLocalPostDeployment.ps1` has no step for GPUs, and the toolkit has no GPU script. `hardware.gpu` in `infrastructure.yml` only records what is fitted (`enabled`, `model`, `count_per_node`); nothing reads it to prepare a GPU. A run of the orchestrator, in Plan or Apply mode, leaves every GPU untouched and reports nothing about it. Do this task by hand, on every machine, with the steps below. The driver packages and the vGPU license come from NVIDIA and your hardware vendor, not from the toolkit.
+:::
 
 :::info Rules that decide the work
 - A GPU is **either DDA or GPU-P, not both**.
-- The GPUs must be **the same model on every machine**. Mixing vendors or product families is not supported for GPU-P.
-- **DDA** needs the NVIDIA **mitigation driver** on every GPU-capable host (including hosts a VM can fail over to) and the NVIDIA data-center driver in the guest. DDA VMs do not live-migrate: they restart on a machine with a free GPU.
-- **GPU-P** needs the NVIDIA **vGPU host driver** on each host and the vGPU guest driver in each VM. These come with an NVIDIA vGPU license. GPU-P VMs live-migrate on OS build 26100 or later with vGPU 18 or later. One partition per VM, assigned automatically.
-- **AKS enabled by Azure Arc supports DDA only.**
+- The GPUs must be **the same make and model on every machine**. Mixing vendors or product families is not supported for GPU-P, and PowerShell does not enforce it: you check it.
+- **DDA** needs the NVIDIA **mitigation driver** on every GPU-capable host (including hosts a VM can fail over to) and the NVIDIA data-center driver in the guest. On a new DDA setup the NVIDIA **host** graphics or runtime driver must not be installed. DDA VMs do not live-migrate: they restart on a machine with a free GPU.
+- **GPU-P** needs virtualization support and **SR-IOV** enabled in each machine's BIOS, the NVIDIA **vGPU host driver** on each host and the vGPU guest driver in each VM. These come with an NVIDIA vGPU license. GPU-P VMs live-migrate on OS build 26100 or later with vGPU 18 or later. One partition per VM, assigned automatically.
+- **AKS enabled by Azure Arc supports DDA only** (not GPU partitions).
+- This applies to hyperconverged deployments. Check your GPU model and solution against the [Azure Local catalog](https://azurestackhcisolutions.azure.microsoft.com/#/catalog?gpuSupport=GPU_P&gpuSupport=DDA) and the supported-models table in the master reference first: an INF file in a driver package does not mean the GPU or solution is supported.
 :::
 
 **Prerequisites:**
@@ -49,14 +54,16 @@ status: "Active"
 
 ---
 
-## Check the GPUs on every machine
+## Find the GPUs on every machine
+
+For a new DDA setup, make sure no NVIDIA host graphics or runtime driver is installed. If one is, uninstall it and restart the machine. This does not apply to the DDA mitigation driver, which is separate. If the GPUs are already prepared for DDA, do not uninstall a working mitigation driver or restart to recreate the unprepared state: use `Get-VMHostAssignableDevice` and the verification below instead.
 
 ```powershell
-# Run on each machine: the GPUs appear as display or 3D video devices
-Get-PnpDevice -Class Display | Format-List FriendlyName, InstanceId
+# Run as administrator on each machine
+Get-PnpDevice -Status Error | Format-List FriendlyName, InstanceId
 ```
 
-Confirm every machine lists the same GPU model and count. If it does not, stop: the configuration is not supported.
+On a host with no GPU driver the GPUs appear as **3D Video Controller** devices in an error state. GPUs that are already prepared do not appear here, because the query returns only devices in error. Confirm every machine lists the same GPU model and count. If it does not, stop: the configuration is not supported.
 
 ## Option A: DDA
 
@@ -73,35 +80,53 @@ Repeat on **each machine**, including machines that can receive the VM on failov
    Get-VMHostAssignableDevice | Format-List InstanceID, LocationPath
    ```
 
-2. **Install the NVIDIA mitigation driver** so Hyper-V can reset the GPU when a VM restarts. Download the package for your hardware from the [NVIDIA GPU passthrough documentation](https://docs.nvidia.com/datacenter/tesla/gpu-passthrough/), check that an entry in the model-specific INF matches the hardware ID of each dismounted GPU, and install it:
+2. **Install the NVIDIA mitigation driver** so Hyper-V can reset the GPU when a VM restarts. Download the package for your hardware from the [NVIDIA GPU passthrough documentation](https://docs.nvidia.com/datacenter/tesla/gpu-passthrough/). Before you install, check that a model entry in the model-specific INF matches a hardware ID or compatible ID of each dismounted GPU (Device Manager, or `Get-PnpDeviceProperty` with `DEVPKEY_Device_HardwareIds` and `DEVPKEY_Device_CompatibleIds`). A less specific compatible ID is enough. If nothing matches, ask your hardware vendor for a supported package. Then install the INF for your model:
 
    ```powershell
-   pnputil /add-driver "<path>\<model>.inf" /install
+   pnputil /add-driver "<path>\<model-specific>.inf" /install
    ```
 
-   If the package is already installed, `pnputil` can return exit code 259 with a message that the driver is up to date. That is not a fresh installation; verify the device binding.
+   If the package is already installed, `pnputil` can return exit code 259 with a message that the driver is up to date. That is not a fresh installation. Do not treat any other non-zero exit code as success, and do not uninstall a working package to get a zero.
 
-3. **Install the NVIDIA data-center driver in each guest** after you assign the GPU to the VM.
+3. **Verify the driver is bound**, not only staged. Dismounted NVIDIA GPUs use a `PCIP\VEN_10DE` instance and can appear in the `System` class, so a `Get-PnpDevice -Class Display` check does not see them. For each dismounted GPU, confirm:
+
+   - the device status is `OK` and the problem code is `0`;
+   - the service is `pcip`;
+   - the published `oem*.inf` maps to the model-specific INF you chose, and the driver version matches the package version;
+   - the `FriendlyName` matches the name in that INF.
+
+   ```powershell
+   Get-PnpDevice -InstanceId "PCIP\VEN_10DE*" | Format-List Status, Class, FriendlyName, InstanceId, Service
+   Get-PnpDeviceProperty -InstanceId $id1 -KeyName DEVPKEY_Device_ProblemCode, DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_DriverVersion
+   ```
+
+   A message that the package was staged does not confirm the binding. Repeat the checks on every GPU-capable host before you assign GPUs to VMs.
+
+4. **Install the NVIDIA data-center driver in each guest** after you assign the GPU to the VM.
 
 ## Option B: GPU-P
 
 Repeat on **each machine**.
 
-1. **Install the NVIDIA vGPU host driver** (from your NVIDIA license, the Azure Local host driver package):
+1. **Check the BIOS.** Virtualization support and SR-IOV must be enabled on every machine. If you cannot find the setting, ask your hardware vendor.
+
+2. **Install the NVIDIA vGPU host driver.** Your NVIDIA GRID license gives you the host driver package (the `vGPU_<version>_GA_Azure_Stack_HCI_Host_Drivers` folder). Install the driver from its `Display.Driver` folder:
 
    ```powershell
    pnputil /add-driver .\nvgridswhci.inf /install /force
+   pnputil /enum-devices
+   Get-PnpDevice -Class Display | Format-List FriendlyName, InstanceId
    nvidia-smi    # lists the GPUs when the driver is installed correctly
    ```
 
-2. **Set the partition count.** Read the valid counts, then set one of them.
+3. **Set the partition count.** Read the valid counts, then set one of them.
 
    ```powershell
    Get-VMHostPartitionableGpu | Format-List Name, ValidPartitionCounts, PartitionCount
    Set-VMHostPartitionableGpu -Name "<GPU name>" -PartitionCount <partition count>
    ```
 
-3. **Install the vGPU guest driver** in each VM that uses a partition, and license it.
+4. **Install the vGPU guest driver** in each VM that uses a partition, and license it.
 
 ## Verify homogeneity
 
@@ -121,8 +146,8 @@ Assign the GPU or partition from the Azure portal (**Virtual machines**, **Setti
 ## Validation checklist
 
 - [ ] Every machine shows the same GPU models and count.
-- [ ] DDA: each GPU is dismounted and the mitigation driver is installed on every host.
-- [ ] GPU-P: the vGPU host driver is installed and `PartitionCount` is the same on every machine.
+- [ ] DDA: each GPU is dismounted, and the mitigation driver is bound (status `OK`, problem code 0, service `pcip`) on every GPU-capable host.
+- [ ] GPU-P: SR-IOV is on, the vGPU host driver is installed and `PartitionCount` is the same on every machine.
 - [ ] A test VM gets a GPU and the guest driver sees it.
 
 ---

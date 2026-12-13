@@ -33,7 +33,7 @@ After each change, run the gate again ([Task 02](./task-02-run-the-gate.mdx)). A
 |---|---|
 | Validate: Arc integration, mandatory resource provider registration | AZ-004 (run with `-Fix`, or register the provider) |
 | Wrong Azure tenant context | AZ-001, AZ-002 |
-| Active Directory preparation skipped (OU, LCM user) | ID-AD-003, ID-AD-004, ID-AD-005, ID-AD-007. A gate that cannot ask is Skipped and blocks |
+| Active Directory preparation skipped (OU, LCM user) | ID-AD-003, ID-AD-004, ID-AD-005, ID-AD-007 (a node object outside the OU: ID-AD-008, see below). A gate that cannot ask is Skipped and blocks |
 | DNS and Active Directory name resolution, ADWS (TCP 9389) | ID-AD-009, ID-DNS-001, ID-DNS-003 |
 | Cluster validation: RDMA operational on a management intent | NW-002 |
 | Test-Cluster: "Two disks ... cannot be distinguished" (SAN LUNs seen once per path, not claimed) | ST-004, ST-006, ST-007, ST-011 |
@@ -52,6 +52,20 @@ Learn wins. The gate follows Learn on these points, and some pages in this guide
 - **KDS root key.** Learn does not list one as a requirement for Azure Local; the gate checks it only because group managed service accounts need one (ID-AD-012, never blocking).
 - **DNS.** Public resolvers are not supported. CNO and VCO host records are required only when the DNS server has no secure dynamic update (ID-DNS-002).
 - **Hybrid Fibre Channel.** Do not zone the HBA WWNs until after the deployment (ST-008, ST-011).
+
+## Domain join and where the computer objects belong
+
+With an Active Directory design, the toolkit's OS configuration joins every node to the domain before the gate runs (the `DomainJoin` step, after the network, DNS, time and hostname steps, before the ARM validation). With local identity the step does nothing and the nodes stay in a workgroup (ID-LI-004). Learn supports a domain join before the deployment from version 2604, with the deployment user in the local Administrators group (ID-AD-010).
+
+Two settings under `identity.active_directory.join_options` decide where a joined node's computer object sits:
+
+| Setting | Effect |
+|---|---|
+| `node_placement: cluster_ou` (default) | The join places the object in the dedicated OU (`ou_path`). ID-AD-008 fails a node whose object is anywhere else and says where it is and how to move it. |
+| `node_placement: default_container` | The join gives no OU path, so the object stays in the default Computers container. ID-AD-008 passes a node outside the cluster OU and names its place. |
+| `allow_ou_move: true` | Before the deployment only, a node already joined to this domain but in another OU is moved into `ou_path`. `false` (default): the move is reported, not done. |
+
+Learn says the dedicated OU is for the computer objects and that moving them to another OU after the deployment is not supported. It does not say a machine joined before the deployment must be moved in first, which is why `default_container` exists. Pick one value and keep it: do not move the objects after the deployment. ID-AD-007 (the LCM user can list, read, create and delete computer objects in the OU) uses the schema GUID of the Computer class; an earlier release of the gate compared against a wrong GUID and always failed, so update the toolkit if you see it fail with the rights in place. Before a node name, OU or DNS server is final, the join checks that the domain controllers are reachable by name, the clocks are within five minutes, and the OU exists and blocks inheritance; a join that cannot be planned is reported as Blocked with every reason.
 
 ## The VLAN plan and the switch ports
 
