@@ -121,55 +121,65 @@ On the toolkit route, run the [Pre-Cluster Verification](../../../../pre-cluster
 
 ## Portal Deployment
 
+:::info The wizard tabs, per Microsoft Learn 2611
+The portal wizard has these tabs, in this order: **Basics**, **Model**, **Configuration**, **Networking**, **Security**, **Advanced**, **Tags** and **Validation** (then Review + create). There is no separate Identity tab and, for an Active Directory deployment, no Management tab: the identity provider is chosen on Basics, the domain and account fields are on Configuration, and the custom location and cloud witness are on Advanced. The Key Vault is chosen on Basics. Source: [Deploy Azure Local using the Azure portal](https://learn.microsoft.com/azure/azure-local/deploy/deploy-via-portal?view=azloc-2611).
+:::
+
 ### Task 1: Navigate to Azure Local
 
 1. Open [Azure Portal](https://portal.azure.com)
-2. Search for **"Azure Local"**
-3. Select **Azure Local** from results
-4. Click **+ Create**
+2. Search for and select **Azure Local**. On the **Azure Arc | Azure Local** page, go to the **Get started** tab
+3. On the **Deploy Azure Local** tile, select **Create instance**
 
 ---
 
-### Task 2: Basics Configuration
+### Task 2: Basics tab
 
 | Field | Value | Source |
 |-------|-------|--------|
 | **Subscription** | Select subscription | User Access Administrator and Contributor on the subscription |
 | **Resource group** | Select or create | Dedicated RG for cluster |
-| **Cluster name** | `<CLUSTER_NAME>` | `cluster.name` |
+| **Instance name** | `<CLUSTER_NAME>` | `cluster.name` |
 | **Region** | `<AZURE_REGION>` | `azure.location` |
+| **Cluster options** | **Standard** (or **Rack aware**) | Learn: [rack aware clustering overview](https://learn.microsoft.com/azure/azure-local/concepts/rack-aware-cluster-overview?view=azloc-2611) |
+| **Storage options** | **Storage Spaces Direct (S2D)** for hyperconverged (or **Storage Area Network (SAN)**) | Learn: select S2D for hyperconverged deployments |
+| **Identity provider** | **Active Directory** | Credentials are entered on the Configuration tab ([Task 4](#task-4-configuration-tab--domain-credentials)) |
 
 **Add Arc-registered machines:**
 
-1. Click **Add machines**
-2. Select all Arc-registered nodes from Phase 04
-3. Click **Add**
-4. Allow time for Arc extension installation to complete before proceeding
+1. Select **+ Add machines**
+2. Select all Arc-registered nodes from Phase 04 (the operating system is selected automatically as Azure Stack HCI). Machines show as **Ready** or **Not validated**
+3. Select **Add**
+4. Arc extensions install automatically on the added machines. This can take several minutes; refresh the page to see the status. When it succeeds the machine shows **Ready**
+5. Select **Validate selected machines** and wait for the green check. Learn says the validation checks that each machine runs the same exact OS version, has the correct Azure extensions and has matching (symmetrical) network adapters
 
-**Authentication selection:**
-
-Under the **Identity** section of the Basics tab, select **Active Directory** as the authentication type. Domain credentials are entered in [Task 4](#task-4-basics--domain-credentials) below.
-
----
-
-### Task 3: Configuration
-
-- Select **New configuration** (manual configuration)
-- Do NOT use an existing template unless one has been explicitly reviewed and approved for this environment
+**Key Vault (also on the Basics tab):** select an existing Key Vault or **Create a new Key Vault** (see the Key Vault note in [Task 6](#task-6-advanced-tab-custom-location-and-cloud-witness)).
 
 ---
 
-### Task 4: Basics — Domain Credentials
+### Task 3: Model tab
 
-The domain credential fields appear in the **Basics tab** after selecting Active Directory authentication. There is no separate Identity tab.
+On the **Model** tab choose the source of the deployment settings:
+
+- **New configuration**: specify all of the settings yourself. Use this unless a template spec has been explicitly reviewed and approved for this environment.
+- **Template spec**: load the settings from a template spec stored in your Azure subscription.
+- **Quickstart template**: Learn says this is not available in this release.
+
+Then select **Next: Configuration**.
+
+---
+
+### Task 4: Configuration tab — Domain Credentials
+
+The Active Directory fields are on the **Configuration** tab, not on Basics. Basics only holds the **Identity provider** choice.
 
 | Field | Value | Source |
 |-------|-------|--------|
-| **Authentication type** | **Active Directory** | |
-| **Domain FQDN** | `corp.azurelocal.cloud` | `identity.active_directory.domain_fqdn` |
-| **Computer OU** | `OU=AzureLocal,OU=Servers,DC=corp,DC=azurelocal,DC=cloud` | `identity.active_directory.ou_path` |
-| **Deployment user** | `svc-azl-deploy@corp.azurelocal.cloud` | `identity.active_directory.lcm_user.username` |
-| **Deployment password** | [Enter service account password] | `identity.active_directory.lcm_user.password` (keyvault ref) |
+| **Domain** | `corp.azurelocal.cloud` | `identity.active_directory.domain_fqdn` (must be the same FQDN used when the AD DS domain was prepared) |
+| **OU** | `OU=AzureLocal,OU=Servers,DC=corp,DC=azurelocal,DC=cloud` | `identity.active_directory.ou_path` (Learn: not at the top level of the domain) |
+| **Deployment account** | `svc-azl-deploy@corp.azurelocal.cloud` | `identity.active_directory.lcm_user.username` |
+| **Deployment account password** | [Enter service account password] | `identity.active_directory.lcm_user.password` (keyvault ref) |
+| **Local administrator** | Local administrator credentials of the machines | Must be identical on all machines; if the current password does not meet complexity (14 or more characters, a lowercase and an uppercase character, a numeral and a special character), change it on all machines first |
 
 :::warning LCM account password requirements
 The deployment account password must be **at least 14 characters**. This is a Microsoft hard requirement for the LCM service account. A password shorter than 14 characters will fail portal validation with no clear error message.
@@ -244,41 +254,61 @@ For AD deployments, the DNS servers entered here must be able to resolve `identi
 
 ---
 
-### Task 6: Management Configuration
+### Task 6: Advanced tab: custom location and cloud witness
+
+After the **Security** tab (Task 7 below) you continue to **Next: Advanced**. The Advanced tab holds:
 
 | Setting | Value | Source |
 |---------|-------|--------|
-| **Custom location name** | `<CLUSTER_NAME>-location` | For Arc VM management |
-| **Cloud witness storage** | Create or select storage account | For cluster quorum |
+| **Custom location name** | `<CLUSTER_NAME>-location` (Learn: optional, edit the suggested name) | For Arc VM management |
+| **Cloud witness storage** | Select an existing storage account or create a new one | Learn: an existing account filters to the resource group used for deployment; the same account can serve several clusters; each witness uses less than a kilobyte |
+| **Volumes** | See [Task 8](#task-8-advanced-tab-volumes-and-tags) | |
 
 :::info Key Vault
-Per Microsoft Learn 2611, the portal Basics tab asks you to select an existing Key Vault or create a new one to store the system's secrets (such as cryptographic keys and local administrator credentials). A Key Vault is therefore part of AD deployments too. The wizard layout can differ between portal builds (lab-verified only), so confirm where your build shows the selector. Do not select an existing Key Vault that has Private Endpoints enabled: that is not supported.
+Per Microsoft Learn 2611, the portal **Basics** tab asks you to select an existing Key Vault or create a new one to store the system's secrets (such as cryptographic keys and local administrator credentials). A Key Vault is therefore part of AD deployments too. When you create one, accept the suggested name or enter your own, and accept the default retention for deleted vaults or enter 7 to 90 days (Learn: the retention period cannot be changed later). If you do not have permissions on the resource group the wizard shows an insufficient permissions message and a **Grant Key Vault permissions** option. Do not select an existing Key Vault that has Private Endpoints enabled: that is not supported. The Key Vault adds cost on top of the Azure Local subscription.
 :::
 
 ---
 
-### Task 7: Security Configuration
+### Task 7: Security tab
 
-| Setting | Recommendation | Notes |
-|---------|----------------|-------|
-| **BitLocker for data volumes** | Enabled | Encrypt all data volumes |
-| **BitLocker for OS boot** | Enabled | Encrypt OS volumes |
-| **Credential Guard** | Enabled | Protect domain credentials on nodes |
-| **WDAC** | Enabled | Application control policy |
-| **Drift control** | Enabled | Monitor security baseline |
-| **Side channel mitigation** | Enabled | Protect against side-channel attacks |
-| **SMB signing** | Required | Secure SMB traffic |
-| **SMB cluster encryption** | Enabled | Encrypt intra-cluster traffic |
+Select the security level for the system's infrastructure:
 
-Select **Recommended security settings** to apply all settings at once.
+- **Recommended security settings**: sets the highest security settings.
+- **Customized security settings**: lets you turn security settings off.
+
+Learn's list of the settings you can configure during deployment ([Manage security defaults](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline?view=azloc-2611#configure-security-settings-during-deployment)):
+
+| Feature area | Setting |
+|--------------|---------|
+| Governance | Security baseline (drift control) |
+| Credential protection | Windows Defender Credential Guard |
+| Application control | Windows Defender Application Control (WDAC) |
+| Data at-rest encryption | BitLocker for the OS boot volume |
+| Data at-rest encryption | BitLocker for data volumes (cluster shared volumes) |
+| Data in-transit protection | Signing for external SMB traffic (SMB signing) |
+| Data in-transit protection | SMB encryption for in-cluster traffic (SMB cluster encryption) |
+
+**Backup key vault (preview).** The Security tab also lets you create a backup key vault that automatically backs up system-level secrets for disaster recovery ([Automatic key backup (preview)](https://learn.microsoft.com/azure/azure-local/manage/trusted-launch-vm-overview?view=azloc-2611#automatic-key-backup-preview)). Learn states:
+
+- If you do not provide a backup key vault, the system does not back up system-level secrets such as Trusted launch virtual machine keys and BitLocker recovery keys, and you might not be able to recover the instance after data loss.
+- Use a dedicated backup key vault for each Azure Local instance; do not share it across instances or use it for other purposes.
+
+:::note Side channel mitigation, HVCI and similar features are not portal toggles
+`SideChannelMitigation`, `HVCI`, `DRTM` and `VBS` appear in Learn only as `-FeatureName` values of `Get-AzsSecurity`, `Enable-AzsSecurity` and `Disable-AzsSecurity` after deployment. They are not in Learn's list of settings configured during deployment. Per Learn, the cmdlets `Enable-AzsSecurity`, `Disable-AzsSecurity` and (from 2610) `Set-AzsSecurity` are available only on new deployments or on upgraded deployments after the security baselines are applied.
+:::
 
 ---
 
-### Task 8: Advanced Configuration
+### Task 8: Advanced tab: volumes and tags
 
-**Volume creation strategy:**
+**Volume creation strategy** (Advanced tab):
 
-- ✓ **Create workload volumes and required infrastructure volumes** (Recommended)
+- **Create workload volumes and required infrastructure volumes** (Recommended): at least one thinly provisioned volume and storage path per machine, plus the one required infrastructure volume per cluster.
+- **Create required infrastructure volumes only**: you create workload volumes and storage paths later.
+- **Use existing data drives** (single machines only): keeps existing data drives that hold a Storage Spaces pool and volumes.
+
+Do not delete the infrastructure volumes created during deployment.
 
 **Tags:**
 
@@ -330,13 +360,15 @@ Resolve all errors before proceeding to Task 10. Warnings may be acknowledged bu
 
 ## Deployment Progress
 
-**Estimated duration** (Learn, deployment timing for the portal):
+**Estimated duration** (Learn, [deployment timing for the portal](https://learn.microsoft.com/azure/azure-local/deploy/deploy-via-portal?view=azloc-2611#deployment-notes)):
 
 | Cluster size | Estimated time |
 |-------------|----------------|
-| Single machine | 1.5–2 hours |
-| Two-node cluster | ~2.5 hours |
-| Three+ node cluster | ~3 hours |
+| Single machine | around 1.5 to 2 hours |
+| Two-node cluster | about 2.5 hours |
+| Three or more machines | Learn gives no figure; plan for longer than the two-node time |
+
+Learn also says the first step, **Begin cloud deployment**, can take 45 to 60 minutes.
 
 **Deployment stages:**
 
@@ -508,6 +540,9 @@ Get-ChildItem "C:\CloudDeployment\Logs" -Recurse |
 **References**:
 - [Microsoft Learn — Deploy Azure Local via Portal](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deploy-via-portal?view=azloc-2611)
 - [Microsoft Learn — AD Deployment Prerequisites](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prerequisites?view=azloc-2611)
+- [Microsoft Learn — Manage security defaults for Azure Local](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline?view=azloc-2611) (security settings configured during deployment)
+- [Microsoft Learn — Automatic key backup (preview)](https://learn.microsoft.com/azure/azure-local/manage/trusted-launch-vm-overview?view=azloc-2611#automatic-key-backup-preview)
+- [Microsoft Learn — Assign required permissions for Azure Local deployment](https://learn.microsoft.com/azure/azure-local/deploy/deployment-arc-register-server-permissions?view=azloc-2611)
 - [Microsoft Learn — Deployment Troubleshooting](https://learn.microsoft.com/en-us/azure/azure-local/manage/troubleshoot-deployment?view=azloc-2611)
 
 ---

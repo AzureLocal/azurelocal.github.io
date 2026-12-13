@@ -52,7 +52,7 @@ Arc registration requires authenticating to **Azure** (not the node OS). Two met
 The Ansible role `arc-registration` of the toolkit (`src/ansible/roles/arc-registration`, run by playbook `03-arc-registration.yml`) signs in as the service principal with a client secret that you pass at run time (`spn_client_secret`, for example with `-e @vault.yml`). This contradicts the rule of this guide that a service principal never uses a client secret (federated credential first, certificate second). Until the role supports a federated credential or a certificate, do not use the Ansible route for Arc registration with a long-lived secret. Use the PowerShell route on this page, which signs in without a secret, or treat the Ansible route as an exception that you accept and record. No fix is documented here because none exists yet.
 :::
 
-Run the script as a **local administrator on every machine** you intend to cluster. The machines must run **release 2505 or later**. Microsoft Learn 2611 also notes that `Invoke-AzStackHciArcInitialization` accepts an optional `TargetSolutionVersion`: the Azure Local solution version used for the initial deployment after registration. If you omit it, the script prompts you to choose from the available versions. Pin it (for 2611 deployments, `12.2611.1004.12`, the latest 2611 build on OS build 26100.34029 in the [release information](https://learn.microsoft.com/en-us/azure/azure-local/release-information-23h2?view=azloc-2611); the earlier 12.2611.1004.9 and 12.2611.1004.10 are superseded) so that every machine gets the same, reproducible version.
+Run the script as a **local administrator on every machine** you intend to cluster. The machines must run **release 2505 or later** (Learn, [registration without Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-without-azure-arc-gateway?view=azloc-2611)). **With Arc gateway the minimum is release 2506 or later** (Learn, [register with Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-with-azure-arc-gateway?view=azloc-2611): "Earlier versions don't support this scenario"). Arc gateway is optional: pass `-ArcGatewayID` only when you use it. Learn 2611 shows both release numbers on different pages, so use 2506 or later when you use Arc gateway. Microsoft Learn 2611 also notes that `Invoke-AzStackHciArcInitialization` accepts an optional `TargetSolutionVersion`: the Azure Local solution version used for the initial deployment after registration. If you omit it, the script prompts you to choose from the available versions. Pin it (for 2611 deployments, `12.2611.1004.12`, the latest 2611 build on OS build 26100.34029 in the [release information](https://learn.microsoft.com/en-us/azure/azure-local/release-information-23h2?view=azloc-2611); the earlier 12.2611.1004.9 and 12.2611.1004.10 are superseded) so that every machine gets the same, reproducible version.
 
 Node access is separate from the Azure sign-in, and the two use different accounts:
 
@@ -76,6 +76,16 @@ This is **expected behavior**. Learn says the update typically takes 40 to 45 mi
 See: the OEM update steps in [Register Azure Local with Azure Arc without Arc gateway](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-without-azure-arc-gateway?view=azloc-2611) (the heading "Handle preinstalled or outdated OS images" of the known issues page is not confirmed for 2611)
 :::
 
+### Proxy bypass list
+
+If the machines reach Azure through an enterprise proxy, give the proxy and the bypass list at registration (`-ProxyServer` and `-ProxyBypass`, or the Configurator app); do not configure the host proxy by hand. The rules from Learn ([network considerations, Decision 10](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations?view=azloc-2611#decision-10-determine-outbound-connectivity) and [register with Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-with-azure-arc-gateway?view=azloc-2611)):
+
+- Separate entries with commas. Use Windows wildcard notation for subnets (for example `192.168.1.*`); CIDR notation is **not** supported in the registration bypass list.
+- Use `localhost`, not `<local>`. Use `*.contoso.com` for a domain and its subdomains. Do not include `.svc`.
+- Include at least the IP address and NetBIOS name of each machine, the cluster IP and NetBIOS name, and the infrastructure network IPs (or bypass the whole infrastructure subnet): Arc Resource Bridge, AKS and later infrastructure services use them.
+- Only non-authenticated proxies are supported. PAC files and proxy endpoints with a `.local` domain are not supported.
+- Learn: after deployment, on version 2610 or later you can change the proxy and the bypass list with `Update-AzureLocalProxy` ([update proxy settings](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings?view=azloc-2611)). Learn marks that capability as **preview**. The bypass list is a complete replacement, so repeat every existing entry. Do not run the underlying Arc resource bridge update by hand.
+
 ---
 
 ## Prerequisites
@@ -85,7 +95,7 @@ See: the OEM update steps in [Register Azure Local with Azure Arc without Arc ga
 | Task 01 passed | Connectivity validation succeeded on all nodes |
 | Registering identity | The identity whose token is used (a user or a service principal, per the [deployment identity model](../../02-azure-foundation/deployment-identity-model.mdx); a managed identity is not supported) has `Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator` on the Arc resource group (or is the resource group owner), per Microsoft Learn. If you use a service principal, give it those roles (Contributor alone is not what Learn specifies) |
 | Credentials | For a service principal: the application ID and a federated credential or a certificate (never a client secret). For device code: an account that can sign in interactively |
-| Machine release | Azure Local release 2505 or later on every machine |
+| Machine release | Azure Local release 2505 or later on every machine (2506 or later with Arc gateway) |
 | Local administrator | The script runs as a local administrator on every machine |
 | Node access | RDP/console (Direct) or WinRM from mgmt server (Orchestrated) |
 
@@ -116,12 +126,13 @@ $SubscriptionId = "REPLACE_SUBSCRIPTION_ID"
 $ResourceGroup = "REPLACE_RESOURCE_GROUP"
 $Region = "REPLACE_REGION"
 $Cloud = "AzureCloud"
-$ArcGatewayId = "REPLACE_ARC_GATEWAY_ID"
+$ArcGatewayId = "REPLACE_ARC_GATEWAY_ID"   # optional: set to "" when you do not use Arc gateway (Learn: Arc gateway needs release 2506 or later)
 $TargetSolutionVersion = "REPLACE_TARGET_SOLUTION_VERSION" # e.g. 12.2611.1004.12 (omit the parameter to be prompted)
 $ClientId = "REPLACE_CLIENT_ID"          # application (client) ID of the registration service principal
 $Thumbprint = "REPLACE_CERT_THUMBPRINT"  # certificate in this machine's store
 
 if ($TenantId -match '^REPLACE_') { throw 'Edit the REPLACE_ variables before running.' }
+if ($ArcGatewayId -match '^REPLACE_') { throw 'Set $ArcGatewayId to the Arc gateway resource ID, or to an empty string when you do not use Arc gateway.' }
 
 # Sign in as the service principal with a certificate. No client secret is used or stored.
 # From a pipeline, use the federated credential instead:
@@ -134,6 +145,10 @@ $ArmTokenResponse = Get-AzAccessToken
 $ArmToken = [System.Net.NetworkCredential]::new("", $ArmTokenResponse.Token).Password
 $AccountId = $ClientId
 
+# Pass -ArcGatewayID only when you use Arc gateway (optional per Learn)
+$ArcGatewayParam = @{}
+if ($ArcGatewayId) { $ArcGatewayParam['ArcGatewayID'] = $ArcGatewayId }
+
 # Register this node with Arc
 Invoke-AzStackHciArcInitialization `
  -SubscriptionID $SubscriptionId `
@@ -143,8 +158,8 @@ Invoke-AzStackHciArcInitialization `
  -Cloud $Cloud `
  -ArmAccessToken $ArmToken `
  -AccountID $AccountId `
- -ArcGatewayID $ArcGatewayId `
- -TargetSolutionVersion $TargetSolutionVersion
+ -TargetSolutionVersion $TargetSolutionVersion `
+ @ArcGatewayParam
 ```
 
 ### Option B: Device Code Authentication (Lab/Test)
@@ -157,10 +172,11 @@ $SubscriptionId = "REPLACE_SUBSCRIPTION_ID"
 $ResourceGroup = "REPLACE_RESOURCE_GROUP"
 $Region = "REPLACE_REGION"
 $Cloud = "AzureCloud"
-$ArcGatewayId = "REPLACE_ARC_GATEWAY_ID"
+$ArcGatewayId = "REPLACE_ARC_GATEWAY_ID"   # optional: set to "" when you do not use Arc gateway (Learn: Arc gateway needs release 2506 or later)
 $TargetSolutionVersion = "REPLACE_TARGET_SOLUTION_VERSION" # e.g. 12.2611.1004.12 (omit the parameter to be prompted)
 
 if ($TenantId -match '^REPLACE_') { throw 'Edit the REPLACE_ variables before running.' }
+if ($ArcGatewayId -match '^REPLACE_') { throw 'Set $ArcGatewayId to the Arc gateway resource ID, or to an empty string when you do not use Arc gateway.' }
 
 # Authenticate interactively — opens a browser prompt via device code
 Connect-AzAccount -TenantId $TenantId -SubscriptionId $SubscriptionId -DeviceCode
@@ -171,6 +187,10 @@ $ArmTokenResponse = Get-AzAccessToken
 $ArmToken = [System.Net.NetworkCredential]::new("", $ArmTokenResponse.Token).Password
 $AccountId = (Get-AzContext).Account.Id
 
+# Pass -ArcGatewayID only when you use Arc gateway (optional per Learn)
+$ArcGatewayParam = @{}
+if ($ArcGatewayId) { $ArcGatewayParam['ArcGatewayID'] = $ArcGatewayId }
+
 # Register this node with Arc
 Invoke-AzStackHciArcInitialization `
  -SubscriptionID $SubscriptionId `
@@ -180,8 +200,8 @@ Invoke-AzStackHciArcInitialization `
  -Cloud $Cloud `
  -ArmAccessToken $ArmToken `
  -AccountID $AccountId `
- -ArcGatewayID $ArcGatewayId `
- -TargetSolutionVersion $TargetSolutionVersion
+ -TargetSolutionVersion $TargetSolutionVersion `
+ @ArcGatewayParam
 ```
 
 </TabItem>
