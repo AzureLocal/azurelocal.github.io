@@ -60,17 +60,17 @@ NSGs do **NOT** apply to:
 
 | Component | Description |
 |-----------|-------------|
-| Priority | 100-4096 (lower = higher priority) |
+| Priority | 100-4096 (lower = higher priority); unique in the group. The script refuses a duplicate |
 | Direction | Inbound or Outbound |
 | Source | IP address, CIDR, Service Tag, or * |
 | Destination | IP address, CIDR, Service Tag, or * |
-| Protocol | TCP, UDP, ICMP, or * |
+| Protocol | `*`, TCP or UDP (Learn); the script also accepts ICMP and passes `*`, `Tcp`, `Udp` or `Icmp` |
 | Port | Single port, range, or * |
 | Action | Allow or Deny |
 
 ### Default Rules
 
-NSGs include implicit default rules:
+Microsoft Learn does not document default rules for Azure Local network security groups. It does say that an NSG must have at least one rule, because an empty NSG denies all inbound traffic and a VM or logical network that uses it cannot be reached; this is why the script refuses a group without rules. The list below is how Azure virtual network NSGs behave and is shown for orientation only, so do not rely on it for Azure Local:
 - **AllowVnetInBound** (Priority 65000) — Allow intra-VNet traffic
 - **AllowAzureLoadBalancerInBound** (Priority 65001) — Allow health probes
 - **DenyAllInBound** (Priority 65500) — Deny all other inbound
@@ -133,10 +133,10 @@ For `ln-iic01-management-100` — admin access only from management CIDR.
 
 | Rule | Priority | Direction | Port | Source | Action |
 |------|----------|-----------|------|--------|--------|
-| Allow-RDP-Management | 100 | Inbound | 3389 | 10.100.0.0/24 | Allow |
-| Allow-WinRM | 110 | Inbound | 5985-5986 | 10.100.0.0/24 | Allow |
-| Allow-SSH | 120 | Inbound | 22 | 10.100.0.0/24 | Allow |
-| Allow-HTTPS-WAC | 130 | Inbound | 443 | 10.100.0.0/24 | Allow |
+| Allow-RDP-Management | 100 | Inbound | 3389 | `management` | Allow |
+| Allow-WinRM | 110 | Inbound | 5985-5986 | `management` | Allow |
+| Allow-SSH | 120 | Inbound | 22 | `management` | Allow |
+| Allow-HTTPS-WAC | 130 | Inbound | 443 | `management` | Allow |
 | Deny-All-Inbound | 4000 | Inbound | * | * | Deny |
 
 ### nsg-iic-production
@@ -147,7 +147,7 @@ For `ln-iic01-production-200` — web traffic from any, RDP from management only
 |------|----------|-----------|------|--------|--------|
 | Allow-HTTPS | 100 | Inbound | 443 | * | Allow |
 | Allow-HTTP | 110 | Inbound | 80 | * | Allow |
-| Allow-RDP-Management | 200 | Inbound | 3389 | 10.100.0.0/24 | Allow |
+| Allow-RDP-Management | 200 | Inbound | 3389 | `management` | Allow |
 | Deny-All-Inbound | 4000 | Inbound | * | * | Deny |
 
 ### nsg-iic-avd
@@ -156,7 +156,7 @@ For `ln-iic01-avd-300` — RDP from management, outbound for AVD agent.
 
 | Rule | Priority | Direction | Port | Source | Action |
 |------|----------|-----------|------|--------|--------|
-| Allow-RDP-Internal | 100 | Inbound | 3389 | 10.100.0.0/24 | Allow |
+| Allow-RDP-Internal | 100 | Inbound | 3389 | `management` | Allow |
 | Allow-AVD-Agent | 110 | Outbound | 443 | * | Allow |
 | Deny-All-Inbound | 4000 | Inbound | * | * | Deny |
 
@@ -204,7 +204,7 @@ NSGs will be associated with logical networks in [Task 08 — Logical Network Cr
 |---|---|
 | `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-07-configure-nsgs/powershell/New-NetworkSecurityGroup.ps1` | Creates the Azure Local network security groups, and their rules, that networking.network_security_groups of infrastructure.yml lists. Supports `-WhatIf`. |
 
-Requires: PowerShell 7 and the Azure CLI with the `stack-hci-vm` extension (Microsoft documents these groups for the Azure CLI only), signed in with `az login --tenant <azure.tenant_id>`. SDN enabled by Azure Arc must be on (`sdn.enabled` true), or the script stops with exit code 2 and creates nothing. A group needs at least one rule, and the script refuses a group without rules.
+Requires: PowerShell 7 and the Azure CLI with the `stack-hci-vm` extension (Microsoft documents these groups for the Azure CLI only, so this script calls `az stack-hci-vm` too and does the same as the Azure CLI tab), signed in with `az login --tenant <azure.tenant_id>` (the script does not sign in, and stops with exit code 1 when `az` or the extension is missing, the sign-in is for another tenant, or a creation fails). SDN enabled by Azure Arc must be on (`sdn.enabled` true), or the script stops with exit code 2 and creates nothing. A group needs at least one rule, and the script refuses a group without rules. Parameters: `-InfrastructureFile` (required), `-LogPath` and `-WhatIf`. It creates each group (in `azure.resource_group`, on `azure.custom_location`, in `azure.location`, with the file-level `tags`) and then each rule the group does not have. An existing group is `AlreadyExists`; an existing rule of the same name is left alone and any difference from the file is only reported (change it with `az stack-hci-vm network nsg rule update`, or see the scripts at the end of this page); nothing is deleted. A rule priority already used by another rule fails that rule. A group created without its rules stays empty (it denies all inbound traffic) until you run the script again: do not tie it to a logical network or a VM before every rule is there. A rule needs `name`, `priority` (100 to 4096, unique), `direction` (`Inbound` or `Outbound`), `access` (`Allow` or `Deny`) and `destination_port_ranges` (`*` when any); `protocol` defaults to `*`, the address and source port lists default to `*`, and `description` is at most 140 characters. Exit codes: `0` every group and rule exists, was planned, or the file lists no group; `1` a call or a precondition failed; `2` a value in the file is missing or not usable, or `sdn.enabled` is not true (nothing is sent to Azure).
 
 #### Run
 
@@ -212,6 +212,14 @@ Requires: PowerShell 7 and the Azure CLI with the `stack-hci-vm` extension (Micr
 ./New-NetworkSecurityGroup.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
 ./New-NetworkSecurityGroup.ps1 -InfrastructureFile ./infrastructure.yml
 ```
+
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers this task as step `nsgs`: `-Only task-07` or `-Only nsgs`. The step runs only when `networking.network_security_groups` is not empty and `sdn.enabled` is true; with SDN off the orchestrator reports the step as `Skipped`, whereas the script run alone stops with exit code 2. It does not need the cluster to answer. `-Mode Plan` passes `-WhatIf`; `-Mode Apply` passes no `-WhatIf` and `-Confirm:$false`. The orchestrator passes `-InfrastructureFile` and a per-step `-LogPath` file only, and does not sign in (run `az login` first). `-Route AzureCli` runs `New-NetworkSecurityGroup.azcli.ps1`, which does the same. The step comes before `logical-networks` (Task 08), as it must.
+
+```powershell
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-07
+```
+:::
 
 </TabItem>
 <TabItem value="azure-cli" label="Azure CLI">
@@ -228,7 +236,7 @@ Requires: PowerShell 7 and the Azure CLI with the `stack-hci-vm` extension (Micr
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`. Needs the Azure CLI extension `stack-hci-vm` (`az extension add --name stack-hci-vm`); the script does not install it.
 
-SDN enabled by Azure Arc must be on (`sdn.enabled` true), or the script stops with exit code 2 and creates nothing; it does not turn SDN on. A group needs at least one rule, and the script refuses a group without rules. Run it before the logical network script of [Task 08](./task-08-logical-network-creation.mdx). Nothing is deleted: an existing rule that differs from the file is reported.
+SDN enabled by Azure Arc must be on (`sdn.enabled` true), or the script stops with exit code 2 and creates nothing; it does not turn SDN on. A group needs at least one rule, and the script refuses a group without rules. Run it before the logical network script of [Task 08](./task-08-logical-network-creation.mdx). Nothing is deleted: an existing rule that differs from the file is reported. Parameters: `-InfrastructureFile` (required) and `-LogPath`; same checks and exit codes as the PowerShell script (a value with `& | < > ^ %` or a quote is refused with exit code 2), and it needs the `stack-hci-vm` extension (exit code 1 when missing).
 
 #### Run
 

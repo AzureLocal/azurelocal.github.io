@@ -83,7 +83,8 @@ Before configuring quorum, ensure the storage account exists in Azure.
  | Resource group | _(cluster resource group)_ | `azure.resource_group` |
  | Name | _(witness SA name)_ | `cluster.witness.storage_account` |
  | Region | _(cluster region)_ | `azure.location` |
- | Redundancy | Standard ZRS or LRS | no key (the script or Azure decides it) |
+ | Redundancy | Standard LRS for an on-premises cluster (Learn: ZRS only when the cluster is in Azure across availability zones) | no key (the script creates `Standard_LRS`) |
+ | Kind | StorageV2 (Standard general-purpose v2; the only type a cloud witness supports) | no key |
 
 4. After creation, navigate to the storage account → **Security + networking** → **Access keys**
 5. Copy **key1** — you will need it for the quorum configuration below
@@ -99,7 +100,7 @@ Before configuring quorum, ensure the storage account exists in Azure.
 5. Select **Select the quorum witness** → **Next**
 6. Select **Configure a cloud witness** → **Next**
 7. Enter:
- - **Azure storage account name**: `<cluster_witness.name from infrastructure.yml>`
+ - **Azure storage account name**: `<cluster.witness.storage_account from infrastructure.yml>`
  - **Azure storage account key**: _(key1 from Azure Portal)_
  - **Azure service endpoint**: leave default (`core.windows.net`)
 8. Click **Next** → **Next** → **Finish**
@@ -130,16 +131,18 @@ Before configuring quorum, ensure the storage account exists in Azure.
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-02-cluster-quorum-configuration/powershell/Invoke-ConfigureClusterQuorum-Orchestrated.ps1` | Sets the quorum witness from `cluster.witness.type`. `cloud`: it checks the storage account (an existing one is checked and never changed; a missing one is created as `StorageV2` with `Standard_LRS`), then runs `Set-ClusterQuorum -CloudWitness` on a node unless the cluster already uses that account. `file_share`: `Set-ClusterQuorum -FileShareWitness` with `cluster.witness.path`; the share and its permissions are not created. `none`: `Set-ClusterQuorum -NoWitness`; refused on a two-machine instance. A disk witness is not supported with Storage Spaces Direct, so the script has no disk witness step. Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-02-cluster-quorum-configuration/powershell/Invoke-ConfigureClusterQuorum-Orchestrated.ps1` | Sets the quorum witness from `cluster.witness.type`. `cloud`: it checks the storage account (an existing one is checked and never changed; a missing one is created as `StorageV2` with `Standard_LRS`), then runs `Set-ClusterQuorum -CloudWitness` on a node unless the cluster already uses that account. `file_share`: `Set-ClusterQuorum -FileShareWitness` with `cluster.witness.path`; the share and its permissions are not created. `none`: `Set-ClusterQuorum -NoWitness`; refused on a two-machine instance. A disk witness is not supported with Storage Spaces Direct, so the script has no disk witness step. Supports `-WhatIf`: it reads Azure and the cluster, and creates and sets nothing. |
 | `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-09-post-deployment-verification/powershell/Invoke-VerifyPostDeployment.ps1` | Read only. Its quorum check: a quorum type is set and the quorum state is Normal. See [Task 09](./task-09-post-deployment-verification.mdx). |
 
 Parameters: `-InfrastructureFile` (required), `-ComputerName` (the node the cluster commands run on; default: the first node of `nodes[]`, then the next one), `-Credential`, `-AccessKeyName` (`key1`, the default, or `key2`), `-UpdateAccessKey` (set the cloud witness again with the current key, after a key rotation) and `-LogPath`. The access key is never printed, logged or returned: it goes to the node as a SecureString. The script never prompts.
 
-For a cloud witness, sign in to Azure first (`Connect-AzAccount -Tenant <azure.tenant_id>`); you need Storage Account Contributor on the resource group. The login for the nodes is `-Credential`, else the LCM user (`identity.active_directory.lcm_user`) with Active Directory or the local administrator (`identity.local_admin`) with local identity; the password is a secret reference. Exit 0: the witness is as the file says (set now, already so, or planned under `-WhatIf`). Exit 1: a call or a precondition failed. Exit 2: a value in the file is missing or there is no login; nothing is changed.
+For a cloud witness, install the `Az.Accounts` and `Az.Storage` modules and sign in to Azure first (`Connect-AzAccount -Tenant <azure.tenant_id>`, the tenant must be `azure.tenant_id`); you need Storage Account Contributor on the resource group (create the account, read the key). This applies under `-WhatIf` too. The storage account is looked up in the resource group of the matching `landing_zone.storage_accounts[]` entry, else `azure.resource_group`. Nothing is asked; with no login the script exits 2. The login for the nodes is `-Credential`, else the LCM user (`identity.active_directory.lcm_user`) with Active Directory or the local administrator (`identity.local_admin`) with local identity; the password is a secret reference. Exit 0: the witness is as the file says (set now, already so, or planned under `-WhatIf`). Exit 1: a call or a precondition failed (Az modules missing, not signed in, wrong tenant, the account name is taken or has the wrong kind or SKU, no node answers, `Set-ClusterQuorum` failed, or the witness resource is not Online afterwards). A `none` witness on a two-node instance is refused. Exit 2: a value in the file is missing or there is no login; nothing is changed.
 
 #### Run
 
 ```powershell
+Connect-AzAccount -Tenant <azure.tenant_id>
+
 # Read Azure and the cluster, change nothing
 ./Invoke-ConfigureClusterQuorum-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
 
@@ -149,6 +152,14 @@ For a cloud witness, sign in to Azure first (`Connect-AzAccount -Tenant <azure.t
 # Check the result (read only)
 ./Invoke-VerifyPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml
 ```
+
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers this task as step `quorum`: `-Only task-02` or `-Only quorum`. It runs only when `cluster.witness.type` is set, passes `-WhatIf` in `-Mode Plan`, and passes `-LogPath` (a per-step file inside the orchestrator `-LogPath` folder), `-ComputerName` and `-Credential`. It does not pass `-AccessKeyName` or `-UpdateAccessKey`, and it does not sign in to Azure: run `Connect-AzAccount` first. `-Route AzureCli` makes no difference for this task (the step has no Azure CLI twin; the node-side `Set-ClusterQuorum` is PowerShell only), so the orchestrator never calls `New-CloudWitnessStorageAccount.azcli.ps1`.
+
+```powershell
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-02
+```
+:::
 
 </TabItem>
 <TabItem value="azure-cli" label="Azure CLI">
@@ -161,11 +172,15 @@ For a cloud witness, sign in to Azure first (`Connect-AzAccount -Tenant <azure.t
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-02-cluster-quorum-configuration/azurecli/New-CloudWitnessStorageAccount.azcli.ps1` | Creates, or checks, the Azure storage account of the cloud witness that cluster.witness of infrastructure.yml names, with the Azure CLI. Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-02-cluster-quorum-configuration/azurecli/New-CloudWitnessStorageAccount.azcli.ps1` | Creates, or checks, the Azure storage account of the cloud witness that cluster.witness of infrastructure.yml names, with the Azure CLI. Supports `-WhatIf`. Parameters: `-InfrastructureFile` (required) and `-LogPath`. |
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`.
 
-Azure side only. An existing account is checked and never changed: a cloud witness supports only a Standard general-purpose v2 account with locally redundant storage, so an account of another kind or SKU is reported as `Failed`. A missing account is created (`StorageV2`, `Standard_LRS`) after the script checks that the name is free. It never reads, prints or stores an access key. Pointing the cluster at the account (`Set-ClusterQuorum -CloudWitness`) runs on a node and is not an Azure CLI task. For `cluster.witness.type` `none` or `file_share` it does nothing and exits 0. You need Storage Account Contributor (or Contributor) on the resource group.
+Azure side only. An existing account is checked and never changed: a cloud witness supports only a Standard general-purpose v2 account with locally redundant storage, so an account of another kind or SKU is reported as `Failed`. A missing account is created (`StorageV2`, `Standard_LRS`) after the script checks that the name is free. It never reads, prints or stores an access key. Pointing the cluster at the account (`Set-ClusterQuorum -CloudWitness`) runs on a node and is not an Azure CLI task. For `cluster.witness.type` `none` or `file_share` it does nothing and exits 0. You need Storage Account Contributor (or Contributor) on the resource group. This script reads only `azure.resource_group` for the account (it does not use `landing_zone.storage_accounts[]`), refuses a value with `& | < > ^ %` or a quote (exit 2), and returns exit 1 when `az` is missing, the sign-in is for another tenant, the name is taken, or the creation fails.
+
+:::note Not covered by the orchestrator
+The orchestrator step `quorum` always runs the PowerShell script, also with `-Route AzureCli`. Run this script by hand when you want only the Azure side from the Azure CLI.
+:::
 
 #### Run
 
@@ -183,7 +198,7 @@ Azure side only. An existing account is checked and never changed: a cloud witne
 
 | Check | Command | Expected Result |
 |-------|---------|----------------|
-| Quorum type | `Get-ClusterQuorum \| Select QuorumType` | `NodeAndCloudWitness` or `NodeAndFileShareMajority` |
+| Quorum witness | `(Get-ClusterQuorum).QuorumResource \| Select Name, ResourceType, State` | `ResourceType` is `Cloud Witness` or `File Share Witness`; `State: Online` |
 | Quorum state | `(Get-Cluster).QuorumState` | `Normal` |
 | Witness resource | `Get-ClusterResource \| Where-Object ResourceType -match "Witness"` | `State: Online` |
 | Storage account | `Get-AzStorageAccount -Name <name> -ResourceGroupName <rg>` | `ProvisioningState: Succeeded` |
@@ -194,8 +209,8 @@ Azure side only. An existing account is checked and never changed: a cloud witne
 
 | Issue | Cause | Resolution |
 |-------|-------|------------|
-| `Set-ClusterQuorum` fails with access denied | Insufficient permissions on cluster or storage account | Run as cluster administrator; verify SPN has `Storage Account Key Operator Service Role` on the witness storage account |
-| Quorum state shows `NotConfigured` | Cloud witness storage account key is incorrect or rotated | Re-configure with fresh key: `Set-ClusterQuorum -CloudWitness -AccountName <name> -AccessKey <newkey>` |
+| `Set-ClusterQuorum` fails with access denied | Insufficient permissions on cluster or storage account | Run as cluster administrator; the account that runs the script needs Storage Account Contributor (or another role that can list the access keys) on the witness storage account |
+| Quorum state shows `NotConfigured` | Cloud witness storage account key is incorrect or rotated | Set the witness again with the current key: `-UpdateAccessKey` of the script (add `-AccessKeyName key2` to move to the second key), or `Set-ClusterQuorum -CloudWitness -AccountName <name> -AccessKey <newkey>` |
 | Witness resource shows `Failed` | Storage account firewall blocking cluster node IPs | Add cluster node public IPs to the storage account firewall allow list or enable `Allow trusted Microsoft services` |
 
 ---

@@ -76,7 +76,7 @@ MPIO policy changes don't take effect until after a reboot. Reboot the nodes one
 
 ## Run the steps with the script
 
-The steps below are also one script. It reads everything from `infrastructure.yml`, checks its own preconditions, never asks, and runs alone with only the file (and `-WhatIf`, `-LogPath`, `-ComputerName`, `-Credential`). It is step `external-storage` of [`Invoke-AzureLocalPostDeployment.ps1`](./index.mdx), which runs it only when `scenario.storage_architecture` is `hybrid`.
+The steps below are also one script. It reads everything from `infrastructure.yml`, checks its own preconditions, never asks, and runs alone with only the file (plus the optional `-WhatIf`, `-LogPath`, `-ComputerName`, `-Credential`, `-RollingRestart` and `-ValidateStorage`). It supports `-WhatIf`: every step it calls is passed `-WhatIf` and reads and changes nothing; the restarts and `Test-Cluster` do not run. The read-only checks still connect to the nodes over PowerShell remoting, so the login is needed under `-WhatIf` too.
 
 | Script | What it does |
 |---|---|
@@ -85,7 +85,23 @@ The steps below are also one script. It reads everything from `infrastructure.ym
 ```powershell
 ./Invoke-ExternalStorageHybrid-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf   # plan: reads, changes nothing
 ./Invoke-ExternalStorageHybrid-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml           # do it
+./Invoke-ExternalStorageHybrid-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -RollingRestart -ValidateStorage
 ```
+
+| Parameter | Meaning |
+|---|---|
+| `-InfrastructureFile` | Required. The master `infrastructure.yml` (schema 5). |
+| `-ComputerName` | Optional. The machine for the read-only checks and for `Test-Cluster`, instead of the first node of `nodes[]` that answers. |
+| `-Credential` | Optional. The account for the remoting. Without it the file's account is used: the LCM user with Active Directory, the local administrator with local identity (a secret reference). The script never prompts; without either it stops with exit 2. |
+| `-RollingRestart` | Optional switch. Approves the one-at-a-time restarts of Step 6 for this run; the file approves the same with `operations.post_cluster.allow_node_restarts` set to `true`. |
+| `-ValidateStorage` | Optional switch. Runs `Test-Cluster -Include Storage` after the volumes exist. Off by default. |
+| `-LogPath` | Optional. Passed to the steps that take it; the progress lines are appended to it. |
+
+The script always prints a billing warning (the 30-day trial, then Azure Local L2 billing). Step 10 needs the Azure sign-in that [Task 05](./task-05-storage-configuration.mdx) describes for `New-StoragePath.ps1`.
+
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` runs this script as step `external-storage` (`-Only external-storage` or `-Only task-10`). The step applies only when `scenario.storage_architecture` is `hybrid`; with `s2d` or `san` the orchestrator skips it (run alone, the script exits 0 for `s2d` and exits 2 for `san`). The step needs the cluster, so the orchestrator probes it first. In Plan mode it passes `-WhatIf`. It passes `-RollingRestart` when `operations.post_cluster.allow_node_restarts` is `true`; it never passes `-ValidateStorage`, so `Test-Cluster -Include Storage` is skipped (run the script alone with `-ValidateStorage`, or run `Test-Cluster` by hand). It passes `-ComputerName` and `-Credential` only when you gave them to the orchestrator. Because the script always writes the billing warning, the orchestrator reports this step as Warning and stops the run (exit 3) unless you give `-ContinueOnWarning`. `-Route AzureCli` has no effect on this step.
+:::
 
 | What | Where it comes from |
 |---|---|
@@ -100,7 +116,7 @@ The steps below are also one script. It reads everything from `infrastructure.ym
 | Storage validation (Step 9) | Opt-in: `-ValidateStorage` runs `Test-Cluster -Include Storage` on a node after the volumes exist. It is off by default because the storage tests can touch disks of a live cluster; without the switch the plan lists the step as not selected |
 | Storage paths (Step 10) | `storage.paths[]` |
 
-Step 4 (zoning, LUN masking, creating the LUNs) happens on the array and is not scripted. Exit codes: 0 done (or planned, or not hybrid), 1 a check or a step failed or a restart is needed and not approved, 2 a value in the file is missing or the design does not allow this task.
+Step 4 (zoning, LUN masking, creating the LUNs) happens on the array and is not scripted. A step that ends with exit code 1 or 2 stops the run with that code. The MPIO step is run with `-NoRestart` and again after the restarts. Exit codes: 0 done (or planned, or `scenario.storage_architecture` is `s2d`), 1 a check or a step failed or a restart is needed and not approved, 2 a value in the file is missing, `scenario.storage_architecture` is `san`, `scenario.topology` is `rack_aware`, or `storage.san.type` is not `fibre_channel` or `iscsi`.
 
 ---
 

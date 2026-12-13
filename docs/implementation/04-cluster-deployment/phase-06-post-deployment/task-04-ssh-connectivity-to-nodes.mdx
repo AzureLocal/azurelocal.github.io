@@ -71,9 +71,9 @@ Arc agent version **≥ 1.31** is required. Check with `azcmagent version` on ea
 
 | Requirement | Details |
 |-------------|---------|
-| Azure permissions | **Contributor** or **Owner** on the subscription (register RP + create endpoints) |
+| Azure permissions | **Contributor** or **Owner** (or Azure Connected Machine Resource Administrator, which the scripts also accept) on the resource group of the Arc machines; registering the `Microsoft.HybridConnectivity` provider needs the register action on the subscription (Contributor or Owner) |
 | Arc extension deploy | `microsoft.hybridcompute/machines/extensions/write` on each Arc machine resource |
-| Azure CLI (scripts) | `az` CLI logged in (`az account show`); `az extension add --name ssh` |
+| Tools (scripts) | PowerShell script: PowerShell 7 and the modules `Az.Accounts`, `Az.Resources`, `Az.ConnectedMachine`, signed in with `Connect-AzAccount -Tenant <azure.tenant_id>`. Azure CLI script: PowerShell 7, `az` signed in with `az login --tenant <azure.tenant_id>`, and `az extension add --name connectedmachine`. Connecting afterwards (`az ssh arc`) needs the `ssh` extension: `az extension add --name ssh` |
 | YAML key (toolkit script) | `nodes[].arc_machine_name` per node (default: `nodes[].name`) |
 
 :::warning RBAC for ongoing SSH access
@@ -90,8 +90,8 @@ hitting the per-subscription role assignment limit.
 The script reads these keys from `infrastructure.yml` (schema 5). Each key, with its type, default and example, is in the [variables reference](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/config/variables/docs/VARIABLES.md).
 
 ```text
-azure.subscription_id, azure.resource_group, azure.location
-nodes[].name, nodes[].arc_machine_name
+azure.tenant_id, azure.subscription_id, azure.resource_group
+nodes[].name, nodes[].arc_machine_name, nodes[].management.ip_address (PowerShell script only: the informational check of port 22)
 ```
 
 ---
@@ -186,11 +186,13 @@ az ssh arc `
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-04-ssh-connectivity-to-nodes/powershell/Invoke-SSHConnectivity-Orchestrated.ps1` | Deploys the WindowsOpenSSH Arc extension and configures HybridConnectivity SSH access on all Azure Local cluster nodes. It reads `nodes[]` and `nodes[].arc_machine_name`. |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-04-ssh-connectivity-to-nodes/powershell/Invoke-SSHConnectivity-Orchestrated.ps1` | Deploys the WindowsOpenSSH Arc extension and configures HybridConnectivity SSH access on all Azure Local cluster nodes. It reads `nodes[]` and `nodes[].arc_machine_name` (the node name when the file gives none). Supports `-WhatIf`. |
 
 The earlier `Enable-SshConfiguration.ps1` is removed. The script never prompts. The Azure CLI tab has a script that turns SSH on through Azure Arc from a host that has the Azure CLI.
 
 Requires: PowerShell 7 and the Az modules `Az.Accounts`, `Az.Resources` and `Az.ConnectedMachine`, signed in with `Connect-AzAccount -Tenant <azure.tenant_id>`. The script reads Azure first, so `-WhatIf` shows what is missing; an extension, an endpoint and an SSH service configuration that are already there are not written again. After the changes it reads the SSH service configuration back (port, `Succeeded`) and reports whether sshd answers on port 22 at the management address (information only).
+
+Parameters: `-InfrastructureFile` (required), `-TargetNode` (node names from `nodes[].name`; default: every node), `-SshdPort` (1 to 65535, default 22: the port written to the SSH service configuration), `-MaxWaitMinutes` (1 to 60, default 10: how long to wait for the provider to show `Registered`), `-PollSeconds` (1 to 300, default 15), `-LogPath` (a file) and `-WhatIf`. Per machine it checks that the Arc machine exists and is `Connected`; an extension in the `Failed` or `Canceled` state is left in place and the machine fails (delete the extension after you read its error, then run again). Rows are `AlreadyDone`, `Created`, `Verified`, `Info` or `Failed`; under `-WhatIf` they are `Would...`, and the read-back check is skipped. Exit codes: `0` every machine is done or planned; `1` a call or a precondition failed (Az modules missing, not signed in, wrong tenant, provider not registered in time, machine not found or not `Connected`, a step or the check after failed; a failed sshd answer on port 22 is not a failure); `2` a value in the file is missing or not usable (nothing is sent to Azure). The script restores your Az context when it ends.
 
 #### Run
 
@@ -199,6 +201,15 @@ Requires: PowerShell 7 and the Az modules `Az.Accounts`, `Az.Resources` and `Az.
 ./Invoke-SSHConnectivity-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml
 ./Invoke-SSHConnectivity-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -TargetNode iic-azl-n01
 ```
+
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers this task as step `ssh`: `-Only task-04` or `-Only ssh`. The step always applies (it has no condition in `infrastructure.yml`) and does not need the cluster to answer, because nothing connects to the nodes. `-Mode Plan` passes `-WhatIf`; `-Mode Apply` passes no `-WhatIf` and `-Confirm:$false`. The orchestrator passes `-InfrastructureFile` and a per-step `-LogPath` file only (neither script has `-ComputerName` or `-Credential`), so `-TargetNode`, `-SshdPort`, `-MaxWaitMinutes` and `-PollSeconds` keep their defaults. It does not sign in: run `Connect-AzAccount` first (or `az login` with `-Route AzureCli`, which runs `Enable-ArcSshConnectivity.azcli.ps1` instead).
+
+```powershell
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-04
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-04 -Route AzureCli
+```
+:::
 
 </TabItem>
 <TabItem value="azure-cli" label="Azure CLI">
@@ -215,7 +226,7 @@ Requires: PowerShell 7 and the Az modules `Az.Accounts`, `Az.Resources` and `Az.
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`. Needs the Azure CLI extension `connectedmachine` (`az extension add --name connectedmachine`); the script does not install it.
 
-Nothing reaches the machines from here (no WinRM, no remoting): the Arc agent installs OpenSSH. The script registers `Microsoft.HybridConnectivity` when needed and waits for it (`-MaxWaitMinutes`). `-TargetNode` limits the run to some nodes; `-SshdPort` sets the port written to the SSH service configuration (default 22). After the task connect with `az ssh arc`. You need Contributor or Owner, or Azure Connected Machine Resource Administrator.
+Nothing reaches the machines from here (no WinRM, no remoting): the Arc agent installs OpenSSH. The script registers `Microsoft.HybridConnectivity` when needed and waits for it (`-MaxWaitMinutes`). `-TargetNode` limits the run to some nodes; `-SshdPort` sets the port written to the SSH service configuration (default 22). Other parameters: `-InfrastructureFile` (required), `-MaxWaitMinutes` (default 10), `-PollSeconds` (default 15) and `-LogPath`. Differences from the PowerShell script: it checks that the `connectedmachine` extension is installed and stops with exit code 1 when it is not; it writes the HybridConnectivity endpoint and the SSH service configuration every time (a PUT of the same value, with no `AlreadyDone` row); it has no read-back check and no port 22 check. A value of the file that holds `& | < > ^ %` or a quote is refused with exit code 2. After the task connect with `az ssh arc`. You need Contributor or Owner, or Azure Connected Machine Resource Administrator.
 
 #### Run
 

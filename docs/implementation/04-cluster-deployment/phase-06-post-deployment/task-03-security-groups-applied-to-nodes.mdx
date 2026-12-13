@@ -125,17 +125,19 @@ Repeat the following steps on **every cluster node**:
 
 ### PowerShell
 
-> **When to use**: Run the task with the script below, from the place its help names (a management workstation, or the node itself).
+> **When to use**: Run the task with the script below from a management host. It reaches every node over PowerShell remoting at the node's management address, one node after the other, so the host needs no domain membership.
 
 #### Script
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-03-security-groups-applied-to-nodes/powershell/Invoke-ApplySecurityGroups-Orchestrated.ps1` | Adds the AD security groups to the local groups of every cluster node, from `identity.active_directory.security_groups[].local_groups` of `infrastructure.yml`. Skips entries with no `local_groups`. |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-03-security-groups-applied-to-nodes/powershell/Invoke-ApplySecurityGroups-Orchestrated.ps1` | Adds the AD security groups to the local groups of every cluster node, from `identity.active_directory.security_groups[].local_groups` of `infrastructure.yml`. Skips entries with no `local_groups` (with a warning). Supports `-WhatIf`. |
 
-The login is `-Credential`, else the LCM account of the file (`identity.active_directory.lcm_user`, the password a secret reference). The script never prompts: with neither, or without the domain or the LCM user name, it stops with exit code 2.
+The login is `-Credential`, else the LCM account of the file (`identity.active_directory.lcm_user`, the password a secret reference). The script never prompts: with neither, or without the domain or the LCM user name, it stops with exit code 2 and changes nothing (also under `-WhatIf`, because the plan reads the nodes). The groups are added as `<netbios name>\<group name>`, so `identity.active_directory.netbios_name` must be set.
 
-Requires: PowerShell 7.
+Requires: PowerShell 7. Parameters: `-InfrastructureFile` (required), `-Credential`, `-TargetNode` (limit the run to these node names or addresses; default: every node of `nodes[]`), `-LogPath` (a file) and `-WhatIf`.
+
+What it does on each node: reads (also under `-WhatIf`) that every group resolves in the domain (a group that does not exist is `Failed` for that node and nothing is added there) and who is in each local group; adds each missing group with `Add-LocalGroupMember` (`Added`, or `AlreadyMember`); then reads again and confirms every group is in every local group the file names (`Verified`, or `Failed`). Under `-WhatIf` it reports `WouldAdd` and skips the confirmation. Exit codes: `0` every node is as the file says (done, already so, or planned); `1` a node failed (not reachable, a group not found or not confirmed); `2` the file or the login is missing or not usable.
 
 #### Run
 
@@ -143,6 +145,14 @@ Requires: PowerShell 7.
 ./Invoke-ApplySecurityGroups-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
 ./Invoke-ApplySecurityGroups-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml
 ```
+
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers this task as step `security-groups`: `-Only task-03` or `-Only security-groups`. The step runs only when at least one entry of `identity.active_directory.security_groups` has `local_groups`; otherwise it is `Skipped`. `-Mode Plan` passes `-WhatIf`; `-Mode Apply` passes no `-WhatIf` and `-Confirm:$false`. The orchestrator passes `-InfrastructureFile`, a per-step `-LogPath` file and `-Credential` (this script has no `-ComputerName`, so that orchestrator parameter is not passed), and never `-TargetNode`, so every node of the file is processed. An entry with empty `local_groups` makes the script write a warning, and the orchestrator then stops after this step unless `-ContinueOnWarning` is given.
+
+```powershell
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-03
+```
+:::
 
 </TabItem>
 </Tabs>

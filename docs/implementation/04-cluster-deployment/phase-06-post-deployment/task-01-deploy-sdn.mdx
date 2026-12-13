@@ -186,7 +186,11 @@ Requires PowerShell 7. Run it first with `-WhatIf`: it reads the machine, checks
 ./Test-ArcSdn.ps1 -InfrastructureFile ./infrastructure.yml
 ```
 
-Run `Enable-ArcSdn.ps1` again later and it reports `AlreadyEnabled`. The action plan takes up to 20 minutes. Use `-ComputerName` to pick the machine and `-Credential` to give the account; without them the script uses the first machine of `nodes[]`.
+Run `Enable-ArcSdn.ps1` again later and it reports `AlreadyEnabled`. The action plan takes up to 20 minutes. Use `-ComputerName` to pick the machine and `-Credential` to give the account; without them `Enable-ArcSdn.ps1` uses the first machine of `nodes[]` and `Test-ArcSdn.ps1` asks the machines of `nodes[]` in order until one answers over PowerShell remoting.
+
+Both scripts support `-WhatIf` (`SupportsShouldProcess`) and take only `-InfrastructureFile` (mandatory), `-ComputerName`, `-Credential` and `-LogPath`. Under `-WhatIf` `Enable-ArcSdn.ps1` still connects to the machine and runs every check; it skips only `Add-EceFeature` (the plan line ends in `WouldEnable`), and a missing acknowledgement is then a warning ("The real run would stop") instead of exit code 2. `Test-ArcSdn.ps1` under `-WhatIf` connects to nothing and lists the four checks as `Plan`.
+
+Exit codes of `Enable-ArcSdn.ps1`: `0` SDN is enabled now, was already (`AlreadyEnabled`), was planned under `-WhatIf`, or `sdn.enabled` is not true; `1` the machine could not be reached, a prerequisite on the machine is not met, or the action failed; `2` a value in the file is missing or not usable, the design is not supported, or an acknowledgement is missing. `Test-ArcSdn.ps1` returns `0` when no check failed (or under `-WhatIf`, or when `sdn.enabled` is not true), `1` when a check failed or no machine answered, `2` for a value or secret reference that is not usable.
 
 **The login.** Without `-Credential` the scripts connect as the **deployment user**: with Active Directory identity the `identity.active_directory.lcm_user` account, written as `NETBIOS\user` (the NetBIOS name comes from `identity.active_directory.netbios_name`); with local identity, or when the file has no deployment user, the local administrator `identity.local_admin`. Microsoft Learn runs `Add-EceFeature` as the deployment user. The password is always a secret reference, read through the toolkit secret resolver; the script never prompts.
 
@@ -196,7 +200,22 @@ Run `Enable-ArcSdn.ps1` again later and it reports `AlreadyEnabled`. The action 
 
 **What it checks on the machine** (exit code 1 when a prerequisite is not met, nothing is changed): `Add-EceFeature` exists, the OS build is 26100 or later, and the Network Controller DNS name resolves the way the DNS mode says. It cannot check the Azure Stack HCI Administrator role or that dynamic updates are on for the DNS zone. Check those yourself.
 
-**As one step of the phase.** `Invoke-AzureLocalPostDeployment.ps1` (see the [phase 06 index](./index.mdx#run-the-whole-phase-with-one-script)) runs `Enable-ArcSdn.ps1` as step `sdn` and then `Test-ArcSdn.ps1` as step `sdn-test`, so the check always follows the enablement. The orchestrator refuses the run (exit code 2, in Plan mode too) unless `sdn.acknowledge_maintenance_window` is true, and `sdn.acknowledge_dns_record` with static DNS.
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` (see the [phase 06 index](./index.mdx#run-the-whole-phase-with-one-script)) covers this task as two steps: `sdn` (`Enable-ArcSdn.ps1`) and then `sdn-test` (`Test-ArcSdn.ps1`), so the check always follows the enablement. Select them with `-Only task-01`, `-Only sdn` or `-Only sdn-test`.
+
+```powershell
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Plan -Only task-01
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-01
+```
+
+How it differs from running the scripts alone:
+
+- Both steps run only when `sdn.enabled` is true; otherwise they are `Skipped` with the reason.
+- The orchestrator refuses the whole run (exit code 2, in Plan mode too) unless `sdn.acknowledge_maintenance_window` is true, and `sdn.acknowledge_dns_record` is true with static DNS. It checks this before any step starts, so the check is stricter than `-WhatIf` of the script, where a missing answer is only a warning.
+- `-Mode Plan` passes `-WhatIf` to both steps (the behaviour above). `-Mode Apply` passes no `-WhatIf` and `-Confirm:$false`; nothing is asked.
+- `-LogPath` of the orchestrator is a folder; each step gets its own log file in it (`<NN>-sdn.log`, `<NN>-sdn-test.log`). `-ComputerName` and `-Credential` are passed through.
+- `Enable-ArcSdn.ps1` always prints warnings (it cannot be undone, the network is interrupted briefly, and so on). The orchestrator counts any warning as `Warning` and stops after the step unless `-ContinueOnWarning` is given (exit code 3), so use `-ContinueOnWarning` when `sdn-test` must run in the same pass.
+:::
 
 **Where you go next.** After SDN is enabled, create logical networks and network security groups with `New-LogicalNetwork.ps1` and `New-NetworkSecurityGroup.ps1` (Tasks 07 and 08). They read `sdn.enabled`. Nothing else comes with SDN enabled by Arc: no virtual networks, no software load balancer, no gateways.
 
