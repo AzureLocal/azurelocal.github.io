@@ -112,6 +112,20 @@ Microsoft Learn documents a user or a service principal as the deployment identi
 
 The identity needs roles at the scopes it works in (Contributor and User Access Administrator on the subscription, or the narrower roles of `devops.authentication.roles`, and Storage Blob Data Contributor on the Terraform state account). Keep the deployment identity separate from the Arc registration identity. The role matrix is on [the deployment identity model](../../implementation/02-azure-foundation/deployment-identity-model.mdx). The sign-in model is in the [overview](../03-automation-guides/index.mdx#sign-in-model).
 
+### Federated credential values for the deployment service principal
+
+`New-AzureLocalDeploymentServicePrincipal.ps1` (Part 2 Phase 03 Task 01) can create the federated credential for a pipeline. Issuer, subject and audience must match, character for character, what the pipeline's token carries. The subject of a GitHub branch and of a GitHub environment differ, and one credential matches one subject.
+
+| Platform | Issuer | Subject | Audience |
+|---|---|---|---|
+| GitHub Actions, branch | `https://token.actions.githubusercontent.com` | `repo:<owner>/<repo>:ref:refs/heads/<branch>` | `api://AzureADTokenExchange` |
+| GitHub Actions, environment | `https://token.actions.githubusercontent.com` | `repo:<owner>/<repo>:environment:<environment>` | `api://AzureADTokenExchange` |
+| GitLab (external issuer in Entra) | `https://<your GitLab host>` | `project_path:<group>/<project>:ref_type:branch:ref:<branch>` | the `aud` your job's `id_tokens` block sets |
+
+Choose the sign-in in this order: a service principal with a federated credential (a pipeline deploys, no secret exists; scope the credential to one repository and one branch or environment), then a service principal with a certificate kept in the platform Key Vault (when the pipeline cannot use OIDC; Key Vault alone does not solve bootstrap, because the machine that signs in still needs a safe way to get the private key). A service principal with a client secret is never used: `New-AzureLocalDeploymentServicePrincipal.ps1` refuses it. Keep the credential scoped to the one repository and the one branch or environment.
+
+The Ansible role `arc-registration` is the one exception to the rule that a service principal never uses a client secret. See the known gap in the [Ansible guide](../03-automation-guides/ansible.mdx).
+
 ### The variables (step 5)
 
 Task 05 reads your file and sets the variables below. On GitHub they are repository variables (the sign-in values also per environment). On GitLab they are project CI/CD variables. On Azure DevOps they are in the variable group `devops.pipelines.variable_group`, or in two files of the repository that Task 05 writes: `variables/pipeline-settings.yml` and `variables/approval-environments.yml`. Azure DevOps reads the pool, the service connection and the approval environments before any variable exists, so those are written into the files and **committed in a pull request**. Run Task 05 again after you change the file.

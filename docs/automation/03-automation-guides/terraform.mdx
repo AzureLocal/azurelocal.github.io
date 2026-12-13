@@ -264,6 +264,51 @@ Self-hosted runners for GitHub Actions, GitLab CI or Azure Pipelines, called by 
 | Windows Server subscription, Azure Hybrid Benefit | Settings on Arc machines and clusters that exist only after registration |
 | Cost budgets, resource providers, Arc gateway, Entra groups and the deployment service principal | A module exists, but no root calls it (see above) |
 
+## Notes by guide task
+
+These notes belong to single tasks of the [implementation guide](../../implementation/index.mdx). They apply to the Terraform route only. A task done by hand or with the toolkit script ignores them.
+
+### Landing zone (Part 2 Phase 01)
+
+- The `role` key of `landing_zone.management_groups[]` is read by the Terraform landing zone module, which builds exactly the seven groups of the example. It names which group of the fixed hierarchy the entry is (root, platform, identity, connectivity, management, security, landing_zones, ...). It is read by the Terraform variable generator only, not by `Deploy-ManagementGroups.ps1`.
+- The groups marked optional are not in `infrastructure.example.yml`, which lists the first seven groups (the organization root, Platform with its four groups, and Landing zones). Add them as entries of `landing_zone.management_groups[]` (with a `parent`, and no `role`) only when you want them.
+- The management group ID (`GroupName`) is the value used in ARM and Bicep templates, the CLI and policy assignments, and it cannot be changed once created.
+
+### Identity (Part 2 Phase 03)
+
+- The `identity` module (`src/terraform/modules/identity`) also reads `azure.automation_identity.resource_group_roles[]` (registry 5.0.62, schema 5.6.28, optional): the roles of the automation identity at resource group scope, each with `resource_group` (a resource group of the Azure Local subscription) and `roles` (role names, for example `Contributor`). The subscription roles come from `devops.authentication.roles`.
+- The role assignment scripts of the group tasks do not assign roles to a service principal. The Terraform route does, from `azure.automation_identity.resource_group_roles[]`.
+
+### Networking (Part 2 Phase 04, tasks 01 to 07)
+
+The Terraform route builds tasks 01, 02, 03, 05, 06 and 07 from the `networking` module of the toolkit, `src/terraform/modules/networking/main.tf`. The module reads its values from `infrastructure.yml` through the generated variable file; there is no separate file per component. Do the task by hand or with the toolkit script when you do not use Terraform.
+
+| Task | Resources of the module |
+|---|---|
+| Task 01, virtual network | `azurerm_virtual_network` and `azurerm_subnet` |
+| Task 02, VPN gateway | `azurerm_virtual_network_gateway` and its public IP |
+| Task 03, site-to-site connection | `azurerm_local_network_gateway` and `azurerm_virtual_network_gateway_connection` |
+| Task 05, Azure Bastion | `azurerm_bastion_host` and its public IP |
+| Task 06, network security groups | `azurerm_network_security_group`, `azurerm_network_security_rule` and the subnet associations |
+| Task 07, NAT gateway | `azurerm_nat_gateway`, its public IP and the subnet association |
+
+The module does not create the point-to-site configuration (task 04). Configure it with the script of that task or in the portal.
+
+The module also reads these keys, added in registry 5.0.62 (schema 5.6.28, all optional):
+
+| Key | What it is |
+|-----|------------|
+| `landing_zone.connectivity.vpn_gateway.public_ip_name` | Name of the public IP address of the gateway (of its first instance in active-active mode). The script names it `<gateway name>-pip` |
+| `landing_zone.connectivity.vpn_gateway.secondary_public_ip_name` | Name of the public IP address of the second instance; needed when `active_active` is true |
+| `landing_zone.connectivity.vpn_gateway.active_active` | Active-active mode (default `false`): both gateway instances carry tunnels; it needs a route-based VPN, a SKU other than Basic and two Standard static public IPs ([About active-active VPN gateways](https://learn.microsoft.com/azure/vpn-gateway/about-active-active-gateways)) |
+| `landing_zone.connectivity.bastion.public_ip_name` | Name of the public IP address of the Bastion host (Standard SKU, static). The script names it `<bastion name>-pip` |
+| `landing_zone.connectivity.nat_gateway.public_ip_name` | Name of the public IP of the NAT gateway. The script names it `<gateway name>-pip` |
+| `landing_zone.connectivity.nat_gateway.sku` | `Standard` (the default) or `StandardV2` |
+
+`StandardV2` for the NAT gateway is zone-redundant by default. It needs StandardV2 public IPs, not Standard ones, and is not offered in every region (see Learn). Verify the SKU and its availability in your region with a plan or a test deployment before you rely on StandardV2: the Terraform route accepts it, but the guide has not verified it end to end. The toolkit script of task 07 always creates a `Standard` NAT gateway.
+
+The Terraform route reads the active-active setting from `landing_zone.connectivity.vpn_gateway.active_active`; the toolkit script of task 02 decides it by itself or Azure does.
+
 ## Coverage by guide task
 
 Rows of the toolkit's coverage matrix that name a Terraform module, with the pipeline that runs it. The full list is on the [coverage page](./automation-coverage.mdx).
