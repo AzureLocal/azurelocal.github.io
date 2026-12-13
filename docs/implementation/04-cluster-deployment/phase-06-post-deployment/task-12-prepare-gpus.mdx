@@ -33,8 +33,8 @@ status: "Active"
 
 **Objective:** Make each GPU ready for the model chosen in Planning (see [GPUs in the Discovery Checklist](../../../planning/02-discovery-checklist.mdx)): **DDA**, which gives a whole GPU to one VM, or **GPU-P**, which shares a GPU between VMs.
 
-:::warning The orchestrator does not do this task
-`Invoke-AzureLocalPostDeployment.ps1` has no step for GPUs, and the toolkit has no GPU script. `hardware.gpu` in `infrastructure.yml` only records what is fitted (`enabled`, `model`, `count_per_node`) and the model chosen (`mode`); nothing reads it to prepare a GPU. A run of the orchestrator, in Plan or Apply mode, leaves every GPU untouched and reports nothing about it. Do this task by hand, on every machine, with the steps below. The driver packages and the vGPU license come from NVIDIA and your hardware vendor, not from the toolkit.
+:::info Manual by design, with a script
+`Invoke-AzureLocalPostDeployment.ps1` has no step for GPUs: it lists task 12 under `ManualTasks` in `PostDeploymentSteps.psd1` and names it in `report.json`, `summary.md` and `run.log` of every run, so a passing run is not read as the whole phase. You run the task yourself with `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-12-prepare-gpus/powershell/Set-AzureLocalGpuPreparation.ps1`. The driver packages and the vGPU license come from NVIDIA and your hardware vendor, not from the toolkit, and the script never downloads a driver. The script was written from the Microsoft Learn pages and tested with mocks only; it has never run on a GPU machine. Run `-Mode Check` first, then `-Mode Prepare -WhatIf`, on one machine before the first change.
 :::
 
 :::info Rules that decide the work
@@ -46,13 +46,71 @@ status: "Active"
 - This applies to hyperconverged deployments. Check your GPU model and solution against the [Azure Local catalog](https://azurestackhcisolutions.azure.microsoft.com/#/catalog?gpuSupport=GPU_P&gpuSupport=DDA) and the supported-models table in the master reference first: an INF file in a driver package does not mean the GPU or solution is supported.
 :::
 
-**Record the model in `infrastructure.yml`.** `hardware.gpu.mode` takes `DDA` (Discrete Device Assignment) or `GPU-P` (GPU partitioning). It is optional, empty by default, and only meaningful when `hardware.gpu.enabled` is `true`. It is new in registry 5.0.85 and infrastructure schema 5.6.43; a file of any 5.6 version stays valid without it. It records the choice of the design so it travels with the file. **No toolkit script reads it yet**: nothing prepares a GPU from it and nothing checks the machines against it, so you still do this task by hand.
+**Record the model in `infrastructure.yml`.** `hardware.gpu.mode` takes `DDA` (Discrete Device Assignment) or `GPU-P` (GPU partitioning). It is optional, empty by default, and only meaningful when `hardware.gpu.enabled` is `true`. It is new in registry 5.0.85 and infrastructure schema 5.6.43; a file of any 5.6 version stays valid without it. `Set-AzureLocalGpuPreparation.ps1` reads it as the model when you do not pass `-GpuModel`; `-Mode Prepare` stops with exit code 2 when neither is set. The script also reads `hardware.gpu.enabled` (when it is not `true` the script says there is nothing to prepare and exits 0), `hardware.gpu.count_per_node` (each machine must carry that many GPUs), `nodes[]` and the login keys.
 
 **Prerequisites:**
 
 - The cluster is deployed and healthy (Phase 05 complete).
 - The model (DDA or GPU-P), the driver packages and, for GPU-P, the license are in hand (`hardware.gpu` in `infrastructure.yml` records the GPUs and `hardware.gpu.mode` the model).
 - You can run PowerShell as an administrator on each machine.
+
+---
+
+## Run the script
+
+`Set-AzureLocalGpuPreparation.ps1` does the PowerShell steps of this page on every machine of `nodes[]` over PowerShell remoting, in the order of the page, and lists every other step as a manual row. Run it from a workstation or management host.
+
+```powershell
+$script = 'scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-12-prepare-gpus/powershell/Set-AzureLocalGpuPreparation.ps1'
+
+# 1. Read only (the default): the GPUs of every machine, and whether the machines are alike
+& $script -InfrastructureFile ./infrastructure.yml -ReportDirectory ./evidence
+
+# 2. Show every change of the model, and make none
+& $script -InfrastructureFile ./infrastructure.yml -Mode Prepare -GpuModel DDA -MitigationDriverInf '<path on each machine>\<model-specific>.inf' -WhatIf
+
+# 3. Make the changes
+& $script -InfrastructureFile ./infrastructure.yml -Mode Prepare -GpuModel DDA -MitigationDriverInf '<path on each machine>\<model-specific>.inf' -MitigationDriverVersion '<package version>' -ReportDirectory ./evidence
+```
+
+For GPU-P pass `-GpuModel GPU-P -HostDriverInf '<path>\nvgridswhci.inf' -PartitionCount <n>` instead.
+
+| Parameter | Meaning |
+|---|---|
+| `-InfrastructureFile` | The `infrastructure.yml` (schema 5). Required |
+| `-Mode` | `Check` (default, read only) or `Prepare` |
+| `-GpuModel` | `DDA` or `GPU-P`. Default: `hardware.gpu.mode`. Needed for `-Mode Prepare` |
+| `-MitigationDriverInf` | DDA. The full path, on each machine, of the model-specific INF of the NVIDIA mitigation driver. Without it the install is left to you (shown as `NotChecked`) and no binding is claimed |
+| `-MitigationDriverVersion` | DDA, optional. The version the package reports; the check fails when a bound driver has another |
+| `-HostDriverInf` | GPU-P. The full path, on each machine, of `nvgridswhci.inf` in the `Display.Driver` folder of the vGPU host driver package |
+| `-PartitionCount` | GPU-P. The count to set on each partitionable GPU; it must be one of its `ValidPartitionCounts`. Without it the valid counts are listed and nothing is set |
+| `-Node` | Only these nodes of `nodes[]` (by name) |
+| `-Credential` | The account for the remoting sessions. Default: `identity.active_directory.lcm_user` of the file (its password is read through the secret resolver), else the account that runs the script. The script never prompts |
+| `-ReportDirectory` | The folder for `gpu-preparation-evidence.json` (per machine: the GPUs found, every check and its result). Keep it out of the repository |
+| `-LogPath` | Also append the progress lines to this file. Keep it out of the repository |
+| `-WhatIf` | Show each change and make none; the reads still run |
+
+**What `-Mode Check` does.** Per machine it lists the GPUs that are not prepared (`Get-PnpDevice -Status Error`, the 3D Video Controller devices), the GPUs already dismounted for DDA (`Get-VMHostAssignableDevice`) and the partitionable GPUs for GPU-P (`Get-VMHostPartitionableGpu`). It then checks that every machine carries the same GPU models in the same number (`hardware.gpu.count_per_node` when the file sets it) and, for GPU-P, the same `PartitionCount`.
+
+**What `-Mode Prepare` does.**
+
+- **DDA:** disables and dismounts each GPU that `Get-VMHostAssignableDevice` does not list yet; with `-MitigationDriverInf` runs `pnputil /add-driver <inf> /install` (exit code 259 is reported as `AlreadyInstalled`, never as a fresh install; any other non-zero code fails); then verifies the binding, not only the staging: status `OK`, problem code `0`, service `pcip`, and a published `oem*.inf` that maps to the INF you gave.
+- **GPU-P:** with `-HostDriverInf` runs `pnputil /add-driver <inf> /install /force`; shows `Get-PnpDevice -Class Display` and `nvidia-smi` (the check that the driver is installed); with `-PartitionCount` runs `Set-VMHostPartitionableGpu` on each partitionable GPU that does not have that count yet.
+- It does not uninstall an NVIDIA host graphics or runtime driver (needed for a new DDA setup), and it does not restart a machine.
+
+**Manual rows.** Every report lists these as `NotChecked`; you do them:
+
+| Manual step | Where on this page |
+|---|---|
+| Virtualization support and SR-IOV in each machine's BIOS (GPU-P), read back in the BIOS | Option B, step 1 |
+| The NVIDIA driver packages, downloaded from NVIDIA and your hardware vendor | Option A, step 2 and Option B, step 2 |
+| That the GPU model and solution are supported (the Azure Local catalog and the Learn table) | Rules above |
+| The guest driver in each VM (DDA: NVIDIA data-center driver; GPU-P: vGPU guest driver and license) | Option A, step 4 and Option B, step 4 |
+| Assigning the GPU or partition to a VM, in the Azure portal or the Azure CLI | Assign a GPU to a VM |
+
+**Exit codes.** `0`: every machine passed the checks of its mode (or `hardware.gpu.enabled` is not `true` and nothing was done). `1`: a machine could not be reached, a step failed, a GPU is not bound or the machines differ. `2`: a value is missing or not usable (the file cannot be read, no model for `-Mode Prepare`, a driver option that does not fit the model, a path or count that does not fit).
+
+The sections below are the same steps by hand, in the order the script does them. Use them to understand the script, or when you work on one machine without remoting.
 
 ---
 
@@ -150,6 +208,7 @@ Assign the GPU or partition from the Azure portal (**Virtual machines**, **Setti
 - [ ] Every machine shows the same GPU models and count.
 - [ ] DDA: each GPU is dismounted, and the mitigation driver is bound (status `OK`, problem code 0, service `pcip`) on every GPU-capable host.
 - [ ] GPU-P: SR-IOV is on, the vGPU host driver is installed and `PartitionCount` is the same on every machine.
+- [ ] `Set-AzureLocalGpuPreparation.ps1 -Mode Check` exits 0 and `gpu-preparation-evidence.json` shows no failed check.
 - [ ] A test VM gets a GPU and the guest driver sees it.
 
 ---
