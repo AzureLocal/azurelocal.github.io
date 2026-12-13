@@ -85,6 +85,7 @@ Run locally on each node. Set all `REPLACE_` variables before running.
 # Set all REPLACE_ variables before running
 
 $StaticIP = "REPLACE_WITH_STATIC_IP" # nodes[].network_adapters[].ip_address
+$ManagementMac = "REPLACE_WITH_MANAGEMENT_MAC" # nodes[].network_adapters[].mac_address (the management port)
 $Gateway = "REPLACE_WITH_GATEWAY" # networking.management.gateway
 $PrefixLength = 24 # network.management.prefix
 $DNSPrimary = "REPLACE_WITH_DNS_PRIMARY" # networking.management.dns_servers
@@ -92,7 +93,7 @@ $DNSSecondary = "REPLACE_WITH_DNS_SECONDARY" # networking.management.dns_servers
 $NTPServer = "REPLACE_WITH_NTP_SERVER" # ntp.server
 $NewHostname = "REPLACE_WITH_HOSTNAME" # nodes[].name
 
-if ($StaticIP -match "^REPLACE_" -or $NewHostname -match "^REPLACE_") {
+if ($StaticIP -match "^REPLACE_" -or $ManagementMac -match "^REPLACE_" -or $NewHostname -match "^REPLACE_") {
  Write-Host "Set all REPLACE_ variables before running" -ForegroundColor Red; exit 1
 }
 
@@ -101,7 +102,11 @@ Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' 
 Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
 
 # Tasks 03-04 - Static IP / Disable DHCP
-$adapter = Get-NetAdapter | Where-Object { $_.Status -eq "Up" } | Select-Object -First 1
+# Select the management port by its MAC address, not by link state: on a node with several
+# ports up, the first adapter that is Up may not be the management port.
+$mac = ($ManagementMac -replace '[:.\s]', '-').ToUpper()
+$adapter = Get-NetAdapter -Physical | Where-Object { ($_.MacAddress -replace '[:.\s]', '-').ToUpper() -eq $mac }
+if (@($adapter).Count -ne 1) { Write-Host "Expected one adapter with MAC $ManagementMac, found $(@($adapter).Count)" -ForegroundColor Red; exit 1 }
 Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -Dhcp Disabled
 Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false
 New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $StaticIP -PrefixLength $PrefixLength -DefaultGateway $Gateway

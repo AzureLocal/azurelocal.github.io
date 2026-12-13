@@ -1,0 +1,99 @@
+---
+title: "Management Host Requirements for the Azure Tasks"
+sidebar_label: "Management Host Requirements"
+sidebar_position: 0.5
+description: "What the machine that runs the Azure and cluster-deployment scripts needs: PowerShell 7, the Az modules, an Azure sign-in, outbound HTTPS to Azure, Key Vault access, and the routes to the nodes and the domain controllers."
+category: "Runbook"
+scope: The management host for the Azure foundation, ARM deployment and pre-cluster verification scripts
+purpose: List the software, sign-in, network and role needs of the host that runs the toolkit's Azure-facing scripts
+author: Azure Local Cloud
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags:
+  - azure-local
+  - azure
+  - management-host
+  - requirements
+keywords:
+  - management host
+  - Connect-AzAccount
+  - Az modules
+  - Key Vault
+  - jump host
+status: "Active"
+---
+
+# Management Host Requirements for the Azure Tasks
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: The machine that runs the toolkit's Azure-facing scripts
+> **PURPOSE**: Know what that machine needs before Part 2 and before the cluster deployment
+> **MASTER REFERENCE**: [Firewall requirements for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611)
+
+**Status**: Active
+
+## Overview
+
+The toolkit scripts of Part 2 (Azure foundation), the Arc registration helpers, the pre-cluster verification gate and the ARM deployment all run on one **management host**, not on the Azure Local nodes. It can be your workstation, a jump host, or a pipeline runner. This page lists what that host needs. The Active Directory tasks have their own page: [Management host requirements for the Active Directory tasks](../03-onprem-readiness/phase-01-active-directory/management-host-requirements.mdx). The same host can serve both when it meets both lists.
+
+---
+
+## Software
+
+| Need | Why | Check |
+|------|-----|-------|
+| PowerShell 7.0 or later | Every toolkit script requires it | `$PSVersionTable.PSVersion` |
+| The `Az.Accounts`, `Az.Resources` and `Az.KeyVault` modules | Sign-in, resource and role reads, and Key Vault secret reads. Phase 04 Task 01 lists the same three. A script that needs another module reports it as missing and stops | `Get-Module -ListAvailable Az.Accounts, Az.Resources, Az.KeyVault` |
+| The toolkit repository and your `infrastructure.yml` | The scripts read every value from the file; keep the file and any log out of the repository | `Test-Path ./infrastructure.yml` |
+
+---
+
+## Azure sign-in
+
+- The scripts never sign in. Run `Connect-AzAccount` (or `Connect-AzAccount -Identity` on a host with a managed identity) first, with the tenant and subscription named in `infrastructure.yml`, then check with `Get-AzContext`.
+- The pre-cluster verification gate needs **Reader** for its Azure reads, and **Owner or Contributor** only when you run it with `-Fix`. The roles for the deployment itself are on the [Azure RBAC pages](./phase-03-rbac-permissions/index.mdx) and on the ARM and portal deployment pages.
+- **Key Vault**: the account needs permission to read (Get) the secrets named by the `keyvault://` references in `infrastructure.yml` (the local administrator, the LCM user). Values are read into memory and are not written to a file.
+
+---
+
+## Network
+
+| From the host to | Port | Why |
+|------------------|------|-----|
+| Azure Resource Manager and Microsoft Entra sign-in (`management.azure.com`, `login.microsoftonline.com`) | TCP 443 | Sign-in and every Azure read or write. Learn's firewall article lists these endpoints and states that outbound 80 and 443 meet the connectivity needs of Azure Local |
+| The Key Vault of the file | TCP 443 | Secret reads |
+| The management address of every node | TCP 5985 (WinRM over HTTP) or 5986 (HTTPS) | The OS configuration and the gate's node, network and storage checks use WinRM. A script copy used by the gate is written under `C:\ProgramData\AzureLocal\osconfig` on the node and removed again |
+| A domain controller | TCP 389, 53, 88 and 9389 | Active Directory identity only. See the [Active Directory host page](../03-onprem-readiness/phase-01-active-directory/management-host-requirements.mdx) |
+| The PowerShell Gallery | TCP 443 | Installing modules the first time |
+
+If the host sits behind a proxy, set the proxy for PowerShell before you sign in. Learn states that Azure Local does not support HTTPS inspection on its path to Azure; keep that in mind for the nodes' path as well.
+
+---
+
+## The jump-host option
+
+When your workstation cannot reach the nodes or the domain controllers, run the scripts from a host that can: a jump host or a self-hosted pipeline runner on the management network. Copy the toolkit and `infrastructure.yml` there, sign in to Azure on that host, and run the scripts with `-WhatIf` first. A check that cannot be asked from a host (for example Active Directory from a host with no route to a domain controller) is reported Skipped and blocks the pre-cluster verdict, so choose the host that has every route, or accept the skipped ids explicitly with `-AcceptSkipped` and have the report record it.
+
+---
+
+## Validation Checklist
+
+- [ ] `pwsh` is version 7 or later and the three Az modules are installed
+- [ ] `Get-AzContext` shows the tenant and subscription of `infrastructure.yml`
+- [ ] The account can read the Key Vault secrets the file refers to
+- [ ] The host reaches Azure on 443, every node on 5985 or 5986, and (Active Directory identity) a domain controller on 389, 53, 88 and 9389
+
+---
+
+## Navigation
+
+[↑ Part 2: Azure Foundation](./index.mdx)
+
+---
+
+## Version Control
+
+| Version | Date | Author | Changes |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-12-12 | Azure Local Cloud | Initial release: software, sign-in, network and the jump-host option for the Azure-facing scripts (issue 206) |
