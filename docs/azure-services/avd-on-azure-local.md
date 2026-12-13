@@ -48,11 +48,11 @@ The [`AzureLocal/azurelocal-avd`](https://github.com/AzureLocal/azurelocal-avd) 
 **What's in the repo:**
 
 - **Bicep, ARM, Terraform, PowerShell, and Ansible** templates for deploying AVD infrastructure
-- Centralized variable configuration (`config/variables.yml`)
+- Centralized variable configuration (`config/variables/variables.yml`)
 - Pipeline examples for GitHub Actions and Azure DevOps
 - Validation and test scripts
 
-**Getting started:** Clone the repo, copy `config/variables.example.yml` to `config/variables.yml`, configure your environment values, and deploy with your preferred tooling. See the repo [README](https://github.com/AzureLocal/azurelocal-avd#readme) for full instructions.
+**Getting started:** Clone the repo, copy `config/variables/variables.example.yml` to `config/variables/variables.yml`, configure your environment values, and deploy with your preferred tooling. See the repo [README](https://github.com/AzureLocal/azurelocal-avd#readme) for full instructions.
 
 ### Documentation Site
 
@@ -78,6 +78,7 @@ AVD session hosts need a performant storage layer for user profiles. The compani
 
 ## Limitations
 
+- The Azure portal only adds session hosts to an Active Directory Domain Services domain, including Microsoft Entra hybrid join. Native Microsoft Entra join is supported through PowerShell and other deployment methods
 - Cloud-only features such as Azure Files–backed profiles require connectivity to Azure storage
 - Start VM on Connect requires persistent Azure connectivity for the control plane
 - GPU-accelerated sessions depend on physical GPU passthrough or DDA support on cluster nodes

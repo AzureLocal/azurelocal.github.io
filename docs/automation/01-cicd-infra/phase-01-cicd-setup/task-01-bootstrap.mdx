@@ -72,8 +72,8 @@ APP_ID=$(az ad app list --display-name "$APP_NAME" --query "[0].appId" -o tsv)
 # Create service principal
 az ad sp create --id "$APP_ID"
 
-# Sign in with a federated credential (OIDC); add it for your platform, see the OIDC steps of this task.
-# Never create a client secret. The only method of the toolkit is OIDC (a federated credential).
+# Never create a client secret. The only method of the toolkit is OIDC: add the
+# federated credentials of your platform in Step 2.
 
 # Get tenant ID
 TENANT_ID=$(az account show --query "tenantId" -o tsv)
@@ -84,7 +84,27 @@ echo "ARM_TENANT_ID:     $TENANT_ID"
 
 > **Important:** `devops.authentication.method` is `oidc` and nothing else: there is no secret to save, because the pipeline signs in with a federated credential (OIDC). The toolkit creates and stores no client secret. A file that asks for one (`devops.authentication.method: client_secret`, or the key `devops.authentication.client_secret`) is refused: `New-CicdBootstrap.ps1` and `New-CicdBootstrap.azcli.ps1` print a message that names the key, end with exit code 2, and create and read nothing. Remove the key and set `method: oidc`. The deployment identity script of Part 2 refuses a secret too.
 
-### Step 2: Assign RBAC Roles
+### Step 2: Add the federated credentials
+
+The pipeline signs in with a federated credential, so the app needs one credential per place a pipeline runs from. The toolkit script makes these (names and subjects below are the ones it creates). The subject is what the platform puts in the token, so it must match exactly.
+
+| Platform | Issuer | Subject |
+|---|---|---|
+| GitHub | `https://token.actions.githubusercontent.com` | `repo:<organization>/<repository>:ref:refs/heads/<default-branch>`, `repo:<organization>/<repository>:pull_request`, and `repo:<organization>/<repository>:environment:<environment>` for each environment |
+| GitLab | The GitLab URL (`devops.url`) | `project_path:<group>/<repository>:ref_type:branch:ref:<default-branch>` |
+| Azure DevOps | `https://vstoken.dev.azure.com/<organization-id>` | `sc://<organization>/<project>/<service-connection-name>` |
+
+```bash
+# GitHub example: the default branch. Repeat for each subject in the table.
+az ad app federated-credential create --id "$APP_ID" --parameters '{
+  "name": "github-branch-main",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "subject": "repo:<organization>/<repository>:ref:refs/heads/main",
+  "audiences": ["api://AzureADTokenExchange"]
+}'
+```
+
+### Step 3: Assign RBAC Roles
 
 Assign roles on each target subscription:
 
@@ -104,7 +124,7 @@ for SUB_ID in "${SUBSCRIPTION_IDS[@]}"; do
 done
 ```
 
-### Step 3: Register Providers and Features
+### Step 4: Register Providers and Features
 
 ```bash
 for SUB_ID in "${SUBSCRIPTION_IDS[@]}"; do
@@ -120,7 +140,9 @@ for SUB_ID in "${SUBSCRIPTION_IDS[@]}"; do
 done
 ```
 
-### Step 4: Add API Permissions
+### Step 5: Add API Permissions (optional)
+
+Only do this step and the next one when `devops.authentication.grant_graph_role_management` is `true`. It is `false` by default, and the pipelines need no Microsoft Graph permission to deploy Azure Local.
 
 ```bash
 # Add Microsoft Graph — RoleManagement.ReadWrite.Directory (Application)
@@ -133,7 +155,7 @@ az ad app permission add \
   --api-permissions "$ROLE_MGMT_ID=Role"
 ```
 
-### Step 5: Grant Admin Consent
+### Step 6: Grant Admin Consent (optional)
 
 Grant admin consent via the **Azure Portal** or CLI:
 
@@ -163,8 +185,9 @@ az ad app permission admin-consent --id "$APP_ID"
 - [ ] `Contributor` and `User Access Administrator` roles assigned on all target subscriptions
 - [ ] `Microsoft.Compute` provider registered
 - [ ] `EncryptionAtHost` feature enabled
-- [ ] Admin consent granted for API permissions
-- [ ] Credentials saved securely (will be stored in CI/CD platform in [Task 05](task-05-configure-variables.mdx))
+- [ ] A federated credential exists for each place a pipeline runs from (`az ad app federated-credential list --id <app-id>`)
+- [ ] Admin consent granted, only if you added the Graph permission
+- [ ] The application (client) ID and tenant ID are noted: Task 05 stores them in the CI/CD platform. They are identifiers, not secrets, and no secret exists
 
 
 ---

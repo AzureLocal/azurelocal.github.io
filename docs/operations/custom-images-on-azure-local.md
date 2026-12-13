@@ -65,7 +65,7 @@ Image Build Pipeline
 ## Resources
 
 - **Repository**: [azurelocal-custom-images](https://github.com/AzureLocal/azurelocal-custom-images)
-- **Microsoft Docs**: [Custom images for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/virtual-machine-image-local-share)
+- **Microsoft Docs**: [Create an Azure Local VM image from a local share](https://learn.microsoft.com/en-us/azure/azure-local/manage/virtual-machine-image-local-share?view=azloc-2611)
 - **Azure Image Builder**: [Overview](https://learn.microsoft.com/en-us/azure/virtual-machines/image-builder-overview)
 
 :::note Work in Progress

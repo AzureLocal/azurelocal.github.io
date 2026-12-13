@@ -1,6 +1,6 @@
 ---
 title: Disconnected Operations on Azure Local
-sidebar_position: 2
+sidebar_position: 1.5
 ---
 
 # Disconnected Operations on Azure Local
@@ -18,7 +18,7 @@ A standard, cloud-connected Azure Local cluster keeps running workloads when the
 - A local Azure portal and Azure Resource Manager endpoint, hosted by a virtual appliance on a dedicated management cluster
 - Local role-based access control for subscriptions and resource groups, and system-assigned managed identity
 - Azure Local VMs, Arc-enabled servers, and device management (including adding and removing nodes) from the local control plane
-- Select services from the local control plane: AKS on Azure Local, Arc-enabled Kubernetes (preview), Azure Container Registry, Azure Key Vault, and Azure Policy
+- Select services from the local control plane: AKS on Azure Local, Arc-enabled Kubernetes clusters, Azure Container Registry, Azure Key Vault, and Azure Policy
 
 ### Key Use Cases
 
@@ -87,4 +87,4 @@ To get access, work with your Microsoft account team or submit the prequalificat
 - [Deploy disconnected operations and the management cluster — Microsoft Learn](https://learn.microsoft.com/en-us/azure/azure-local/manage/disconnected-operations-deploy?view=azloc-2611)
 - [AKS on Azure Local with disconnected operations — Microsoft Learn](https://learn.microsoft.com/en-us/azure/aks/aksarc/disconnected-operations-aks)
 
-> Data verified with Microsoft Azure Local documentation, October 2026.
+> Content first checked against Microsoft Learn in October 2026. Re-read against the overview and management cluster articles in view azloc-2611 on 2026-12-13: the supported services, eligibility, connectivity options and hardware statements are unchanged.
