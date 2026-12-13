@@ -1,11 +1,29 @@
 ---
-title: "Part 2: CI/CD Pipelines"
-sidebar_label: "02 - CI/CD Pipelines"
+title: "Pipelines Guide"
+sidebar_label: "Pipelines Guide"
 sidebar_position: 1
-description: "Select and configure a supported pipeline platform for Azure Local automation."
+description: "The twelve pipelines on GitHub Actions, GitLab CI and Azure DevOps: the one-time setup in order (identity, federated credential, variables, approval environments, runner), how to run each one, and how to read the evidence."
+category: "Runbook"
+scope: "The CI/CD pipelines of the Azure Local toolkit"
+purpose: "Set up the pipelines once, run any of them, and read what it produced, on any of the three platforms"
+author: "Azure Local Cloud"
+created: 2026-04-03
+updated: 2026-12-13
+version: "2.0.0"
+tags:
+  - azure-local
+  - automation
+  - pipelines
+keywords:
+  - GitHub Actions
+  - GitLab CI
+  - Azure DevOps
+  - OIDC
+  - approval environment
+status: "Active"
 ---
 
-# Part 2: CI/CD Pipelines
+# Pipelines Guide
 
 [![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](../index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
@@ -13,143 +31,227 @@ description: "Select and configure a supported pipeline platform for Azure Local
 [![GitLab](https://img.shields.io/badge/Platform-GitLab-FC6D26?style=flat-square&logo=gitlab)](https://gitlab.com)
 [![Azure DevOps](https://img.shields.io/badge/Platform-Azure%20DevOps-0078D7?style=flat-square&logo=azuredevops)](https://dev.azure.com)
 
-> **DOCUMENT CATEGORY**: Part Overview
-> **SCOPE**: CI/CD pipeline platform selection and configuration
-> **PURPOSE**: Help teams choose and implement a supported pipeline platform for Azure Local delivery
-> **MASTER REFERENCE**: [GitLab CI/CD Documentation](https://docs.gitlab.com/ee/ci/)
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: The twelve deployment, validation and day 2 pipelines, on three platforms
+> **PURPOSE**: Run the toolkit from a pipeline with the same scripts and the same `infrastructure.yml` you use by hand
+> **MASTER REFERENCE**: [pipelines/README.md in the toolkit](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/pipelines/README.md)
 
 **Status**: Active
 
-## Part Purpose
+## What a pipeline is here
 
-This part documents the supported delivery pipeline platforms for Azure Local automation. Use it after the CI/CD infrastructure is in place and once your team is ready to codify validation, planning, deployment, and post-deployment operations in a repeatable workflow.
+Each pipeline is a thin wrapper. It signs in, installs the tools at pinned versions, and starts **the same script or tool you would start by hand**, with the values of `infrastructure.yml`. It adds three things a person at a keyboard does not have: a read-only plan job that runs first, an approval environment before any change, and a record of the run.
 
-## Platform Comparison
-
-| Platform | Best For | Azure Auth Model | Approval Model |
-|---|---|---|---|
-| **GitLab CI/CD** | Teams standardizing on GitLab and modular stage-based delivery | `AZL_AUTH_METHOD`: OIDC through the ID token `ARM_OIDC_TOKEN` (`id_tokens`, a federated app registration); a certificate in Key Vault second, never a secret | Manual jobs in protected environments |
-| **GitHub Actions** | Teams standardizing on GitHub repositories and environment rules | `AZL_AUTH_METHOD`: OIDC (`azure/login`, a federated credential); a certificate in Key Vault second, never a secret | Environment protection rules (required reviewers) |
-| **Azure DevOps Pipelines** | Teams already operating in Azure DevOps | ARM service connection: workload identity federation (`oidc`) first, a certificate in Key Vault second, never a secret | Environment approvals and checks |
-
-Which identity a pipeline signs in as, and the roles it needs in each phase, are in the [deployment identity model](../../implementation/02-azure-foundation/deployment-identity-model.mdx). Every pipeline follows `devops.authentication.method` through `AZL_AUTH_METHOD`, and every value a pipeline needs (sign-in, runner, environments, infrastructure file, tool versions, state, job timeouts, schedule) is a key of `infrastructure.yml` that [Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx) sets on the platform, or writes into the files of the repository where a platform reads a value before any variable exists (the Azure DevOps `variables/pipeline-settings.yml` and `approval-environments.yml`, and the cron line of the scheduled check); no pipeline file carries a value of a deployment, and no Azure DevOps run parameter does. A managed identity of the runner is not a sign-in method of the pipelines.
-
-## One Design on Every Platform
-
-The three platforms run **one CI/CD design** (owner directive D126). Each pipeline is a thin wrapper that calls the same PowerShell entry scripts with the same values, binds the same approval environments and refuses to change anything while one is not set, starts by hand (GitHub `workflow_dispatch`, GitLab the web form or the API, Azure DevOps `trigger: none`), and the check for updates runs on the same schedule. No logic of one platform only is left: the GitLab-only Validate Deployment stage is gone, the check of the master file and the second approval of a storage wipe are on all three. The toolkit generates the parity table `pipelines/PARITY.md` (pipeline by platform: entry scripts, approval environments, refusal, start, schedule) with `pipelines/New-PipelineParity.ps1`, and a test fails when a row is not Equal. What still differs is syntax only: the lock of one run at a time, the tool installers, where a platform keeps a schedule, and the Azure DevOps settings files.
+The three platforms run **one design** (owner directive D126). Each pipeline calls the same entry script with the same values, binds the same approval environments and refuses to change anything while one is not set, starts by hand, and has the same refusals. `pipelines/PARITY.md` in the toolkit is the generated table that proves it, and a test fails when a row is not equal. No value of a deployment is written in a pipeline file: every value is a key of `infrastructure.yml`, which Task 05 of the CI/CD setup sets on the platform.
 
 :::note Pipelines are run last
-No pipeline is run on a platform until every script it calls has been proven by hand (owner directive D124). The pipelines are checked by the toolkit's tests, not yet by runs.
+No pipeline is run on a platform until every script it calls has been proven by hand (owner directive D124). The pipelines are checked by the toolkit's tests: their structure, their parity across the platforms, the approval refusals and that no deployment value is in a file. No run of them is recorded. Run each script by hand first, as the [overview](../03-automation-guides/index.mdx) says.
 :::
 
-## Common Pipeline Flow
+## The twelve pipelines {#pipelines-of-the-deployment-route}
 
-The toolkit ships these families of pipeline files for each platform. They are separate pipelines, not one chain.
+One pipeline per piece of the route, in the order a deployment runs them. Each exists once per platform and runs one entry point and nothing else. The file names are under `pipelines/github-actions/`, `pipelines/gitlab/` and `pipelines/azure-devops/` in the toolkit.
 
-| Family | Stages | Calls |
-|---|---|---|
-| **Terraform and Ansible deploy** | `validate -> plan -> deploy-foundation -> configure-onprem -> configure-operations` | Terraform and Ansible playbooks (05, 01, 02, 03, then 04), each job writing its variable files from `infrastructure.yml` first. It does **not** deploy the cluster: that is the ARM pipeline |
-| **Discovery** (before the OS configuration) | One read-only job, no approval | `Invoke-AzlDiscoveryRun.ps1`: the BMC hardware inventory, the Dell iDRAC discovery, the Azure tenant and the Active Directory inventory. See [Task 02: Hardware Discovery](../../implementation/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api.mdx) |
-| **OS configuration** (Phase 03) | Plan (read only), then Apply behind an approval | `Invoke-AzureLocalOsConfiguration.ps1`. See [Automated OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx) |
-| **Pre-cluster verification** (the gate before the ARM Validate) | A read-only job; a second job for `-Fix` and `-InstallEnvironmentChecker`, behind the approval of the ARM deployment environment. Fails when the verdict is not Pass | `Invoke-AzureLocalPreClusterVerification.ps1`. See [Pre-cluster verification gate](../03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate) |
-| **ARM Validate and Deploy** (Phase 05) | Preconditions, Validate, then Deploy behind an approval | `Invoke-AzureLocalArmDeployment.ps1`. See [ARM Validate and Deploy automation](../03-automation-guides/arm-validate-deploy.mdx) |
-| **Validation** (Part 7, before the handover) | A read-only job; the storage load test as a second job behind the `operations` approval | The four validation scripts. See [Validation and day 2 pipelines](#validation-and-day-2-pipelines) |
-| **Day 2** (Part 8) | Check for updates (read only, on a schedule); update, node maintenance and cluster operations: a read-only plan, then the change behind the `operations` approval | The day 2 scripts. See [Validation and day 2 pipelines](#validation-and-day-2-pipelines) |
+| # | Pipeline | Runs | GitHub Actions | GitLab CI | Azure DevOps | Approval before a change |
+|---|---|---|---|---|---|---|
+| 1 | `cicd-infra` | `Deploy-CicdRunners.ps1` (Terraform `cicd-infra`): the runners | `cicd-infra.yml` | `stages/deploy-cicd-infra.yml` | `cicd-infra.yml` | `devops.pipelines.environments.cicd_infra` |
+| 2 | `discovery` | `Invoke-AzlDiscoveryRun.ps1`: BMC inventory, Azure tenant, Active Directory. Read only | `discovery.yml` | `stages/discovery.yml` | `discovery.yml` | none (read only) |
+| 3 | `os-configuration` | `Invoke-AzureLocalOsConfiguration.ps1`: Plan, then Apply | `os-configuration.yml` | `os-configuration.gitlab-ci.yml` | `os-configuration.yml` | `os_configuration`, and a second one for a storage wipe |
+| 4 | `pre-cluster-verification` | `Invoke-AzureLocalPreClusterVerification.ps1`: every prerequisite check | `pre-cluster-verification.yml` | `stages/pre-cluster-verification.yml` | `pre-cluster-verification.yml` | `arm_deployment`, only for `-Fix` and the Environment Checker |
+| 5 | `arm-deployment` | `Invoke-AzureLocalArmDeployment.ps1`: preconditions, Validate, Deploy | `arm-deployment.yml` | `stages/arm-deployment.yml` | `arm-deployment.yml` | `arm_deployment` before Deploy |
+| 6 | `post-deployment` | `Invoke-AzureLocalPostDeployment.ps1`: the eleven Phase 06 tasks | `post-deployment.yml` | `stages/post-deployment.yml` | `post-deployment.yml` | `operations` before Apply |
+| 7 | `azure-local-deploy` | Terraform `azure-local`, then Ansible playbooks 05, 01, 02, 03, 04 | `azure-local-deploy.yml` | `.gitlab-ci.yml` with `stages/*.yml` | `azure-local-deploy.yml` | `terraform_deployment` |
+| 8 | `validation` | The four Part 7 scripts | `validation.yml` | `stages/validation.yml` | `validation.yml` | `operations`, only for the storage load test |
+| 9 | `day2-check-updates` | `Get-AvailableSolutionUpdate.azcli.ps1` or `.ps1`, on a schedule | `day2-check-updates.yml` | `stages/day2-check-updates.yml` | `day2-check-updates.yml` | none |
+| 10 | `day2-update` | `Start-AzureLocalSolutionUpdate.ps1` | `day2-update.yml` | `stages/day2-update.yml` | `day2-update.yml` | `operations` |
+| 11 | `day2-node-maintenance` | `Invoke-NodeMaintenanceReboot.ps1` | `day2-node-maintenance.yml` | `stages/day2-node-maintenance.yml` | `day2-node-maintenance.yml` | `operations` |
+| 12 | `day2-cluster-operations` | `Invoke-ClusterOperations.ps1` | `day2-cluster-operations.yml` | `stages/day2-cluster-operations.yml` | `day2-cluster-operations.yml` | `operations` |
 
-## Pipelines of the Deployment Route
+The approval names are keys under `devops.pipelines.environments`. Each is the variable `AZL_ENVIRONMENT_<NAME>` on GitHub and GitLab, and a variable of `variables/approval-environments.yml` on Azure DevOps.
 
-One pipeline per piece of the route, in the order a deployment runs them. Each exists once per platform and runs one entry point of the toolkit and nothing else.
+Order for a new instance: **discovery**, then provisioning (azurelocal-ztp, or an ISO), then the **OS configuration** pipeline, then **pre-cluster verification**, then **ARM Validate and Deploy**, then **post-deployment**, then **validation**. The `os-configuration` pipeline publishes the artifact `os-configuration-report`, which the pre-cluster verification and the ARM pipeline take as their OS configuration report. The pre-cluster verification writes its result to a folder the ARM run reads (`deployment.pre_cluster_verification_report_directory`, else the environment data folder of the master file), not to the artifact. Run the ARM pipeline on the same runner, or point that key at a folder both runs reach.
 
-| Pipeline | Entry point | GitHub Actions | GitLab CI | Azure DevOps |
+On GitLab, `discovery`, `pre-cluster-verification`, `arm-deployment`, `post-deployment` and the day 2 and validation files declare their own stages and are **not** included from `.gitlab-ci.yml`: include each from a pipeline file of its own. On GitHub, copy the files of `pipelines/github-actions/` to `.github/workflows/` in your repository. On Azure DevOps, copy the pipeline with the `variables` folder.
+
+How each pipeline works inside is on the page of its subject: [Discovery](../03-automation-guides/discovery.mdx), [OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx), [Pre-cluster verification](../03-automation-guides/pre-cluster-verification.mdx), [ARM Validate and Deploy](../03-automation-guides/arm-validate-deploy.mdx), [Day 2 operations](../03-automation-guides/day-2-operations.mdx). The platform pages are [GitHub Actions](./github-actions.mdx), [GitLab CI/CD](./gitlab-cicd.mdx) and [Azure DevOps](./azure-devops-pipelines.mdx).
+
+## Set it up once, in order
+
+Part 1 of this guide ([CI/CD infrastructure](../01-cicd-infra/index.mdx)) is six tasks. Each is a PowerShell script that takes `-InfrastructureFile` and supports `-WhatIf`. You can run them from a workstation (they are the one thing you cannot run from the pipelines they create). Do them in this order.
+
+| Step | What you set up | Task | Script | What it needs from your file |
 |---|---|---|---|---|
-| CI/CD infrastructure (the runners) | `Deploy-CicdRunners.ps1` (Task 06) | `pipelines/github-actions/cicd-infra.yml` | `pipelines/gitlab/stages/deploy-cicd-infra.yml` | `pipelines/azure-devops/cicd-infra.yml` |
-| Discovery (BMCs, Azure tenant, Active Directory) | `scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1` | `pipelines/github-actions/discovery.yml` | `pipelines/gitlab/stages/discovery.yml` | `pipelines/azure-devops/discovery.yml` |
-| OS configuration (Phase 03) | `Invoke-AzureLocalOsConfiguration.ps1` | `pipelines/github-actions/os-configuration.yml` | `pipelines/gitlab/os-configuration.gitlab-ci.yml` | `pipelines/azure-devops/os-configuration.yml` |
-| Pre-cluster verification (the gate) | `Invoke-AzureLocalPreClusterVerification.ps1` | `pipelines/github-actions/pre-cluster-verification.yml` | `pipelines/gitlab/stages/pre-cluster-verification.yml` | `pipelines/azure-devops/pre-cluster-verification.yml` |
-| ARM Validate and Deploy | `Invoke-AzureLocalArmDeployment.ps1` | `pipelines/github-actions/arm-deployment.yml` | `pipelines/gitlab/stages/arm-deployment.yml` | `pipelines/azure-devops/arm-deployment.yml` |
-| Post-deployment (Phase 06, the eleven tasks in one run) | `Invoke-AzureLocalPostDeployment.ps1` | `pipelines/github-actions/post-deployment.yml` | `pipelines/gitlab/stages/post-deployment.yml` | `pipelines/azure-devops/post-deployment.yml` |
-| Terraform foundation and Ansible configuration (the older chain) | Terraform, `ansible-playbook` | `pipelines/github-actions/azure-local-deploy.yml` | `pipelines/gitlab/.gitlab-ci.yml` with `stages/*.yml` | `pipelines/azure-devops/azure-local-deploy.yml` |
+| 1 | **The identity and the federated credential.** An app registration and service principal with federated credentials, its roles, and the `Microsoft.Compute` and `EncryptionAtHost` registrations. No client secret: a file that asks for one is refused with exit code 2 | [01 Bootstrap](../01-cicd-infra/phase-01-cicd-setup/task-01-bootstrap.mdx) | `New-CicdBootstrap.ps1` | `azure.*`, `key_vaults`, `devops.authentication.*`. It prints the client ID: put it in `azure.automation_identity.client_id` |
+| 2 | **The repository or project**, private, from the template | [02 Create the project](../01-cicd-infra/phase-01-cicd-setup/task-02-create-project.mdx) | `New-CicdProject.ps1` | `devops.platform`, `devops.repository.*` |
+| 3 | **Project settings:** branch protection, approvals, squash only, secret scanning | [03 Configure the project](../01-cicd-infra/phase-01-cicd-setup/task-03-configure-project.mdx) | `Set-CicdProjectConfiguration.ps1` | `devops.settings` |
+| 4 | **Approval environments** with approvers and a branch rule | [04 Create the environments](../01-cicd-infra/phase-01-cicd-setup/task-04-create-environments.mdx) | `New-CicdEnvironments.ps1` | `devops.environments[]`, each with `approval_required: true` |
+| 5 | **Variables.** Every value the pipelines read, on the platform. Azure DevOps also gets the service connection and the variable group | [05 Configure variables](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx) | `Set-CicdVariables.ps1` | `devops.pipelines.*`, `devops.state.*`, `devops.authentication.*` |
+| 6 | **The runners.** Self-hosted runners in Azure that reach the lab. The first run uses a hosted image, because the self-hosted runners do not exist yet | [06 Deploy the runners](../01-cicd-infra/phase-01-cicd-setup/task-06-deploy-runners.mdx) | `Deploy-CicdRunners.ps1`, or the `cicd-infra` pipeline | `devops.runners[]`, `devops.runner_network`, `devops.runner_access` |
 
-On GitLab, `discovery.yml`, `pre-cluster-verification.yml`, `arm-deployment.yml` and `post-deployment.yml` declare their own stages and are **not** included from `.gitlab-ci.yml`: include each from a pipeline file of its own. On GitHub, `pipelines/github-actions/` is the only folder of deployment workflows; copy a file to `.github/workflows/` in your repository.
+Then **commit the pipeline files** (Task 05 writes some of them), and give each environment of step 4 the reviewers of your change process.
 
-Order for a new instance: discovery -> provisioning (azurelocal-ztp or an ISO) -> OS configuration pipeline -> the **pre-cluster verification gate** -> ARM Validate and Deploy pipeline -> post-deployment pipeline. The OS configuration pipeline publishes the artifact `os-configuration-report`, which the gate and the ARM pipeline take as their OS configuration report. The gate writes its result to a folder the ARM run reads (`deployment.pre_cluster_verification_report_directory`, else the environment data folder of the master file), not to the artifact, so run the ARM pipeline on the same runner or point that key at a folder both runs reach.
+```powershell
+$file = './infrastructure.yml'
+./scripts/common/infrastructure/Test-InfrastructureFile.ps1 -Path $file
+$task = './scripts/deploy/01-cicd-infra/phase-01-cicd-setup'
+& "$task/task-01-bootstrap/powershell/New-CicdBootstrap.ps1"                    -InfrastructureFile $file -WhatIf
+# read it, then run it without -WhatIf; do the same for tasks 02, 03, 04 and 05 in order
+```
 
-## Post-Deployment Pipeline (Phase 06)
+Each task script is safe to run again. They read a platform token from the environment (`GH_TOKEN`, `GITLAB_TOKEN`, `AZURE_DEVOPS_EXT_PAT`) or from `devops.api_token` (a `keyvault://` reference). They ask for nothing.
 
-After the ARM deployment succeeded, the [post-deployment phase](../../implementation/04-cluster-deployment/phase-06-post-deployment/index.mdx) (SDN, witness, security groups, SSH, storage, VM images, network security groups, logical networks, verification, external storage, SBE import) is one automated run: `Invoke-AzureLocalPostDeployment.ps1`. Each platform has one thin pipeline that calls that script and nothing else. The steps, their order and what makes each one apply are in the script's step table (`PostDeploymentSteps.psd1`), not in the pipeline. Every task script also runs alone.
+### The identity and its federated credential (step 1)
 
-| Stage | What it does | Approval |
+Azure Local deployment does not support a managed identity, so the pipelines sign in as a **service principal with a federated credential (OIDC)**. Nothing is stored, and there is no secret to rotate. Task 01 creates one credential per place a token can come from:
+
+| Platform | Issuer | Subject |
 |---|---|---|
-| Validate | `Test-InfrastructureFile.ps1` checks the master file against the schema. Read only | none |
-| Plan | The orchestrator with `-Mode Plan`: every selected step runs with `-WhatIf`, reads Azure and the cluster and changes nothing. Always runs, and the approver reads its summary | none |
-| Apply | The orchestrator with `-Mode Apply`, the same selection as the plan. Runs only for the mode `Apply` | the `operations` environment (`AZL_ENVIRONMENT_OPERATIONS`) |
+| GitHub Actions | `https://token.actions.githubusercontent.com` | `repo:<org>/<repo>:ref:refs/heads/<default branch>`, `repo:<org>/<repo>:pull_request`, and `repo:<org>/<repo>:environment:<name>` for each environment |
+| GitLab CI | the URL of your GitLab (`devops.url`) | `project_path:<group>/<project>:ref_type:branch:ref:<default branch>` |
+| Azure DevOps | `https://vstoken.dev.azure.com/<organization id>` | `sc://<organization>/<project>/<service connection>` (the service connection uses workload identity federation) |
 
-| Run choice | What it does | GitHub input | GitLab variable | Azure DevOps parameter |
-|---|---|---|---|---|
-| Mode | `Plan` (default) stops after the plan. `Apply` also runs the apply behind the approval | `mode` | `POST_DEPLOYMENT_MODE` | `mode` |
-| One task or step | Runs only these steps or tasks, comma-separated: a task such as `task-05` (both storage steps) or a step id such as `storage-paths`. Maps to `-Only` | `only` | `POST_DEPLOYMENT_ONLY` | `only` |
-| A range | The first and the last step or task, both ends included. Either may stay empty. Maps to `-From` and `-To` | `from`, `to` | `POST_DEPLOYMENT_FROM`, `POST_DEPLOYMENT_TO` | `from`, `to` |
-| Continue after warnings | Keeps going after a step that ended with warnings; by default the run stops there so a person reads them. Maps to `-ContinueOnWarning` | `continue_on_warning` | `POST_DEPLOYMENT_CONTINUE_ON_WARNING` | `continue_on_warning` |
+The identity needs roles at the scopes it works in (Contributor and User Access Administrator on the subscription, or the narrower roles of `devops.authentication.roles`, and Storage Blob Data Contributor on the Terraform state account). Keep the deployment identity separate from the Arc registration identity. The role matrix is on [the deployment identity model](../../implementation/02-azure-foundation/deployment-identity-model.mdx). The sign-in model is in the [overview](../03-automation-guides/index.mdx#sign-in-model).
 
-Leave the selection empty (`none` on Azure DevOps) to run every step the master file turns on. The infrastructure file is never a run choice: it is the variable `AZL_INFRASTRUCTURE_FILE` that Task 05 sets.
+### The variables (step 5)
 
-**How to run one task.** Start the pipeline with `mode` `Plan` and `only` `task-08` (the logical networks). Read the plan summary. Start it again with `mode` `Apply` and the same `only`: the apply job waits for the approval, then runs the same step for real. After a failed run, repeat it from the step that failed with `from` set to that step, and `mode` `Apply`.
+Task 05 reads your file and sets the variables below. On GitHub they are repository variables (the sign-in values also per environment). On GitLab they are project CI/CD variables. On Azure DevOps they are in the variable group `devops.pipelines.variable_group`, or in two files of the repository that Task 05 writes: `variables/pipeline-settings.yml` and `variables/approval-environments.yml`. Azure DevOps reads the pool, the service connection and the approval environments before any variable exists, so those are written into the files and **committed in a pull request**. Run Task 05 again after you change the file.
 
-- **Plan first, then the approval.** The apply job needs the plan and starts only when it succeeded. The approver reads the plan's summary: the table of what each step found, planned or skipped, and why.
-- **One approval environment, one lock.** The apply runs behind `devops.pipelines.environments.operations` (the variable `AZL_ENVIRONMENT_OPERATIONS`), the environment of every change to the cluster, so its lock keeps the SBE import and the SDN change from running beside an update or a node reboot. While the variable is empty, a run in the mode `Apply` fails in a refusal job (GitHub `approval-environment-not-set`, GitLab `post-deployment-approval-environment-not-set`) or the Azure DevOps stage `ApprovalEnvironmentNotSet`, and nothing is changed.
-- **SDN is gated by the file.** SDN enabled by Azure Arc cannot be undone. The script refuses the run (exit code 2, in the plan too) unless the master file carries `sdn.acknowledge_maintenance_window` (and `sdn.acknowledge_dns_record` with static DNS). The pipeline overrides none of it.
-- **The report.** `report.json`, `summary.md`, `run.log`, the log of each step and `post-deployment-events.jsonl` (the events of the run, the feed azurelocal-sonar reads) are published as the artifact `post-deployment-plan` (30 days) or `post-deployment-report` (90 days), also when the run failed. Exit codes: 0 every selected step passed, was planned or was skipped; 1 a step failed; 2 bad input or a refusal; 3 the run stopped after a step with warnings.
-- **The runner.** The general runner with PowerShell 7, a route to the nodes (WinRM, TCP 5985 or 5986) and to Azure (HTTPS). The jobs sign in by `devops.authentication.method` and install `powershell-yaml`, `Az` and `Az.KeyVault` at the versions of `devops.pipelines.tool_versions`. The node login is the secret reference of the master file, read from Key Vault at run time; no pipeline passes a credential.
-
-On GitLab, `post-deployment.yml` declares its own stages and is **not** included from `.gitlab-ci.yml`: include it from a pipeline file of its own.
-
-## Validation and Day 2 Pipelines
-After the deployment come the validation pipeline and the four day 2 pipelines. Each exists once per platform and runs the script an operator runs by hand, and nothing else. How to run each one by hand and in a pipeline: [Run the Validation in a Pipeline](../../implementation/07-validation-handover/run-validation-in-a-pipeline.mdx) and [Run Day 2 Operations in a Pipeline](../../implementation/08-day2-operations/run-day2-in-a-pipeline.mdx).
-
-| Pipeline | Entry point | GitHub Actions | GitLab CI | Azure DevOps |
-|---|---|---|---|---|
-| Validation before the handover (Part 7) | `Test-AzureLocalClusterHealth.ps1`, `Test-ArcConnectivity.ps1`, `Test-NetworkConfiguration.ps1`, `Test-StoragePerformance.ps1` | `pipelines/github-actions/validation.yml` | `pipelines/gitlab/stages/validation.yml` | `pipelines/azure-devops/validation.yml` |
-| Day 2: check for updates, on a schedule (Part 8, Task 01) | `Get-AvailableSolutionUpdate.azcli.ps1` (Azure view) or `Get-AvailableSolutionUpdate.ps1` (cluster view) | `pipelines/github-actions/day2-check-updates.yml` | `pipelines/gitlab/stages/day2-check-updates.yml` | `pipelines/azure-devops/day2-check-updates.yml` |
-| Day 2: start the solution update (Task 02) | `Start-AzureLocalSolutionUpdate.ps1` | `pipelines/github-actions/day2-update.yml` | `pipelines/gitlab/stages/day2-update.yml` | `pipelines/azure-devops/day2-update.yml` |
-| Day 2: take one node through maintenance (Task 03) | `Invoke-NodeMaintenanceReboot.ps1` | `pipelines/github-actions/day2-node-maintenance.yml` | `pipelines/gitlab/stages/day2-node-maintenance.yml` | `pipelines/azure-devops/day2-node-maintenance.yml` |
-| Day 2: cluster operations (Task 04) | `Invoke-ClusterOperations.ps1` | `pipelines/github-actions/day2-cluster-operations.yml` | `pipelines/gitlab/stages/day2-cluster-operations.yml` | `pipelines/azure-devops/day2-cluster-operations.yml` |
-
-| Pipeline | Read only, no approval | Behind the `operations` approval environment |
+| Variable | Key in `infrastructure.yml` | What it is |
 |---|---|---|
-| Check for updates | The whole pipeline. Runs on a schedule | none |
-| Update | The plan: `-WhatIf` says which update it would start | `PrepareOnly` (download and readiness checks) and `Install` (start the update; it does not wait) |
-| Node maintenance | The plan: the node is checked against `nodes[]` (`-RequireNodeInFile`) and `-WhatIf` prints what would happen | `Reboot` (drain, reboot, resume, wait for the storage) and `Resume` (only resume a node left `Paused`) |
-| Cluster operations | `HealthCheck`, `Alerts`, `Capacity`, and the `-WhatIf` plan of every other action | `MaintenanceMode`, `LiveMigrate`, `Rebalance` |
-| Validation | Cluster health, Arc connectivity, network configuration and the storage checks without the load test | The storage load test (`-RunPerformanceTest`), which writes and reads a scratch file on every cluster shared volume |
+| `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID` | `azure.automation_identity.client_id`, `azure.tenant_id`, `azure.subscription_id` | The sign-in |
+| `AZL_AUTH_METHOD`, `ARM_USE_OIDC` | `devops.authentication.method` (`oidc`, the only method) | How every job signs in |
+| `TF_BACKEND_RG`, `TF_BACKEND_SA`, `TF_BACKEND_CONTAINER`, `TF_BACKEND_KEY` | `devops.state.*` | The Terraform state |
+| `AZL_RUNNER_LABEL`, `AZL_RUNNER_OS` (GitHub, GitLab) or `AZL_AGENT_POOL` (Azure DevOps) | `devops.pipelines.runner_label`, `devops.runners[]` | Which runner runs the jobs |
+| `AZL_INFRASTRUCTURE_FILE` | `devops.pipelines.infrastructure_file` | The path of the master file in the repository. Never a run input |
+| `AZL_HANDOFF_PATH` | `devops.pipelines.handoff_path` | The ZTP handoff files for the OS configuration |
+| `AZL_SERVICE_CONNECTION`, `AZL_VARIABLE_GROUP` (Azure DevOps) | `devops.pipelines.service_connection`, `.variable_group` | |
+| `AZL_ENVIRONMENT_*` | `devops.pipelines.environments.*` | The approval environments (next section) |
+| `AZL_TERRAFORM_VERSION`, `AZL_PYTHON_VERSION`, `AZL_ANSIBLE_CORE_VERSION`, `AZL_ANSIBLE_LINT_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_KEYVAULT_VERSION` | `devops.pipelines.tool_versions.*` | The pinned tool versions |
+| The schedule of the check for updates | `devops.pipelines.schedules.check_for_updates` | A cron line in UTC. Task 05 writes it into the GitHub workflow and the Azure DevOps pipeline, and creates the GitLab project schedule |
 
-- **Plan first.** A pipeline that changes something runs a read-only plan job first. The approved job starts only when the plan succeeded.
-- **One approval environment.** Every job that changes the cluster or puts load on it runs behind `devops.pipelines.environments.operations` (the variable `AZL_ENVIRONMENT_OPERATIONS`). Make it an entry of `devops.environments[]` with `approval_required: true`. While the variable is empty, a run that would change something fails in a refusal job (GitHub `approval-environment-not-set`, GitLab `<pipeline>-approval-environment-not-set`) or the Azure DevOps stage `ApprovalEnvironmentNotSet`, and nothing is sent to any machine.
-- **Never two changes together.** GitHub: the concurrency group `azure-local-day2-changes-<infrastructure file>` with `cancel-in-progress: false` (GitHub keeps only one waiting run per group). GitLab: the `resource_group` `azure-local-day2-changes`. Azure DevOps: `lockBehavior: sequential` and the Exclusive lock check of the one environment. The read-only jobs hold no lock.
-- **One node per run.** The node is a run input, checked against `nodes[]` of the file with `-RequireNodeInFile`. A name the file does not list ends the run with exit code 2 before anything is sent.
-- **No password in a pipeline.** The scripts connect to the cluster as the service account of the runner, which must be an administrator of the cluster. No pipeline passes `-Credential`. The node maintenance reads the node login from its secret reference in the file, from Key Vault, with the Azure sign-in of the job.
-- **The check for updates is the alert.** It fails the run when the cluster needs attention (exit code 1) and publishes its JSON report as the artifact `day2-update-check`. It runs on the schedule `devops.pipelines.schedules.check_for_updates` (a five-field cron expression in UTC, default `17 4 * * *`). No platform reads a schedule from a variable, so Task 05 applies the key where each keeps it: it writes the `cron` line of the GitHub workflow and of the Azure DevOps pipeline (with the branch of the schedule), and creates the GitLab project schedule. The key works on all three (see [Azure DevOps: the schedule](./azure-devops-pipelines.mdx#day2-schedule)).
-- **The runner.** The validation needs the Failover Clustering PowerShell module (RSAT Failover Clustering Tools), so a Windows runner. The Azure view of the check for updates needs the Azure CLI on the runner.
+The file `AZL_INFRASTRUCTURE_FILE` names is in the repository, on the branch the run starts from. It holds subscription IDs and names, not secrets, so use a private repository, and put a branch policy on the default branch: the day 2 pipelines trust the node list of that branch.
 
-On GitLab, every one of these files declares its own stage and is **not** included from `.gitlab-ci.yml`: include each from a pipeline file of its own.
+The full table is in the [toolkit's pipelines README](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/pipelines/README.md#where-every-value-comes-from).
 
-## How to Use This Part
+### The approval environments (steps 4 and 5)
 
-- Start with the platform comparison on this page
-- Choose one pipeline platform that matches your repository and approval model
-- Use the platform-specific page to configure secrets, runners or agents, and workflow structure
-- Keep the [CI/CD Infrastructure](../01-cicd-infra/) section as the source of truth for runner and environment setup
+Every job that changes something sits behind an approval environment. **An empty environment variable refuses to run, on every platform.** A job that names an environment through an empty variable would run with no approval, so every changing job has a guard: GitHub runs the job `approval-environment-not-set`, GitLab the job `<pipeline>-approval-environment-not-set`, and Azure DevOps the stage `ApprovalEnvironmentNotSet`. The guard writes one error that names the variable and its key, exits 1 and sends nothing to any machine.
 
-## Platform Pages
+| Variable | Key | Used by |
+|---|---|---|
+| `AZL_ENVIRONMENT_OS_CONFIGURATION` | `devops.pipelines.environments.os_configuration` | `os-configuration`, Apply |
+| `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE` | `.os_configuration_clear_storage` | `os-configuration`, the storage wipe (a second, separate approval, only when `os_configuration.clear_storage` is true) |
+| `AZL_ENVIRONMENT_ARM_DEPLOYMENT` | `.arm_deployment` | `arm-deployment`, Deploy; `pre-cluster-verification`, the job with changes |
+| `AZL_ENVIRONMENT_CICD_INFRA` | `.cicd_infra` | `cicd-infra`, Apply |
+| `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` | `.terraform_deployment` | `azure-local-deploy`, the deploy and configure stages |
+| `AZL_ENVIRONMENT_OPERATIONS` | `.operations` | `post-deployment`, `day2-update`, `day2-node-maintenance`, `day2-cluster-operations`, and the `validation` load test. One environment for every change to the cluster, so its lock keeps an update and a node reboot apart |
 
-| Platform | Description |
-|---|---|
-| [GitLab CI/CD](./gitlab-cicd.mdx) | Primary reference pipeline with modular stages and `Use-AzlGitLabTool.ps1` for the tool versions |
-| [GitHub Actions](./github-actions.mdx) | GitHub-native workflow equivalent with environment protection |
-| [Azure DevOps Pipelines](./azure-devops-pipelines.mdx) | Azure DevOps implementation using service connections and agent pools |
-| [ARM Validate and Deploy](../03-automation-guides/arm-validate-deploy.mdx) | The pipeline that runs Microsoft's ARM template through Validate, approval and Deploy, on all three platforms |
+Each is an entry of `devops.environments[]` with `approval_required: true`; Task 05 stops when a name is not. Give each the approvers of your change process.
 
----
+### The runner (step 6)
 
-## Next Steps
+The on-premises stages need the general self-hosted runner, the one in `devops.runners[]` with the label `devops.pipelines.runner_label` (on Azure DevOps, its pool). It needs:
 
-After choosing a platform, continue to [Part 3: Automation Guides](../03-automation-guides/) for the Terraform, Ansible, Bicep, and PowerShell assets that your pipeline will call.
+- Network access to the cluster nodes (WinRM, TCP 5986 or 5985) and to the domain controllers (LDAP 389, Kerberos 88). The discovery pipeline also needs a route to the BMC addresses (HTTPS 443)
+- PowerShell 7, and Python at `devops.pipelines.tool_versions.python`
+- Outbound HTTPS to the PowerShell Gallery, PyPI and `releases.hashicorp.com`, unless the tool versions are already installed
+- The Failover Clustering PowerShell module for the validation and day 2 pipelines, so a Windows runner for those. The Azure view of the check for updates needs the Azure CLI
+
+The runner's own service account must be an administrator of the cluster for the validation and day 2 pipelines: they connect to the cluster as that account, and no pipeline passes a node password. The node maintenance and the OS configuration read the node login from its secret reference in your file (Key Vault) with the job's Azure sign-in.
+
+## How to run a pipeline
+
+Every pipeline starts by hand, never from a push or a merge request: GitHub `workflow_dispatch`, GitLab the web form or the API (`workflow: rules:`), Azure DevOps `trigger: none`. The one exception is the check for updates, which also runs on its schedule.
+
+| Platform | Where | How |
+|---|---|---|
+| GitHub Actions | Actions tab, the workflow, **Run workflow** | Choose the branch, fill the inputs. `gh workflow run <file> -f mode=Plan` does the same |
+| GitLab CI | Build, Pipelines, **Run pipeline** | Choose the branch and add the variables of the table below. The same through the pipelines API |
+| Azure DevOps | Pipelines, the pipeline, **Run pipeline** | Fill the parameters. The approval environments and the infrastructure file are not parameters: they are compile-time variables nobody can change at run time |
+
+**The same recipe for every pipeline that changes something:** run it in the read-only mode first (Plan, `Verify`, or the default action), read the plan summary, then start it again with the mode that changes, on the same commit. The change job waits for the environment's approval and starts only when the plan job passed.
+
+### Run inputs
+
+| Pipeline | GitHub inputs | GitLab variables | Azure DevOps parameters |
+|---|---|---|---|
+| `cicd-infra` | `runner` (`github-hosted`, `self-hosted`), `apply` | `CICD_INFRA=true` | `runner` (`hosted`, `self-hosted`), `apply` |
+| `discovery` | `scope` (`all`, `hardware`, `dell`, `tenant`, `directory`), `management_port`, `write_back`, `include_rbac` | `DISCOVERY_SCOPE`, `DISCOVERY_MANAGEMENT_PORT`, `DISCOVERY_WRITE_BACK`, `DISCOVERY_INCLUDE_RBAC` | `scope`, `management_port`, `write_back`, `include_rbac` |
+| `os-configuration` | `mode` (`Plan`, `Apply`), `handoff_run_id`, `approved_bootstrap`, `confirm_wipe_deployed_cluster` | `APPROVED_BOOTSTRAP`, `CONFIRM_WIPE_DEPLOYED_CLUSTER`; the plan runs, the confirm and apply jobs are manual | `mode`, `handoff_pipeline_id`, `handoff_run_id`, `nodes`, `steps`, `approved_bootstrap`, `confirm_wipe_deployed_cluster` |
+| `pre-cluster-verification` | `mode` (`Plan`, `Verify`), `os_configuration_run_id`, `os_configuration_report`, `handoff_file`, `accept_skipped`, `allow_revalidate`, `fix`, `install_environment_checker` | `PRECLUSTER_MODE`, `PRECLUSTER_ACCEPT_SKIPPED`, `PRECLUSTER_ALLOW_REVALIDATE`, `PRECLUSTER_FIX`, `PRECLUSTER_INSTALL_ENVIRONMENT_CHECKER`, `OS_CONFIGURATION_REPORT`, `HANDOFF_FILE` | `mode`, `os_configuration_pipeline_id`, `os_configuration_run_id`, `os_configuration_report`, `handoff_file`, `accept_skipped`, `allow_revalidate`, `fix`, `install_environment_checker` |
+| `arm-deployment` | `mode` (`Plan`, `Validate`, `ValidateAndDeploy`, `Deploy`), `os_configuration_run_id`, `os_configuration_report`, `handoff_file`, `resume`, `acknowledge_known_issues` | `ARM_MODE`, `ARM_RESUME`, `ARM_ACKNOWLEDGE`, `OS_CONFIGURATION_REPORT`, `HANDOFF_FILE` | `mode`, `osConfigurationPipelineId`, `osConfigurationRunId`, `osConfigurationReport`, `handoffFile`, `resume`, `acknowledgeKnownIssues` |
+| `post-deployment` | `mode` (`Plan`, `Apply`), `only`, `from`, `to`, `continue_on_warning` | `POST_DEPLOYMENT_MODE`, `_ONLY`, `_FROM`, `_TO`, `_CONTINUE_ON_WARNING` | `mode`, `only`, `from`, `to`, `continue_on_warning` |
+| `azure-local-deploy` | none | none | none |
+| `validation` | `run_performance_test` | `VALIDATION_RUN_PERFORMANCE_TEST` | `run_performance_test` |
+| `day2-check-updates` | `source` (`azure`, `cluster`) | `UPDATECHECK_SOURCE` | `source` |
+| `day2-update` | `action` (`Plan`, `PrepareOnly`, `Install`), `update_mode` (`AfterDeployment`, `OnDemand`) | `DAY2UPDATE_ACTION`, `DAY2UPDATE_MODE` | `action`, `update_mode` |
+| `day2-node-maintenance` | `node`, `action` (`Plan`, `Reboot`, `Resume`) | `MAINTENANCE_NODE`, `MAINTENANCE_ACTION` | `node`, `action` |
+| `day2-cluster-operations` | `action` (`HealthCheck`, `Alerts`, `Capacity`, `MaintenanceMode`, `LiveMigrate`, `Rebalance`), `node`, `enable` | `OPERATIONS_ACTION`, `OPERATIONS_NODE`, `OPERATIONS_ENABLE` | `action`, `node`, `enable` |
+
+An empty selection means every item the master file turns on. Azure DevOps uses the text `none` for an empty text parameter. The defaults are the safe choice: Plan, all, false. Only the node has no default. The infrastructure file is never an input.
+
+### Post-deployment pipeline (Phase 06) {#post-deployment-pipeline-phase-06}
+
+After the ARM deployment succeeded, the [post-deployment phase](../../implementation/04-cluster-deployment/phase-06-post-deployment/index.mdx) is one run: SDN, witness, security groups, SSH, storage, VM images, network security groups, logical networks, verification, external storage, SBE import. The stages are Validate (`Test-InfrastructureFile.ps1`, read only), Plan (the orchestrator with `-Mode Plan`, every step with `-WhatIf`), the approval, then Apply (`-Mode Apply`, the same selection).
+
+**To run one task:** start the pipeline with `mode` Plan and `only` `task-08` (the logical networks). Read the plan summary. Start it again with `mode` Apply and the same `only`: the apply job waits for the approval, then runs the same step for real. After a failed run, start it from the step that failed with `from` set to it. The task `task-12` (GPUs) has no script and is not in the run.
+
+SDN enabled by Azure Arc cannot be undone. The script refuses the run (exit code 2, the plan included) unless the file carries `sdn.acknowledge_maintenance_window`, and `sdn.acknowledge_dns_record` with static DNS. The pipeline overrides none of it.
+
+### Validation and day 2 pipelines {#validation-and-day-2-pipelines}
+
+| Pipeline | Read only, no approval | Behind the `operations` approval |
+|---|---|---|
+| `day2-check-updates` | The whole pipeline. Runs on a schedule | none |
+| `day2-update` | The plan: `-WhatIf` says which update it would start | `PrepareOnly` (download and readiness checks) and `Install` (start the update; it does not wait) |
+| `day2-node-maintenance` | The plan: the node is checked against `nodes[]` and `-WhatIf` prints what would happen | `Reboot` (drain, reboot, resume, wait for the storage) and `Resume` |
+| `day2-cluster-operations` | `HealthCheck`, `Alerts`, `Capacity`, and the `-WhatIf` plan of every other action | `MaintenanceMode`, `LiveMigrate`, `Rebalance` |
+| `validation` | Cluster health, Arc connectivity, network configuration and the storage checks without the load test | The storage load test, which writes and reads a scratch file on every cluster shared volume for a minute by default. Run it in a maintenance window, never during an update |
+
+- **Never two changes together.** GitHub: the concurrency group `azure-local-day2-changes-<infrastructure file>` with `cancel-in-progress: false`. GitLab: the `resource_group` `azure-local-day2-changes`. Azure DevOps: `lockBehavior: sequential` and the Exclusive lock check of the shared environment. The read-only jobs hold no lock.
+- **One node per run.** The node is an input, checked against `nodes[]` of the file with `-RequireNodeInFile`. A name the file does not list ends the run with exit code 2 before anything is sent. Run the pipeline again for the next node after the storage has repaired.
+- **The check for updates is the alert.** It fails the run when the cluster needs attention (an update in a failed state, a health state of Failure, Error or Warning, a failed update environment, an update service that has not checked for days). An update that is only offered ends with exit code 0: read the verdict in the report. The schedule is the key `devops.pipelines.schedules.check_for_updates`, a five-field cron expression in UTC, default `17 4 * * *`.
+
+## How to read the evidence
+
+Every pipeline publishes its reports as artifacts **even when a step failed**, and writes a summary into the run. Read in this order: the run summary, the plan or report artifact, then the job log.
+
+| Pipeline | Artifacts (GitHub and Azure DevOps names) | What is in them |
+|---|---|---|
+| `cicd-infra` | `cicd-infra-plan` | The saved Terraform plan the approver reviewed |
+| `discovery` | `discovery-report` | `discovery-report.json`, `summary.md` and a folder per step. With `write_back`, a **copy** of the master file with serial numbers and MAC addresses in `write-back/`, never committed: review it and commit it in a pull request of your own |
+| `os-configuration` | `os-configuration-plan`, `os-configuration-report` | The plan table and the wipe list (`wipe-list.json`, the approval of a storage wipe), then the apply report |
+| `pre-cluster-verification` | `pre-cluster-verification` | `report.json`, `summary.md` and the event feed. The run fails when the verdict is not Pass |
+| `arm-deployment` | `arm-deployment-plan`, `arm-deployment-validate`, `arm-deployment-deploy` | The preconditions, the Validate result, the Deploy result |
+| `post-deployment` | `post-deployment-plan`, `post-deployment-report` | `report.json`, `summary.md`, `run.log`, the log of each step and `post-deployment-events.jsonl` |
+| `azure-local-deploy` | `tfplan`, `terraform-outputs` | The saved plan and the outputs |
+| `validation` | `validation-reports`, `storage-performance-report` | The four reports |
+| `day2-check-updates` | `day2-update-check` | The JSON report with the verdict |
+| `day2-update` | `day2-update-plan`, `day2-update-log` | The plan, then the log |
+| `day2-node-maintenance` | `day2-node-maintenance-plan`, `day2-node-maintenance-log` | The plan, then the log |
+| `day2-cluster-operations` | `day2-cluster-operations`, `day2-cluster-operations-plan`, `day2-cluster-operations-log` | The read-only result, the plan, the log |
+
+GitLab publishes the same reports as job artifacts, in the folder the pipeline's `REPORT_DIRECTORY` or `*_LOG_DIRECTORY` variable names. On GitHub the run summary is written to the job summary, and on GitLab and Azure DevOps to the job log and the pipeline summary.
+
+**Exit codes mean the same everywhere.** 0: every selected step passed, was planned or was skipped. 1: a check failed or a step failed. 2: bad input or a refusal (a value of the file is missing, the SDN acknowledgement is absent, a node is not in the file). 3: the run stopped after a step with warnings (post-deployment) or a partial run (pre-cluster verification). A failed run fails the job, and the report is published anyway. The artifact retention is 30 to 90 days for reports and a day for a saved plan.
+
+**The audit trail** is the run history of the platform (who started it, with which inputs, on which commit), the approval record of the environment (who approved and when), and the artifacts above. Keep the plan the approver read and the report of the apply together: they are the evidence of what was approved and what was done.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The job `approval-environment-not-set` (or the stage `ApprovalEnvironmentNotSet`) runs and fails | The `AZL_ENVIRONMENT_*` variable for that pipeline is empty | Set the key under `devops.pipelines.environments` in your file, make it an environment with `approval_required: true`, run Task 05 again (on Azure DevOps commit the changed file) |
+| Azure DevOps refuses to compile the pipeline | `variables/pipeline-settings.yml` is empty, so the pool is empty | Run Task 05, commit the files it wrote |
+| The sign-in step fails | The federated credential's subject does not match the run (branch, environment, service connection) | Compare the subject in the Azure app registration with the table above; Task 01 creates them from `devops.repository` and `devops.environments[]` |
+| A job waits and never starts | No runner has the label, or the runner is offline | Check the runner under Settings; `AZL_RUNNER_LABEL` must be one of the labels of the general runner |
+| `Apply` is refused, exit code 2, naming SDN | The file lacks the SDN acknowledgement | Add `sdn.acknowledge_maintenance_window` (and `sdn.acknowledge_dns_record` with static DNS) and run the plan again |
+| A day 2 run ends with exit code 2 before anything is sent | The node is not in `nodes[]` of the file on that branch | Check the spelling of the node, or fix the file in a pull request |
+| The ARM run cannot find the pre-cluster verification result | It ran on another runner and the report folder is not shared | Run both on the same runner, or set `deployment.pre_cluster_verification_report_directory` to a folder both reach |
+| A schedule does not fire (GitLab) | The schedule is a project setting, not a file | Task 05 creates it; check Build, Pipeline schedules |
+
+## Next
+
+- [Part 3: the tools](../03-automation-guides/index.mdx): [PowerShell](../03-automation-guides/powershell.mdx), [Terraform](../03-automation-guides/terraform.mdx), [Ansible](../03-automation-guides/ansible.mdx), [Bicep](../03-automation-guides/bicep.mdx)
+- [Coverage by guide task](../03-automation-guides/automation-coverage.mdx): which tasks a pipeline runs
+- The platform pages: [GitHub Actions](./github-actions.mdx), [GitLab CI/CD](./gitlab-cicd.mdx), [Azure DevOps](./azure-devops-pipelines.mdx)
