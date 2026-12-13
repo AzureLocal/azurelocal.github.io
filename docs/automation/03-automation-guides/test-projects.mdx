@@ -1,0 +1,162 @@
+---
+title: "Pipeline Test Projects"
+sidebar_label: "Test Projects"
+sidebar_position: 14
+description: "The two pipeline test projects, one for GitLab and one for GitHub, that run the toolkit the way a new user would from Part 3 to Phase 06: a plan job per phase, then a manual apply behind an approval, signed in with OIDC, with nothing stored in the project. Purpose, layout, what they test, the setup order and how to read the results."
+category: "Reference"
+scope: "The GitLab and GitHub pipeline test projects for the Azure Local toolkit"
+purpose: "Explain what the test projects are for, how they are laid out, what they test and how to set them up, so the pipelines get a real, recorded test"
+author: "Azure Local Cloud"
+created: 2026-12-13
+updated: 2026-12-13
+version: "1.0.0"
+tags:
+  - azure-local
+  - automation
+  - testing
+  - pipelines
+keywords:
+  - test project
+  - OIDC
+  - plan then apply
+  - GitLab
+  - GitHub Actions
+status: "Active"
+---
+
+# Pipeline Test Projects
+
+[![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+
+> **DOCUMENT CATEGORY**: Reference
+> **SCOPE**: Two separate test projects, one on GitLab CI and one on GitHub Actions
+> **PURPOSE**: Test the toolkit from a pipeline, phase by phase, and feed every finding back to the documentation
+
+## Why there are test projects
+
+The toolkit's own tests check the structure of the [pipelines](../02-cicd-pipelines/index.mdx), their parity across platforms and the approval refusals. They do not run a pipeline against a real environment. A test project does: it behaves like a brand-new user who has a fresh clone of the toolkit, a master `infrastructure.yml`, a runner, an Entra app registration that trusts the platform, and **nothing stored in the project**. Every problem found becomes a correction to the guide or the toolkit (see [what is recorded](#what-a-run-leaves-behind)).
+
+:::note Written and checked offline, not run yet
+Both projects were written and checked without access to a lab, to Azure, or to a GitLab or GitHub that runs them (parse checks, the project's own self-test with `-DryRun`, and `actionlint` for the GitHub one). No run is recorded. Where a statement below is not backed by a source, the project's design notes say so, and this page repeats it as open.
+:::
+
+## What they test
+
+| Item | Detail |
+|---|---|
+| **Scope** | Part 3 (On-Premises Readiness), Part 4 (Cluster Deployment, phases 01 to 05) and Phase 06 (Post-deployment) of the Implementation guide. Earlier parts (CI/CD setup, Azure foundation) are done by following the guide first |
+| **Plan, then a manual apply** | Every run starts with a read-only **Plan** job per phase: the toolkit's read-only checks as they are, changing scripts with `-WhatIf` or their `-Mode Plan`. A phase's **Apply** job runs only when you choose Apply, and only after a person with rights in a protected environment approves it. Apply then runs the same steps for real and runs the read-only checks again as the verification |
+| **Sign-in** | OIDC only. The platform signs an ID token for the job and Microsoft Entra trusts it through a federated credential. No secret, key or password is stored in the project |
+| **A refusal** | While the variable that names the Apply environment is empty, the Apply jobs do not exist and a job named `apply-environment-not-set` fails and says why |
+| **Evidence** | A result per step: `Pass`, `Fail`, `Gap` (the toolkit has no script for that guide task, or the script is a placeholder), `Warn` or `Skipped`. A `Gap` does not fail the run; it is a finding to log |
+
+### The phases
+
+| Phase | Plan job runs | Apply job changes |
+|---|---|---|
+| Preflight | The project self-check, the master file schema check, the OIDC sign-in of the Plan identity | nothing |
+| Part 3: on-premises readiness | Active Directory, readiness and switch scripts with `-WhatIf` and the read-only checks | OU, groups, accounts, memberships, a sign-off page, switch configuration files |
+| Part 4, Phase 01: hardware | BMC discovery (read only), the proposal for the master file, BIOS check, remediation with `-WhatIf` | BIOS and iDRAC remediation, no reboot |
+| Part 4, Phase 02: OS installation | The ISO and BOSS scripts with `-WhatIf` | Virtual media; a BOSS reset only with an explicit destructive switch |
+| Part 4, Phase 03: OS configuration | `Invoke-AzureLocalOsConfiguration.ps1 -Mode Plan` for all nodes | The same with `-Mode Apply`, after two approvals (the wipe, then the apply) |
+| Part 4, Phase 04: Arc registration | Prerequisites and registration `-Mode Plan` (not run on the ZTP route) | Registration `-Mode Apply`, then the verification |
+| Part 4, Phase 05: cluster deployment | Pre-cluster verification (Plan, Verify), ARM Plan, ARM Validate only on request | The ARM Deploy |
+| Phase 06: post-deployment | `Invoke-AzureLocalPostDeployment.ps1 -Mode Plan` | `-Mode Apply` (SDN, quorum, storage, images, networks, SBE import) |
+| All | Every phase in order | Every Apply job in order, each waiting for its approval |
+
+Run the phases in order, one after the other: each starts from what the one before left. For a chain test, a single run of every phase passes the Phase 03 report on to Phase 05.
+
+### How a phase passes
+
+A phase passes only when its Plan job passes, its Apply job passes, and the evidence exists. After a passing Apply, the Plan job runs again and every changing step must report nothing left to change (idempotence). A run records the toolkit commit it tested, so a re-test after a fix says which commit. A step that exits with 0 is `Pass`; any other exit code is `Fail`; an orchestrator that stops after warnings (exit 3) is `Warn` and a person must explain it before the phase passes.
+
+## Layout
+
+The two projects have the same shape. Only the pipeline definition and the platform files differ.
+
+| Part | GitLab project | GitHub repository |
+|---|---|---|
+| Pipeline | `.gitlab-ci.yml` | `.github/workflows/test.yml` and a local composite action `.github/actions/run-stage/action.yml` for the shared steps |
+| Table of toolkit scripts per phase, in the order of the guide. No value of an environment | `ci/stages.psd1` | `ci/stages.psd1` (identical to the GitLab one) |
+| Runs one stage in Plan or Apply mode and writes the evidence | `ci/Invoke-TestStage.ps1` (`-DryRun` prints the commands and runs nothing) | the same, and it also writes the job summary |
+| Helpers | Clone the toolkit at one commit, OIDC sign-in, run one script, check the master file, check the project | the same, plus a helper that makes the master file available |
+| Plan | `test-plan.md`: per phase, what is verified, the evidence, pass and fail, and the documentation rule | the same |
+| Decisions | `design-notes.md`: the decisions that sources could not settle, each with a recommendation and its evidence | the same, with what differs from GitLab and why |
+
+The projects do not `include:` the toolkit's pipeline files. They take a fresh clone of **one toolkit commit** (a required variable holding a commit id), run the toolkit's own scripts with the arguments the toolkit's pipelines use, and record the commit in every report. The reason is in the design notes: the toolkit has no release tags, so a branch name would not say what was tested, and the toolkit's GitLab stage files each declare their own stages and cannot be included into one file. Part 3 and Part 4 phases 01, 02 and 04 have no toolkit pipeline at all.
+
+## What is the same and what differs
+
+| | GitLab | GitHub |
+|---|---|---|
+| The master file | A CI/CD variable of type **File**: GitLab saves the value to a temporary file and sets the variable to the file's path ([CI/CD variables](https://docs.gitlab.com/ci/variables/)) | A repository variable that holds the content of the file, or a path to a file on the runner outside the workspace |
+| The Plan and Apply identities | Two app registrations with the **same** subject, because the default subject of a GitLab ID token carries the branch and not the environment. What separates them is which client ID each job can read: the Apply client ID is a variable scoped to the Apply environment and protected | Two app registrations with **different** subjects: a job with no environment gets the branch subject, a job in the Apply environment gets the environment subject. Microsoft Entra tells them apart by the token. The Apply client ID is an environment variable, available only to jobs that use that environment |
+| The approval | A protected environment with deployment approval rules; the Apply job is **manual** and a person plays it | A GitHub Environment with required reviewers; the Apply job waits for approval |
+| The storage-wipe environment empty | The Phase 03 confirm job still has to be played even when the wipe list is empty, because GitLab creates the jobs before the plan runs | A job `wipe-environment-not-set` fails and no Phase 03 Apply job exists |
+| One Apply at a time | `resource_group` | A `concurrency` group on every Apply job |
+| Tier | GitLab Premium or Ultimate (deployment approvals) | A plan that supports Environments with required reviewers on a private repository (GitHub Team or GitHub Pro) |
+
+## Setup, in order
+
+Do these once per project. Nothing below needs a value in a file: the values are CI/CD or repository variables, named here without their values.
+
+1. **A runner.** One self-hosted runner that reaches what the toolkit reaches: Windows, domain joined, with PowerShell 7 and `git`; a route to the BMCs, the nodes (WinRM 5985 or 5986), the domain controllers and the switches; outbound HTTPS to Azure, the PowerShell Gallery and the toolkit's clone URL. The account the runner service runs as is the account that creates the Active Directory objects of Part 3, so give it only the delegated rights on the Azure Local OU. Keep the runner for this project only: environment approval does not isolate a self-hosted runner ([secure use of GitHub Actions](https://docs.github.com/en/actions/reference/security/secure-use)).
+2. **The project or repository.** A new, **private** project, not the toolkit and not a deployment project. Add the files of the test project to the default branch and protect the branch. Run pipelines from the default branch only, because the federated credential of the Plan identity names that branch. On GitHub, **Run workflow** exists only when the workflow file is on the default branch.
+3. **Two app registrations and their federated credentials**, one for Plan (read-only: Reader on the subscription and the Key Vault secrets role the master file needs) and one for Apply (the roles of the guide for Part 2, Phase 03). Use the **Other issuer** scenario (GitHub also offers *GitHub Actions deploying Azure resources*). Issuer and subject must match the token exactly, an app takes at most 20 federated credentials, a wrong subject is saved without an error and fails only at the first token exchange, and a new credential can need a few minutes before it works.
+
+   | | GitLab | GitHub |
+   |---|---|---|
+   | Issuer | The URL of your GitLab, exactly as the token's `iss` claim | `https://token.actions.githubusercontent.com` |
+   | Subject | `project_path:<group>/<project>:ref_type:branch:ref:<default branch>` for both identities | Plan: `repo:<owner>/<repo>:ref:refs/heads/<default branch>`. Apply: `repo:<owner>/<repo>:environment:<apply environment name>` |
+   | Audience | `api://AzureADTokenExchange` | the same |
+
+   On GitHub, check which subject format the repository emits before you save the credentials: GitHub applies an immutable format that includes the owner and repository IDs to repositories created, renamed or transferred after 15 July 2026 ([OIDC in Azure](https://docs.github.com/en/actions/how-tos/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-azure)). Whether Microsoft Entra can reach a GitLab on a private network to fetch its keys is not stated on the pages read for the design notes; the first sign-in is the test.
+4. **Protected environments (GitLab) or Environments (GitHub).** Two: one for the Apply jobs and one for the Phase 03 storage wipe, with different approvers if you can. On GitHub: required reviewers, **Prevent self-review** on, and deployment branches limited to the default branch ([Managing environments](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment)). On GitLab: approval rules; by default the person who started the pipeline cannot approve the deployment, and an approval does not start the job, so someone plays it ([Deployment approvals](https://docs.gitlab.com/ci/environments/deployment_approvals/)).
+5. **Variables.** Set them in the project settings; the names and what each holds are in the project's `README.md`. They fall in these groups: the runner (a tag on GitLab, a JSON array of labels on GitHub); the toolkit commit id to test (required) and optionally the toolkit URL; the three module versions, taken from `devops.pipelines.tool_versions` of the toolkit's example file at that commit; the master file; the tenant and subscription IDs; the Plan client ID; the Apply client ID, **scoped to the Apply environment** so no Plan job can read it ([GitLab variable scope](https://docs.gitlab.com/ci/variables/), [GitHub environment variables](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment)); and the names of the two environments. Tenant, subscription and client IDs are identifiers, not credentials. Passwords in the master file are secret references (Key Vault), never values. Keep the real master file out of the repository: the project's ignore file already excludes `infrastructure*.yml`.
+6. **First run: preflight.** Run with the phase `preflight` and the mode `Plan`. Four things must pass before anything else: the project and stage-table check, the toolkit's schema check of the master file, the OIDC sign-in of the Plan identity, and the refusal job `apply-environment-not-set` must **not** appear. If the sign-in fails, read the AADSTS code in the log and the design notes.
+
+How to start a run: on GitLab, **Build, Pipelines, New pipeline**, set the variables, **Run pipeline**. On GitHub, **Actions, the workflow, Run workflow**, or `gh workflow run test.yml -f phase=<phase> -f mode=Plan`. You can read a phase without running it: `pwsh -File ci/Invoke-TestStage.ps1 -Stage <phase> -Mode Plan -ToolkitPath <toolkit checkout> -DryRun`.
+
+## What is stored in the project: nothing
+
+The test project holds the pipeline, the stage table, the helper scripts and the plan. It holds **no** secret, key, password, certificate or master file with real values. The master file is a variable or a file on the runner, with secret references only. The only things kept in the platform are identifiers (client, tenant and subscription IDs), which are not credentials.
+
+Test hardware is for lab or spare nodes only: Phase 02 can erase the BOSS virtual disk and Phase 03 can wipe local storage.
+
+## What a run leaves behind {#what-a-run-leaves-behind}
+
+Per job there is a `summary.md` and a `result.json` (step, status, exit code, seconds), one log per step, and what the toolkit scripts wrote; a file names the toolkit commit that was tested. On GitHub the job summary on the run page shows the table of steps. These files describe a real environment, so they stay in the private project: in an issue or a correction row, quote only the step ID, the exit code, the guide page and a redacted line.
+
+Any bug found during a run (a script that fails on a correct file, a page that says one thing where the script does another, a missing or stale step, a gap) is handled the same day: a row in the documentation corrections log with the guide page, what is wrong, what is right, the toolkit commit and the job link; an issue in the repository that owns the fix; the fix; a re-test on the new commit; the row closed with the passing job link. A gap row is closed when the script lands and the stage table is updated. No fix is made by editing the evidence, skipping the step in the table, or loosening a criterion without a decision recorded in the design notes.
+
+## Open items in the design notes
+
+These are stated in the design notes as not verified. They are tested by the first runs and are listed here so no one reads them as fact:
+
+- Whether a variable's environment scope hides it from jobs outside that environment, on GitLab. The Plan jobs must not see the Apply client ID.
+- Whether a Microsoft Entra tenant can use a GitLab that is not reachable from the internet. If it cannot, the "no stored secrets" rule has no fallback in these projects.
+- Whether a GitHub immutable subject has the same form for an environment as for a branch.
+- Whether ARM Validate leaves anything in the subscription. It runs only on request until this is known.
+- Whether the sign-in token outlasts a Deploy job of about three hours, and whether the toolkit signs in again during it.
+- Whether `Connect-AzAccount -FederatedToken` is supported by the Az module version in use. The first sign-in proves it.
+- Known gaps in the toolkit: no script for several Part 3 and Part 4 tasks (listed in the [coverage page](./automation-coverage.mdx)), and placeholders for two Phase 01 tasks.
+
+## Sources
+
+Official pages used on this page:
+
+- [Configure an app to trust an external identity provider (Microsoft Entra)](https://learn.microsoft.com/entra/workload-id/workload-identity-federation-create-trust)
+- [Use ID tokens to authenticate with third-party services (GitLab Docs)](https://docs.gitlab.com/ci/secrets/id_token_authentication/)
+- [Deployment approvals (GitLab Docs)](https://docs.gitlab.com/ci/environments/deployment_approvals/)
+- [CI/CD variables (GitLab Docs)](https://docs.gitlab.com/ci/variables/)
+- [Managing environments for deployment (GitHub Docs)](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment)
+- [Configure OpenID Connect in Azure (GitHub Docs)](https://docs.github.com/en/actions/how-tos/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-azure)
+- [Secure use reference (GitHub Docs)](https://docs.github.com/en/actions/reference/security/secure-use)
+- The `README.md`, `test-plan.md` and `design-notes.md` of the two test projects
+
+## Related
+
+- [Pipelines Guide](../02-cicd-pipelines/index.mdx), [GitHub Actions](../02-cicd-pipelines/github-actions.mdx), [GitLab CI/CD](../02-cicd-pipelines/gitlab-cicd.mdx)
+- [Coverage by guide task](./automation-coverage.mdx)
+- [Overview](./index.mdx)
