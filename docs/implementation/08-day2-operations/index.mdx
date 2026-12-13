@@ -17,7 +17,7 @@ description: "Check for updates, start the solution update, maintain a node and 
 
 **Status**: Active
 
-Every task of this part has a script under `scripts/deploy/08-day2-operations` that reads `infrastructure.yml`, a page here and a test. Nothing in this part runs by itself: an operator, a pipeline or a scheduled task starts each script.
+Every task of this part has a script under `scripts/deploy/08-day2-operations` that reads `infrastructure.yml`, a page here and a test. Nothing in this part runs by itself: an operator or a scheduled task starts each script.
 
 ## Tasks
 
@@ -30,8 +30,6 @@ Every task of this part has a script under `scripts/deploy/08-day2-operations` t
 
 Watching the cluster is on [Day 2 Observability](./observability.mdx): Azure Local Insights, the Log Analytics workspace, the Azure Monitor Agent and the data collection rule association, and Sonar for deployments and updates.
 
-Each task also has a pipeline on GitHub Actions, GitLab CI and Azure DevOps: the check for updates on a schedule, and every change after a read-only plan, behind one approval environment. See [Run Day 2 Operations in a Pipeline](../../automation/03-automation-guides/run-day2-in-a-pipeline.mdx).
-
 ## The monthly update, in order
 
 A cluster stays supported only within the N-6 released build window (with 2611 the latest, 2605 is the oldest supported build), and Microsoft ships cumulative and security updates monthly, so a cluster takes an update about once a month ([About updates](https://learn.microsoft.com/en-us/azure/azure-local/update/about-updates-23h2?view=azloc-2611#lifecycle-cadence)). The steps are always the same ([Update management and SBE](../../operations/update-management-and-sbe.mdx) has the background):
@@ -43,7 +41,7 @@ A cluster stays supported only within the N-6 released build window (with 2611 t
 5. **Follow.** Run [Task 01](./task-01-check-for-updates.mdx) again, or watch Update Manager in the Azure portal. Sonar watches the progress as well.
 6. **Verify.** The update is `Installed` and `Get-SolutionUpdateEnvironment` shows the new `CurrentVersion`. Run the checks of [Part 7](../07-validation-handover/index.mdx) again.
 
-The first update after a deployment is the same path. Set `operations.updates.install_after_deployment: true` to let [Task 02](./task-02-start-solution-update.mdx) start it in the default mode `AfterDeployment`. Nothing starts it for you: the switch only lets the script start an update when you (or the update pipeline) run it.
+The first update after a deployment is the same path. Set `operations.updates.install_after_deployment: true` to let [Task 02](./task-02-start-solution-update.mdx) start it in the default mode `AfterDeployment`. Nothing starts it for you: the switch only lets the script start an update when you run it.
 
 ## The update scripts, two ways
 
@@ -54,14 +52,14 @@ The first update after a deployment is the same path. Set `operations.updates.in
 | SBE content | `Get-AzureLocalSbeImportPlan.ps1` (phase 06, task 11), by itself: prints the plan, `-Execute` imports | The same script is the step `sbe-import-plan` of `Invoke-AzureLocalPostDeployment.ps1`: `-Mode Plan` prints, `-Mode Apply` imports |
 | Both modes | One read, no wait, never resumes or retries a failed update; every state is handled; the update runs for hours and the machines restart | |
 
-**Run it from the orchestrator.** `Invoke-AzureLocalPostDeployment.ps1` covers only the SBE import of this flow. It does not run tasks 01 to 04 of this part, so the check, the start, the node maintenance and the cluster operations are always run by hand, by a scheduled task or by a day 2 pipeline. `Start-SolutionUpdateAfterDeployment.ps1` no longer exists: it is now `Start-AzureLocalSolutionUpdate.ps1` with `-Mode AfterDeployment`.
+**Run it from the orchestrator.** `Invoke-AzureLocalPostDeployment.ps1` covers only the SBE import of this flow. It does not run tasks 01 to 04 of this part, so the check, the start, the node maintenance and the cluster operations are always run by hand or by a scheduled task. `Start-SolutionUpdateAfterDeployment.ps1` no longer exists: it is now `Start-AzureLocalSolutionUpdate.ps1` with `-Mode AfterDeployment`.
 
 ## Check after the deployment, and on a schedule
 
 A freshly deployed cluster does not show its first update on its own until later: the update service finds updates by itself, and the update agent checks once a day (Microsoft Learn: Use Azure Update Manager to update Azure Local). So the toolkit always checks:
 
 - **Right after the deployment**, once: `Get-AvailableSolutionUpdate.ps1 -WaitMinutes 120` waits for the first update to be offered.
-- **On a schedule**, for example daily: `Get-AvailableSolutionUpdate.azcli.ps1 -OutputPath <file>` needs no access to a node, so a pipeline agent or an administrator's workstation can run it. Exit code `1` means the cluster needs attention (a failed update, a health state of `Failure`, `Error` or `Warning`, or an update service that has not checked for 48 hours): use it as the alert. The JSON file holds the verdict and every update for a monitor.
+- **On a schedule**, for example daily: `Get-AvailableSolutionUpdate.azcli.ps1 -OutputPath <file>` needs no access to a node, so an administrator's workstation can run it. Exit code `1` means the cluster needs attention (a failed update, a health state of `Failure`, `Error` or `Warning`, or an update service that has not checked for 48 hours): use it as the alert. The JSON file holds the verdict and every update for a monitor.
 
 Both scripts only read. Neither installs an update.
 
