@@ -99,13 +99,9 @@ If you choose this option, the runner will only be able to target Azure cloud re
 | ExpressRoute | Private peering | Production workloads, high-bandwidth operations |
 | Azure Arc Gateway | HTTPS outbound from on-prem | Alternative when direct inbound to on-prem is blocked |
 
-**Recommended sizing (from [Discovery Checklist](../../../planning/02-discovery-checklist.mdx)):**
+**Sizing.** `devops.runners[].size` sets the VM size; the registry default is `Standard_D2s_v5` for the Linux runner and `Standard_D4s_v5` for the Windows ZTP runner. Decide the sizes, the number of concurrent jobs and the region in the [Discovery Checklist](../../../planning/02-discovery-checklist.mdx) (the `devops.runners` item), then set `devops.runners[].size` and `.count`. A size that Azure no longer offers in your region fails at plan time: pick another from the same family.
 
-| Workload | VM Size | Max Instances | Notes |
-|:---|:---|:---:|:---|
-| Light (< 5 concurrent jobs) | `Standard_D2s_v3` | 2 | Default for most deployments |
-| Medium (5-10 concurrent jobs) | `Standard_D4s_v3` | 5 | Multiple clusters or frequent pipelines |
-| Heavy (10+ concurrent jobs) | `Standard_D4s_v3` | 10 | Large-scale multi-site deployments |
+**Two kinds of runner.** The toolkit builds two pools: a Linux `general` runner for ARM, Arc, Terraform, Ansible and OS configuration jobs, and a Windows `ztp` runner for the azurelocal-ztp Boot, Bootstrap and Vouchers stages. The ZTP runner must be a single VM (ZTP keeps its state on its disk), and the BMCs must reach it on TCP 445. See [Zero-touch provisioning](../../03-automation-guides/ztp-provisioning.mdx).
 
 ### Option 2: On-Premises VM
 
@@ -285,61 +281,49 @@ This phased approach avoids blocking on VPN connectivity while building toward a
 - [ ] Network connectivity confirmed for chosen hosting option
 - [ ] For Azure VM/VMSS: target subscription and region identified
 - [ ] For on-prem VM: host server or hypervisor available, management VLAN access confirmed
-- [ ] Runner registration token available from your SCM platform
+- [ ] Runner registration credential stored as a Key Vault secret (Step 1)
 
 ---
 
 ## Procedure
 
-### Step 1: Obtain Runner Registration Token
+### Step 1: Create the runner registration credential
+
+The runner machine reads its registration credential from a Key Vault secret when it first boots. The credential is never a Terraform variable and never in the state. Create the secret in the vault named by `devops.runners[].registration_secret` (a `keyvault://<vault>/<secret>` reference), and give the runner identity **Key Vault Secrets User** on that vault (the module does this for the vault in `registration_secret.key_vault_id`).
 
 <Tabs groupId="scm-platform">
 <TabItem value="github" label="GitHub" default>
 
-1. Navigate to your repository or organization on GitHub
-2. Go to **Settings** → **Actions** → **Runners** → **New self-hosted runner**
-3. Copy the registration token
+Create a personal access token or a GitHub App token that can create self-hosted runner registration tokens (organization administration: self-hosted runners, or repository administration for a repository runner), and store it as the secret. The machine then mints a registration token at boot. A registration token itself expires after one hour, so do not store one.
 
-Or via CLI:
+You can check what the token can do (the command prints a short-lived registration token: do not keep it):
 
 ```bash
 # Organization-level runner (recommended)
-gh api -X POST orgs/{org}/actions/runners/registration-token --jq '.token'
+gh api -X POST orgs/<org>/actions/runners/registration-token --jq '.expires_at'
 
 # Repository-level runner
-gh api -X POST repos/{owner}/{repo}/actions/runners/registration-token --jq '.token'
+gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq '.expires_at'
 ```
 
 </TabItem>
 <TabItem value="gitlab" label="GitLab">
 
-1. Navigate to your project or group in GitLab
-2. Go to **Settings** → **CI/CD** → **Runners** → **New project runner**
-3. Copy the registration token
-
-Or via CLI:
+Create a runner in the project or group (**Settings** > **CI/CD** > **Runners** > **New project runner**, or the API). GitLab fixes a runner's tags when it is created, so set the tags here and choose the label that matches `devops.pipelines.runner_label`. Store the runner authentication token (`glrt-...`) as the secret.
 
 ```bash
-# Create a runner authentication token (GitLab 16.0+)
-curl --request POST "https://gitlab.com/api/v4/user/runners" \
+# Create a runner authentication token (GitLab 16.0 and later). The response holds the token once.
+curl --request POST "https://<gitlab-host>/api/v4/user/runners" \
   --header "PRIVATE-TOKEN: <your-token>" \
   --form "runner_type=project_type" \
   --form "project_id=<project-id>" \
-  --form "tag_list=azure,terraform"
+  --form "tag_list=<runner-label>"
 ```
 
 </TabItem>
 <TabItem value="azdo" label="Azure DevOps">
 
-1. Navigate to your Azure DevOps organization
-2. Go to **Organization Settings** → **Agent Pools** → select or create a pool
-3. Click **New agent** and note the instructions
-4. Create a PAT with **Agent Pools (Read & Manage)** scope
-
-```bash
-# PAT is used during agent configuration
-# No separate registration token step — PAT is provided during ./config.sh
-```
+Create the agent pool named by `devops.runners[].pool` (**Organization Settings** > **Agent pools**; it must exist, there is no default pool; give the ZTP runner its own pool). Create a personal access token with the **Agent Pools (Read & manage)** scope and store it as the secret.
 
 </TabItem>
 </Tabs>
@@ -350,84 +334,31 @@ Choose the deployment method that matches your selected hosting option.
 
 #### Option A: Azure VM/VMSS via Terraform
 
-Clone the deployment repository and apply the runner module:
+The toolkit script runs the Terraform root `src/terraform/environments/cicd-infra`, which composes the `cicd-runner` module into the Linux `general` pool and the Windows `ztp` pool. It writes the variables from `infrastructure.yml` itself, so there is no module block to write. Set `AZL_RUNNER_SSH_PUBLIC_KEY` to the public key of the Linux administrator (a public key, not a secret; the pipelines read it from `devops.runners[].admin_ssh_public_key`), then plan, review and apply:
 
-```bash
-git clone <your-deployment-repo>
-cd <deployment-repo>
+```powershell
+$env:AZL_RUNNER_SSH_PUBLIC_KEY = Get-Content ~/.ssh/<key>.pub -Raw
+$script = './scripts/deploy/01-cicd-infra/phase-01-cicd-setup/task-06-deploy-runners/powershell/Deploy-CicdRunners.ps1'
+
+# Init, validate and plan. Nothing changes in Azure.
+& $script -InfrastructureFile ./infrastructure.yml -WorkingDirectory ./work/cicd
+
+# Review the plan, then apply that same plan file.
+terraform -chdir=src/terraform/environments/cicd-infra show ./work/cicd/cicd-infra.tfplan
+& $script -InfrastructureFile ./infrastructure.yml -WorkingDirectory ./work/cicd -PlanFile ./work/cicd/cicd-infra.tfplan -Apply
 ```
 
-Example Terraform configuration:
+Keep the working directory and the files in it outside the repository. To run Terraform yourself, generate the files and use them:
 
-<Tabs groupId="scm-platform">
-<TabItem value="github" label="GitHub" default>
-
-```hcl
-module "runner" {
-  source = "github.com/AzureLocal/azurelocal-toolkit//src/terraform/modules/cicd-runner"
-
-  runner_type     = "github"
-  runner_token    = var.runner_registration_token
-  runner_labels   = ["azure", "terraform", "prod"]
-  location        = "northcentralus"
-  environment     = "prod"
-  vm_size         = "Standard_D2s_v3"
-  vm_count        = 2
-  os_type         = "linux"
-  subscription_id = data.azurerm_subscription.current.id
-  tags            = local.tags
-}
+```powershell
+./config/variables/scripts/New-IacVariableFiles.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory ./work/iac -Target CicdInfra
+cd src/terraform/environments/cicd-infra
+terraform init -backend-config=../../../../work/iac/terraform/cicd-infra/backend.hcl
+terraform plan -var-file=../../../../work/iac/terraform/cicd-infra/terraform.tfvars.json -out=cicd.tfplan
+terraform apply cicd.tfplan
 ```
 
-</TabItem>
-<TabItem value="gitlab" label="GitLab">
-
-```hcl
-module "runner" {
-  source = "github.com/AzureLocal/azurelocal-toolkit//src/terraform/modules/cicd-runner"
-
-  runner_type     = "gitlab"
-  runner_token    = var.runner_registration_token
-  runner_tags     = ["azure", "terraform", "prod"]
-  location        = "northcentralus"
-  environment     = "prod"
-  vm_size         = "Standard_D2s_v3"
-  vm_count        = 2
-  os_type         = "linux"
-  subscription_id = data.azurerm_subscription.current.id
-  tags            = local.tags
-}
-```
-
-</TabItem>
-<TabItem value="azdo" label="Azure DevOps">
-
-```hcl
-module "runner" {
-  source = "github.com/AzureLocal/azurelocal-toolkit//src/terraform/modules/cicd-runner"
-
-  runner_type     = "azdo"
-  agent_pool_name = "AzureRunners"
-  azdo_pat        = var.azdo_pat
-  azdo_org_url    = var.azdo_org_url
-  location        = "northcentralus"
-  environment     = "prod"
-  vm_size         = "Standard_D2s_v3"
-  vm_count        = 2
-  os_type         = "linux"
-  subscription_id = data.azurerm_subscription.current.id
-  tags            = local.tags
-}
-```
-
-</TabItem>
-</Tabs>
-
-```bash
-terraform init
-terraform plan -out=runner.tfplan
-terraform apply runner.tfplan
-```
+(`TF_VAR_admin_ssh_public_key` carries the Linux public key in that route.) The module variables are `platform`, `scm_url`, `registration_secret` (names only), `compute_type`, `runner_count` and `vm_size`, among others. Do not write a module block by hand: the earlier `runner_type`, `runner_token`, `azdo_pat` and `vm_count` inputs do not exist.
 
 #### Option B: On-Premises VM (Manual Setup)
 
@@ -439,18 +370,17 @@ Provision a Linux VM on your hypervisor or existing server, then install the run
 ```bash
 # Download and install GitHub Actions runner
 mkdir actions-runner && cd actions-runner
-curl -o actions-runner-linux-x64.tar.gz -L \
-  https://github.com/actions/runner/releases/latest/download/actions-runner-linux-x64-2.321.0.tar.gz
+# Copy the current download URL from Settings > Actions > Runners > New self-hosted runner
+curl -o actions-runner-linux-x64.tar.gz -L <download-url-from-the-new-runner-page>
 tar xzf actions-runner-linux-x64.tar.gz
 
 # Configure
 ./config.sh \
   --url https://github.com/<org> \
-  --token <REGISTRATION_TOKEN> \
+  --token <registration-token> \
   --name "onprem-runner-01" \
   --labels "onprem,terraform,ansible" \
-  --work "_work" \
-  --runasservice
+  --work "_work"
 
 # Install and start as a service
 sudo ./svc.sh install
@@ -468,11 +398,10 @@ sudo apt-get install gitlab-runner
 # Register runner
 sudo gitlab-runner register \
   --non-interactive \
-  --url "https://gitlab.com/" \
+  --url "https://<gitlab-host>/" \
   --token "<RUNNER_TOKEN>" \
   --executor "shell" \
-  --description "onprem-runner-01" \
-  --tag-list "onprem,terraform,ansible"
+  --description "onprem-runner-01"
 
 # Start service
 sudo gitlab-runner start
@@ -484,8 +413,8 @@ sudo gitlab-runner start
 ```bash
 # Download Azure DevOps agent
 mkdir azagent && cd azagent
-curl -o vsts-agent-linux-x64.tar.gz -L \
-  https://vstsagentpackage.azureedge.net/agent/4.248.0/vsts-agent-linux-x64-4.248.0.tar.gz
+# Copy the current download URL from Organization Settings > Agent pools > <pool> > New agent
+curl -o vsts-agent-linux-x64.tar.gz -L <download-url-from-the-new-agent-page>
 tar xzf vsts-agent-linux-x64.tar.gz
 
 # Configure
@@ -679,7 +608,7 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 - The pipeline signs in with its federated token (OIDC); there is no secret to test with
 
 **On-prem runner cannot reach cluster nodes:**
-- Verify the runner VM is on the correct management VLAN (e.g., VLAN 2203)
+- Verify the runner VM is on the correct management VLAN (`<management-vlan>`)
 - Test connectivity: `ping <cluster-node-ip>`, `ssh <admin>@<cluster-node-ip>`
 
 **Azure runner cannot reach on-premises:**
