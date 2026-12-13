@@ -74,6 +74,21 @@ const config = {
             to: '/docs/implementation/04-cluster-deployment/phase-06-post-deployment/task-11-sbe-update-import',
           },
         ]).concat(
+          // Appendix letters were renumbered with no gaps (H and L were missing).
+          [
+            ['i-dell-config', 'h-dell-config'],
+            ['j-fortinet-config', 'i-fortinet-config'],
+            ['k-opengear-config', 'j-opengear-config'],
+            ['m-dell-os10-maintenance', 'k-dell-os10-maintenance'],
+            ['n-fortinet-firewall-maintenance', 'l-fortinet-firewall-maintenance'],
+            ['o-opengear-maintenance', 'm-opengear-maintenance'],
+            ['p-fc-fabric', 'n-fc-fabric'],
+            ['q-fc-maintenance', 'o-fc-maintenance'],
+          ].map(([from, to]) => ({
+            from: `/docs/implementation/appendices/appendix-${from}`,
+            to: `/docs/implementation/appendices/appendix-${to}`,
+          })),
+        ).concat(
           // The automated OS configuration pages moved to the Automation guide (D19).
           [
             'automated-os-configuration',
