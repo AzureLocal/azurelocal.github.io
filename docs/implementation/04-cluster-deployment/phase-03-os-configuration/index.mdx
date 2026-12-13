@@ -45,12 +45,29 @@ Provisioning sets the host name, registers the machine with Arc and installs the
 
 ## Reaching the node the first time
 
-WinRM is the way the manual tasks reach a node, so the first session depends on the route.
+The automated run and the manual tasks reach a node over WinRM. A fresh node has WinRM running, but its firewall lets WinRM in from its own subnet only, and it has an HTTP listener (TCP 5985) and no HTTPS listener (TCP 5986). The full order, per node, is in [First contact and WinRM](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx#first-contact-and-winrm-the-order-the-run-follows). In short:
+
+1. The run probes the node's WinRM port (5986 first in the classes that use HTTPS, 5985 first in `lab` and `test`).
+2. If nothing answers and the one-time bootstrap is allowed (`os_configuration.remoting.bootstrap_transport` is `arc`, `smb` or `auto`; the default is `none`; `production` and `dmz` also need `-ApprovedBootstrap`), the Apply runs the bootstrap once per node. It opens WinRM and nothing else.
+3. The run signs in over WinRM, as `-Credential` when you pass it, else as `identity.local_admin` with its password from the vault.
+4. The RemoteManagement step (Tasks 01, 02 and 08) runs first of the steps, over that session. It creates the HTTPS listener (5986) where the class uses HTTPS, and sets the listener binding, RDP and ICMP.
 
 | Route | First session | The account |
 |-------|---------------|-------------|
-| **OEM image or Microsoft ISO** | Open the iDRAC (BMC) virtual console and run [Task 01](./task-01-enable-winrm-for-remote-management.mdx) there. WinRM cannot be enabled remotely before it exists | The local administrator you set during the OS install |
-| **Simplified provisioning (ZTP)** | Through Azure Arc. The machine is already connected, and the toolkit opens WinRM through Arc (`os_configuration.remoting.bootstrap_transport: arc`). After ZTP the WinRM firewall rule is limited to the node's own subnet | The built-in `Administrator`, whose password is set by `provisioning.simplified.admin`. The `identity.local_admin` account does not exist yet: the LocalAdmin step creates it later, and the first session must not use it |
+| **OEM image or Microsoft ISO** | Open the iDRAC (BMC) virtual console and run [Task 01](./task-01-enable-winrm-for-remote-management.mdx) there, or let the run reach the node: when the node's firewall already admits this host it answers on 5985 and no bootstrap is needed; otherwise set `bootstrap_transport` (`smb` needs TCP 445 and a Windows host; `arc` needs the node already Arc-connected) | The run uses `-Credential`, else `identity.local_admin` with its vault password. The account must already exist on the node. See Known gap (issue #194) below |
+| **Simplified provisioning (ZTP)** | The machine is already Arc-connected. The toolkit opens WinRM through Arc only when `bootstrap_transport` is `arc` or `auto` (the default `none` does nothing), and in `production` and `dmz` only with `-ApprovedBootstrap`. After ZTP the WinRM firewall rule is limited to the node's own subnet | The `arc` route needs no sign-in. The `smb` route signs in as the built-in `Administrator` with the vault password of `identity.local_admin`. The WinRM session then uses `identity.local_admin`, which does not exist yet after ZTP: see Known gap (issue #194) below. The run never reads `provisioning.simplified.admin` |
+
+:::warning Known gap (issue #194): first contact signs in as identity.local_admin
+After ZTP, and after an ISO install where the account was not created at install, the first WinRM session is refused because the LocalAdmin step that creates `identity.local_admin` itself needs that session. Workaround, from the code and not run on hardware for this page: pass `-Credential` with the built-in `Administrator` and its password for the run. `identity.local_admin.username` must not be `Administrator` or `Guest`. Details: [Which account signs in](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx#which-account-signs-in).
+:::
+
+:::warning Known gap (issue #196): on a fresh node the first Plan reads nothing
+A node that does not answer on WinRM is planned as one row only, "remote management bootstrap". Its address, DNS, time, host name and other items are not read until the Apply has run the bootstrap. In Plan mode the bootstrap never runs. Details: [What the first Plan can and cannot read](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx#what-the-first-plan-can-and-cannot-read).
+:::
+
+:::warning Known gap (issue #193): nothing creates the 5986 listener before the first session
+The bootstrap creates an HTTPS listener only for a certificate already on the node. Otherwise the RemoteManagement step creates it, over a session that already exists. In `production` (no HTTP fallback outside the bootstrap window) and `dmz` (no HTTP at all, certificate already on the node) a fresh node cannot be reached without the approved bootstrap or a person at the console. Details: [When HTTPS exists, and who creates it](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx#when-https-tcp-5986-exists-and-who-creates-it).
+:::
 
 **No address to reach the node?** If you did not use DHCP, or the reservations were not made, you have no address for the node. Find or set it first:
 
@@ -63,8 +80,8 @@ WinRM is the way the manual tasks reach a node, so the first session depends on 
 
 | Item | OEM image | Microsoft ISO | Simplified provisioning (ZTP) |
 |------|-----------|---------------|-------------------------------|
-| WinRM (Task 01) | Do, from the iDRAC console | Do, from the iDRAC console | Already on; the toolkit opens it through Arc. Verify |
-| Remote access account | The local administrator from the install | The local administrator from the install | Built-in `Administrator` (`provisioning.simplified.admin`) |
+| WinRM (Task 01) | Do, from the iDRAC console, or let the run bootstrap it | Do, from the iDRAC console, or let the run bootstrap it | The service is on, the firewall admits the node's own subnet only. The run opens it through the bootstrap when `bootstrap_transport` allows it. Verify |
+| Remote access account | `-Credential`, else `identity.local_admin` (must exist on the node) | `-Credential`, else `identity.local_admin` (must exist on the node) | Built-in `Administrator` exists; `identity.local_admin` does not yet. Pass it as `-Credential` (issue #194) |
 | Adapter names | The vendor names (slot and port, for example "SLOT 6 Port 1"); the install does not rename them | The OS's own names | ZTP renames them `Port0`, `Port1` and so on |
 | Management address (Task 03) | Do | Do | Mode A: already right (verify). Modes B and C: do |
 | DHCP and gateways on other ports (Task 04) | Do | Do | Do. In Mode A, DHCP stays on the management port |
@@ -105,7 +122,7 @@ To leave the SBE and drivers out of an automated run, pass the other steps with 
 
 ### Toolkit step order and the manual tasks
 
-The automated run goes: RemoteManagement (Task 01, 02, 08), Drivers and Sbe (Task 10a), Network (Tasks 03, 04), Dns (05, 06), Time (07), Hostname (10), UnusedAdapters (09), LocalAdmin, Mpio and SanVerify (12 to 14), ClearStorage (11). The manual order differs a little (host name after unused adapters, the SBE after the host name); the result is the same as long as the SBE and drivers are in place before Validate.
+The automated run goes: the one-time bootstrap when WinRM is closed to the host (nothing in this guide numbers it), then RemoteManagement (Task 01, 02, 08), Drivers and Sbe (Task 10a), Network (Tasks 03, 04), Dns (05, 06), Time (07), Hostname (10), UnusedAdapters (09), LocalAdmin, Mpio and SanVerify (12 to 14), ClearStorage (11). The manual order differs a little (host name after unused adapters, the SBE after the host name); the result is the same as long as the SBE and drivers are in place before Validate.
 
 ## Manual tasks
 

@@ -165,7 +165,9 @@ All keys are in the master `infrastructure.yml`. See the [variables reference](h
 | `nodes[].network_adapters[]` | Every port by `mac_address`, with `roles`, `ip_assignment` (`static`, `dhcp_reservation`, `dhcp`, `preconfigured`, `none`), `ip_address` and `prefix_length`. The management port is the one with role `management` |
 | `networking.management.subnet`, `.gateway`, `.dns_servers`, `.vlan_id` | The prefix, the gateway and DNS for the management port. The VLAN is reported, not set |
 | `networking.ntp_servers` | The NTP peers |
-| `identity.local_admin.username`, `.password` | The deployment's local administrator and its `keyvault://` password reference. Not `Administrator` or `Guest` |
+| `identity.local_admin.username`, `.password` | The deployment's local administrator and its `keyvault://` password reference. Not `Administrator` or `Guest`. It is also the account of the first WinRM session unless you pass `-Credential` (see [which account signs in](./how-the-run-works.mdx#which-account-signs-in)), and its password is used for the built-in `Administrator` by the `smb` bootstrap |
+| `scenario.environment_class` | `lab`, `test`, `dev`, `production` (when missing) or `dmz`: the WinRM, firewall, listener and bootstrap posture ([the table](./how-the-run-works.mdx#what-decides-the-behaviour)) |
+| `os_configuration.remoting.bootstrap_transport`, `.use_https`, `.certificate` | The one-time bootstrap route (default `none`), HTTPS or not, and the HTTPS certificate. The run parameter `-ApprovedBootstrap` approves the bootstrap in `production` and `dmz` |
 | `key_vaults[]` | The vault that holds the password |
 | `hardware.vendor` | Picks the OEM definition (`config/oem/<vendor>.json`) for the driver folders |
 | `hardware.sbe.requirement`, `hardware.sbe.not_applicable_reason` | `required`, `not_applicable` (with the reason) for hardware with no SBE or a cluster that downloads it with the vendor credential, or `vendor` (the default): the vendor catalog `config/oem/<hardware.vendor>.json` decides |
@@ -264,7 +266,8 @@ The runner holds **resource-group-scope roles only**, never a subscription role.
 | Operator host or runner | Azure (`management.azure.com`, `login.microsoftonline.com`, `*.vault.azure.net`) | TCP 443 | Every step: sign-in, Arc Run Command, Key Vault |
 | Operator host or runner | `aka.ms` | TCP 443 | The OEM's SBE manifest (skip with `-OfflineManifest`) |
 | The nodes | Azure | TCP 443 and 80, no HTTPS inspection | The Connected Machine agent must stay `Connected` (version 1.33 or later) for Arc Run Command |
-| Operator host or runner | The nodes' management subnet | WinRM TCP 5985 or 5986 | The default WinRM transport (every route) and `winrm_copy` |
+| Operator host or runner | The nodes' management subnet | WinRM TCP 5985 or 5986 | The default WinRM transport (every route) and `winrm_copy`. 5986 only exists after the RemoteManagement step created it, or a thumbprint certificate on the node let the bootstrap create it ([who creates it](./how-the-run-works.mdx#when-https-tcp-5986-exists-and-who-creates-it)) |
+| Operator host (Windows) | The nodes | TCP 445 | Only the `smb` route of the one-time bootstrap |
 | The nodes | The SBE location | HTTPS | Only for `node_pull` |
 
 The default transport is WinRM, so the operator host needs a path to the nodes. Only with `-Transport ArcRunCommand` (the exception, not recommended for network changes; Arc is never a silent fallback) does it need **no path to the nodes**; in that case the Run Command extension must not be blocked (`azcmagent config get extensions.blocklist` on a node), and Azure Policy with `deployIfNotExists` or `modify` effects on the resource group can collide with it; the toolkit has a script that creates temporary exemptions.
