@@ -44,7 +44,7 @@ The Log Analytics workspace is the **foundation** for all Azure Local monitoring
 |-------------|-------------|------------|
 | Azure Subscription | Active subscription with billing | Portal access confirmed |
 | Resource Group | `{{AZURE_RESOURCE_GROUP}}` exists | `az group show` |
-| RBAC Permissions | Contributor or Owner on resource group | Role assignment verified |
+| RBAC Permissions | Log Analytics Contributor (workspace) and Monitoring Contributor (data collection endpoint), or Contributor, on the resource group | Role assignment verified |
 | Region Selection | Same region as Azure Local cluster | Latency considerations |
 
 ## Values from infrastructure.yml
@@ -129,17 +129,25 @@ Select the diagram to open it full screen and zoom. Source: [`log-analytics-data
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-01-configure-log-analytics-workspace/powershell/Deploy-DataCollectionEndpoint.ps1` | Creates the Azure Monitor data collection endpoint that operations.monitoring of infrastructure.yml names. Supports `-WhatIf`. |
-| `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-01-configure-log-analytics-workspace/powershell/Deploy-LogAnalyticsWorkspace.ps1` | Creates the Log Analytics workspace that operations.monitoring of infrastructure.yml names. Supports `-WhatIf`. |
+| `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-01-configure-log-analytics-workspace/powershell/Deploy-LogAnalyticsWorkspace.ps1` | Run first. Creates the Log Analytics workspace that operations.monitoring of infrastructure.yml names, in `azure.location`. It does not create the resource group (a missing group is a failure), the endpoint or any collection rule. The pricing tier is not set (pay-as-you-go); the retention is `operations.monitoring.retention_days` (30 to 730), else the Azure default of 30 days, and Learn charges retention beyond 31 days. Supports `-WhatIf`. |
+| `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-01-configure-log-analytics-workspace/powershell/Deploy-DataCollectionEndpoint.ps1` | Run second. Creates the data collection endpoint `operations.monitoring.data_collection_endpoint` in the resource group of the workspace and in the region of the workspace (read from the workspace, which must exist). Network access is left public (the Azure default); no private link is set. Supports `-WhatIf`. |
 
-Requires: PowerShell 7.
+Both scripts take `-InfrastructureFile` (required) and `-LogPath` (optional). Requires PowerShell 7, the Az PowerShell modules, and a session signed in with `Connect-AzAccount -Tenant <azure.tenant_id>` (the scripts do not sign in). The workspace script needs Log Analytics Contributor (or Contributor) and the endpoint script Monitoring Contributor (or Contributor) on the resource group. The file-level `tags` are put on both resources. With `operations.monitoring.enabled` false both do nothing and exit 0. An existing resource is reported as `AlreadyExists` and left alone (a different region or retention is reported, not changed). Exit 0: the resource exists (created, already there, or planned under `-WhatIf`). Exit 1: an Azure call or a precondition failed (not signed in, wrong tenant, Az modules missing, resource group or workspace missing). Exit 2: a value in the file is missing or not usable.
+
+:::info Not in the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers the post-deployment phase of Part 4 only. It has no step for the Log Analytics workspace or the data collection endpoint, so run these scripts on their own.
+:::
 
 #### Run
 
 ```powershell
-./Deploy-DataCollectionEndpoint.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+Connect-AzAccount -Tenant <azure.tenant_id>
 
 ./Deploy-LogAnalyticsWorkspace.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+./Deploy-LogAnalyticsWorkspace.ps1 -InfrastructureFile ./infrastructure.yml
+
+./Deploy-DataCollectionEndpoint.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+./Deploy-DataCollectionEndpoint.ps1 -InfrastructureFile ./infrastructure.yml
 ```
 
 </TabItem>
@@ -156,7 +164,7 @@ Requires: PowerShell 7.
 | `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-01-configure-log-analytics-workspace/azurecli/Deploy-LogAnalyticsWorkspace.azcli.ps1` | Creates the Log Analytics workspace that operations.monitoring of infrastructure.yml names, with the Azure CLI. Supports `-WhatIf`. |
 | `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-01-configure-log-analytics-workspace/azurecli/Deploy-DataCollectionEndpoint.azcli.ps1` | Creates the Azure Monitor data collection endpoint that operations.monitoring of infrastructure.yml names, with the Azure CLI. Supports `-WhatIf`. |
 
-Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`.
+Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>` (the scripts do not sign in). The endpoint script also needs the Azure CLI extension `monitor-control-service` (`az extension add --name monitor-control-service`); it does not install it. Both scripts take `-InfrastructureFile` (required) and `-LogPath`, and exit 0, 1 or 2 as the PowerShell scripts do.
 
 Run the workspace script first: the endpoint is created in the region of the workspace. The resource group must exist (a missing group is a failure). The pricing tier is not set, and the retention is `operations.monitoring.retention_days` (the Azure default of 30 days without it). The endpoint is left open to the public network, the Azure default. With `operations.monitoring.enabled` false both scripts do nothing and exit 0. An existing resource is left alone; a different region or retention is reported, not changed.
 
