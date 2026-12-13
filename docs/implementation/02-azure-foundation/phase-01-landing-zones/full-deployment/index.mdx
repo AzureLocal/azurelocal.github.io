@@ -8,7 +8,7 @@ scope: "Full Azure Landing Zone deployment"
 purpose: "Deploy complete CAF/WAF Enterprise-Scale architecture"
 author: "Hybrid Cloud Solutions"
 created: 2026-01-15
-updated: 2026-03-19
+updated: 2026-12-13
 version: "3.0.0"
 tags:
  - azure-local
@@ -51,7 +51,7 @@ Choose Full CAF/WAF Deployment when your organization:
 
 ## Architecture Overview
 
-The example below uses IIC, the names in the toolkit's `infrastructure.example.yml`. Replace them with values from your `infrastructure.yml`. Azure Local goes under its own **Local** group below Landing zones, and the Platform group has a **Security** group next to identity, connectivity and management.
+The example below uses IIC, the names in the toolkit's `infrastructure.example.yml`. Replace them with values from your `infrastructure.yml`. The Platform group has a **Security** group next to identity, connectivity and management. Azure Local clusters go under the Landing zones group, or under an optional **Local** group below it.
 
 ```
 Tenant Root Group
@@ -62,16 +62,18 @@ Tenant Root Group
     │   ├── mg-iic-management     #   Management
     │   └── mg-iic-security       #   Security
     ├── mg-iic-landing-zones      # Landing zones
-    │   ├── mg-iic-local          #   Local: Azure Local clusters
-    │   ├── mg-iic-corp           #   Corp workloads
-    │   └── mg-iic-online         #   Online workloads
-    ├── mg-iic-sandbox            # Sandbox
-    └── mg-iic-decommissioned     # Decommissioned
+    │   ├── mg-iic-local          #   Local: Azure Local clusters (optional)
+    │   ├── mg-iic-corp           #   Corp workloads (optional)
+    │   └── mg-iic-online         #   Online workloads (optional)
+    ├── mg-iic-sandbox            # Sandbox (optional)
+    └── mg-iic-decommissioned     # Decommissioned (optional)
 ```
+
+The toolkit's `infrastructure.example.yml` lists the first seven groups (the organization root, Platform with its four groups, and Landing zones). The groups marked optional are not in the example file: add them as entries of `landing_zone.management_groups[]` (with a `parent`, and no `role`) only when you want them. The `role` key is read by the Terraform landing zone module, which builds exactly the seven groups of the example.
 
 This mirrors the [CAF Enterprise-Scale reference architecture](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/enterprise-scale/architecture):
 - **Platform MGs** host shared services (identity, monitoring, hub networking) that all landing zones consume
-- **Landing Zone MGs** host workload subscriptions — your Azure Local clusters live here under `mg-iic-local`
+- **Landing Zone MGs** host workload subscriptions — your Azure Local clusters live here, under `mg-iic-landing-zones` or the optional `mg-iic-local`
 - **Sandbox** provides a safe space for experimentation without affecting production governance
 - **Decommissioned** holds resources in a grace period before deletion
 
@@ -79,13 +81,15 @@ This mirrors the [CAF Enterprise-Scale reference architecture](https://learn.mic
 
 Each leaf-level management group hosts one or more dedicated subscriptions:
 
-| Management Group | Example Subscription | Purpose |
+| Management group (`management_group` in the example file) | Example Subscription (`role`) | Purpose |
 |------------------|----------------------|---------|
-| `mg-iic-identity` | `sub-iic-identity` | Entra ID Connect, identity services |
-| `mg-iic-management` | `sub-iic-management` | Azure Monitor, Log Analytics, Automation |
-| `mg-iic-connectivity` | `sub-iic-connectivity` | Hub VNet, VPN, ExpressRoute |
-| `mg-iic-local` | `sub-iic-azure-local` | Azure Local clusters |
-| `cmp-lz-online-iic` | `iic-lz-azurelocal-online-001` | Internet-facing workloads |
+| `mg-iic-platform` | `sub-iic-connectivity` (`connectivity`) | Hub VNet, VPN gateway, Bastion |
+| `mg-iic-platform` | `sub-iic-identity` (`identity`) | Identity services, such as domain controllers |
+| `mg-iic-platform` | `sub-iic-management` (`management`) | Azure Monitor, Log Analytics, Key Vault, management VMs |
+| `mg-iic-platform` | `sub-iic-devops` (`devops`) | CI/CD runners |
+| `mg-iic` | `sub-iic-azure-local` (`azure_local`) | Azure Local clusters |
+
+The example file puts the four platform subscriptions under `mg-iic-platform` and the Azure Local subscription under the organization root. Set `management_group` to the leaf group (for example `mg-iic-connectivity`) or, when you added the optional Local group, to `mg-iic-local`.
 
 ### Resource Groups
 
@@ -93,15 +97,16 @@ Each subscription contains resource groups organized by function. Landing zone s
 
 | Subscription | Example Resource Group | Purpose |
 |---|---|---|
-| `sub-iic-management` | `rg-mgmt-monitoring-eus-01` | Azure Monitor, Log Analytics |
-| `sub-iic-connectivity` | `rg-connectivity-hub-eus-01` | Hub VNet, Azure Firewall |
+| `sub-iic-connectivity` | `rg-iic-conn-01` | Hub network, VPN gateway, Bastion |
+| `sub-iic-management` | `rg-iic-mgmt-01` | Management network, Log Analytics, Key Vault, management VMs |
+| `sub-iic-devops` | `rg-iic-runners-01` | CI/CD runners |
 | `sub-iic-azure-local` | `rg-iic-azl-01` | Azure Local cluster + Arc resources |
 
 ## Key Characteristics
 
 | Aspect | Implementation |
 |--------|----------------|
-| **Management Groups** | 12 in the example (root, platform with four groups, landing zones with three, sandbox, decommissioned) |
+| **Management Groups** | 7 in the toolkit example (root, platform with four groups, landing zones); up to 12 with the optional Local, Corp, Online, Sandbox and Decommissioned groups |
 | **Subscriptions** | 5 in the template (connectivity, identity, management, devops, Azure Local) |
 | **Resource Groups** | Multiple per subscription, organized by function |
 | **Policy Scope** | Management group-level policy inheritance |
@@ -131,7 +136,7 @@ Before starting this deployment path:
 
 | Feature | Full CAF/WAF | Single Subscription |
 |---------|--------------|---------------------|
-| Management Groups | 12 in the example | 2 (root + landing zone) |
+| Management Groups | 7 in the example (up to 12) | 2 (root + landing zone) |
 | Subscriptions | 5 in the template | 1 |
 | Resource Groups | Multiple per function | 1 per cluster |
 | Setup Complexity | High | Low |
@@ -153,7 +158,7 @@ Before starting this deployment path:
 
 At the end of this deployment path, you will have:
 
-- [ ] Complete management group hierarchy deployed (root, platform, landing zones, sandbox, decommissioned)
+- [ ] Complete management group hierarchy deployed (root, platform with its four groups, landing zones, and any optional groups you added)
 - [ ] Dedicated subscriptions provisioned per platform function and landing zone
 - [ ] Subscriptions associated with the correct management groups
 - [ ] Resource groups created in each subscription
