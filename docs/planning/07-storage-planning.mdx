@@ -8,8 +8,8 @@ scope: "Storage architecture planning for Azure Local"
 purpose: "Guide storage architecture decisions and document SAN requirements before deployment"
 author: "Azure Local Cloud"
 created: 2026-05-02
-updated: 2026-11-08
-version: "1.1.0"
+updated: 2026-12-12
+version: "1.2.0"
 tags:
   - azure-local
   - planning
@@ -32,7 +32,7 @@ status: "Active"
 
 # Storage Architecture Planning
 
-[![Runbook](https://img.shields.io/badge/Type-Reference-blue?style=flat-square)](./index.mdx)
+[![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/?view=azloc-2611)
 
 > **DOCUMENT CATEGORY**: Reference
@@ -41,21 +41,37 @@ status: "Active"
 > **MASTER REFERENCE**: [Microsoft Learn — Storage overview for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/concepts/storage-spaces-direct-overview?view=azloc-2611)
 
 **Status**: Active
-**Validated against**: Microsoft Learn, view `azloc-2610` (solution 12.2610.1004.50)
+**Validated against**: Microsoft Learn, view `azloc-2611` (current release 12.2611, see [Releases and Support Lifecycle](./08-release-and-support-lifecycle.mdx)). The Storage Spaces Direct planning section also uses the Storage Spaces pages that Learn shares between Azure Local and Windows Server. Checked 12 December 2026.
 
 ---
 
-## Overview
+## Choose your storage
 
-Azure Local supports three storage topologies:
+Azure Local supports three storage designs. Most deployments use the first.
 
-- **Hyperconverged (Storage Spaces Direct, S2D):** Storage is provided by NVMe and SSD drives local to each node. S2D pools these drives into a distributed volume namespace managed by Cluster Shared Volumes. No external storage hardware is required. 1 to 16 machines.
-- **Hybrid (S2D plus an external SAN):** A standard hyperconverged instance is deployed first, then Fibre Channel or iSCSI SAN volumes are attached as a day-2 operation and run side by side with S2D. You choose S2D or SAN volumes per workload for VMs, AKS and Azure Virtual Desktop. You cannot deploy a hybrid configuration from the start.
-- **Disaggregated (SAN only):** There is no Storage Spaces Direct. The cluster uses an external SAN over Fibre Channel or iSCSI, and compute and storage scale independently, up to 64 machines. LUNs for the infrastructure volume and performance history must be presented before deployment.
+| Design | In plain words | Choose it when |
+|--------|----------------|----------------|
+| **Storage Spaces Direct (S2D)** | Each machine has its own drives. Windows pools them across the machines. No storage array. 1 to 16 machines | You do not already own a SAN, or you want the simplest and most common design. **This is the default** |
+| **Hybrid (S2D plus SAN)** | S2D as above, then you attach a Fibre Channel or iSCSI SAN as a day-2 step for selected workloads | You have a certified SAN to reuse for some workloads. You cannot deploy hybrid from the start |
+| **Disaggregated (SAN only)** | No S2D. All data is on an external SAN over Fibre Channel or iSCSI. Compute and storage scale separately, up to 64 machines | The SAN is the storage standard, or you need more than 16 machines |
 
-Supported SAN connectivity is **Fibre Channel (FC)** and **iSCSI**; Dell PowerFlex is supported through a software initiator. iSCSI was in preview from 2605 and is generally available from 2607 for both hybrid and disaggregated deployments. Fibre Channel hybrid requires version 2604 or later. FCoE is not among the supported SAN protocols.
+Supported SAN connectivity is Fibre Channel (FC) and iSCSI. iSCSI was in preview from 2605 and is generally available from 2607 for hybrid and disaggregated deployments. Fibre Channel hybrid needs version 2604 or later. FCoE is not a supported SAN protocol.
 
-This page covers the decision criteria between the topologies, the LUN layout for SAN deployments, the network and hardware planning each one needs, and the commercial effect of choosing a SAN.
+**Where to go next:**
+
+- Using S2D (most readers): read [Plan Storage Spaces Direct](#plan-storage-spaces-direct), then size it with the planning tool below.
+- Using a SAN: read the [decision matrix](#s2d-vs-hybrid-vs-san-decision-matrix) and the SAN sections that follow.
+
+### Use the planning tool
+
+Size S2D storage before you buy, and check it after you build:
+
+| When | Tool | What it does |
+|------|------|--------------|
+| Before you order hardware | [Surveyor](https://azurelocal.cloud/azurelocal-surveyor/) | Its **Storage Sizing** mode models drives, resiliency, reserve capacity, and volumes, and exports a sizing handoff for Trailwright |
+| After the cluster is deployed | [S2D Cartographer](https://azurelocal.cloud/azurelocal-s2d-cartographer/) | Checks the storage of the running cluster, so you can compare it with the plan |
+
+See [Planning Tools](./10-planning-tools.mdx) for when to use each tool.
 
 ---
 
@@ -73,6 +89,93 @@ Use this matrix during discovery and planning to inform the storage topology rec
 | **Cluster size** | 1 to 16 nodes where S2D resiliency meets RTOs | 1 to 16 nodes (hyperconverged) | More than 16 nodes, or a large SAN estate shared with other hosts |
 | **Rack aware** | Supported | **Not supported** with external SAN on a hyperconverged instance | Preview for disaggregated FC with synchronous array replication (see [Rack Aware Clustering](./09-rack-aware-clustering.mdx)) |
 | **Billing tier** | Azure Local (L1) | Azure Local (L2) after the trial | Azure Local (L2) after a 60-day free trial |
+
+---
+
+## Plan Storage Spaces Direct
+
+This section is for S2D and for the S2D part of a hybrid design. The sources are Microsoft Learn's Azure Local and Storage Spaces pages ("System requirements for Azure Local", "Plan volumes", "Choose drives", "Drive symmetry considerations", "Storage thin provisioning in Azure Local", and "Network considerations for cloud deployments of Azure Local").
+
+### 1. Drives and cache
+
+- Each machine needs at least two data drives of 500 GB or more. Drives must be direct-attached. RAID controllers, SAN, shared SAS enclosures, and multipath I/O are not supported for S2D. Host bus adapters must support simple pass-through mode.
+- Drive types: SATA, SAS, or NVMe. Flash (NVMe or SSD) must have power-loss protection.
+- **All-flash** (a single drive type, NVMe or SSD) is strongly recommended for multi-node clusters. A single node must use one drive type, and the storage pool cache is not supported on a single node.
+- **Hybrid tier** (HDD for capacity, flash for cache) is supported with cache devices of at least 32 GB, a cache-to-capacity ratio of at least 15 percent, and a capacity drive count that is a whole multiple of the cache drive count.
+- When there are two drive types, the faster drives cache automatically and the slower drives hold capacity. When there are three, only the NVMe drives cache.
+- Do not put a RAID controller between the drives and the OS. Use pass-through (HBA mode).
+
+### 2. Drive count and symmetry
+
+Every machine must have the same **types** of drives and the same **number** of each type. This is required. The same model, firmware, and size are recommended. Azure Local requires the same number, type, capacity, performance, and firmware of drives across all machines at deployment (add and repair operations have some flexibility). Different capacity sizes across machines can strand capacity that you cannot use, so assume only the capacity present in every machine is usable. Aim for the same hardware in every node.
+
+### 3. Raw capacity, usable capacity, TB and TiB
+
+- **Raw capacity** is the sum of all capacity drives: machines times drives times drive size. Cache drives do not count.
+- **Usable capacity** is what is left after the reserve, the infrastructure volume, and the resiliency overhead.
+- Drive makers use decimal units (1 TB is 1,000,000,000,000 bytes). Windows reports binary units (TiB). A 2 TB drive shows as about 1.82 TiB. Plan in one unit and say which. This guide uses TB for drives and TiB where Windows reports sizes.
+
+### 4. Choose the resiliency
+
+Resiliency decides how many copies of data S2D keeps. It decides both what failures you survive and how much of the raw capacity you can use.
+
+| Machines | Resiliency | Capacity efficiency | Failures tolerated |
+|----------|-----------|---------------------|--------------------|
+| 1 | Two-way mirror (across drives) | 50% | One drive |
+| 2 | **Two-way mirror (default)** | 50% | One machine or one drive at a time |
+| 2 | Nested two-way mirror | 25% | Two hardware failures at once, such as two drives, or one machine and a drive on the other |
+| 2 | Nested mirror-accelerated parity | About 35 to 40% | Same as nested two-way mirror |
+| 3 | Three-way mirror | 33.3% | At least two hardware problems |
+| 4 or more | Three-way mirror, dual parity, or mirror-accelerated parity | 33.3% (mirror); 50% to 80% (dual parity, rising with machine count) | Same as three-way mirror for dual parity |
+
+How to choose:
+
+- **Two machines:** two-way mirror is the default, and it is what S2D uses automatically with one or two servers. Learn recommends nested resiliency for production two-server clusters because it survives two failures at once, at the price of capacity (25 percent instead of 50). Decide on purpose, and size for the one you choose. Nested resiliency applies only to exactly two machines.
+- **Three machines:** use three-way mirror.
+- **Four or more:** mirror for performance-sensitive workloads such as databases and busy VMs; dual parity for cold, infrequently written data; mirror-accelerated parity for large sequential writes such as backups. Parity costs CPU and write latency.
+- The resiliency choice does not depend on the drive type.
+
+When you add a machine to go from two to three, the infrastructure volumes and the workload volumes created at deployment change to three-way mirror. Workload volumes you create later keep the setting they had.
+
+### 5. Reserve capacity
+
+Leave capacity unallocated so S2D can repair in place after a drive fails, without waiting for a replacement. Reserve the equivalent of **one capacity drive per machine, up to four drives**. Example: 2 machines with 1 TB capacity drives reserve 2 TB. With NVMe, SSD, and HDD together, reserve one SSD and one HDD per machine, up to four of each.
+
+### 6. Infrastructure volume
+
+Azure Local creates one infrastructure volume per cluster, used for the Arc resource bridge and other platform services. It needs 250 GB. Do not delete it. Count its footprint (250 GB times the resiliency multiplier) before you size workload volumes.
+
+### 7. Workload volumes
+
+- Create **at least one workload volume per machine**, so volume ownership spreads across machines. Keep the total under 64 volumes per cluster.
+- The portal's recommended option creates one thinly provisioned workload volume and a storage path per machine (`UserStorage_<n>`). Do not name your own volumes with that pattern.
+- Use ReFS unless a workload needs an NTFS feature. Mirror-accelerated parity requires ReFS.
+- Learn recommends volumes of no more than 64 TB. If a VSS-based backup is used, 10 TB is better.
+- A volume's **size** is the usable capacity you ask for. Its **footprint** is the pool capacity it uses: size times the resiliency multiplier (two for two-way mirror, three for three-way mirror, four for nested two-way mirror). Footprints must fit in the pool.
+- **Thin provisioning** allocates pool space as data is written. You can over-provision, and Azure Local alerts at 70 percent pool use by default. Use thin provisioning when you do not know a volume's size, and fixed provisioning to cap what a volume can take. Do not let the pool fill. Plan to add capacity before the alert.
+
+### 8. Storage network
+
+- Storage traffic uses RDMA. At least 10 Gbps interfaces are required for RDMA, and Learn recommends 25 GbE or higher.
+- A link runs at the lower of the adapter speed and the switch port speed. Plan bandwidth at the speed the port gives. See [Hardware Requirements](./05-hardware-requirements.mdx).
+- Use the default Network ATC settings where you can. If you use RoCE, PFC and ETS must be configured on every port, including the switches. Learn recommends an MTU of 9216 bytes on the physical switches for RDMA storage traffic.
+- A switchless storage design needs no storage switch for two or three machines, with the node count limits in Learn's reference patterns.
+
+### Worked example: two machines, two-way mirror
+
+This is a planning example, not a recommendation. Each of the two machines has 6 NVMe capacity drives of 3.84 TB (all-flash, no separate cache tier).
+
+| Step | Calculation | Result |
+|------|-------------|--------|
+| Raw capacity | 2 machines x 6 drives x 3.84 TB | 46.08 TB (about 41.9 TiB) |
+| Reserve | 1 capacity drive per machine: 2 x 3.84 TB | 7.68 TB |
+| Pool left to allocate | 46.08 TB - 7.68 TB | 38.40 TB |
+| Infrastructure volume footprint | 250 GB x 2 (two-way mirror) | 0.50 TB |
+| Pool left for workloads | 38.40 TB - 0.50 TB | 37.90 TB |
+| Usable workload capacity | 37.90 TB / 2 (two-way mirror, 50%) | 18.95 TB (about 17.2 TiB) |
+| Workload volumes | 2 volumes (one per machine) of 9 TB each: footprint 2 x 18 TB | 36 TB used, 1.9 TB of pool unallocated |
+
+With nested two-way mirror (25 percent) the same machines give about 9.5 TB of usable workload capacity, and the infrastructure volume footprint is larger. Check the numbers for your drives in Surveyor before you order.
 
 ---
 
@@ -111,7 +214,7 @@ Select hybrid when you need S2D as the base and an existing certified SAN for pa
 - MPIO is enabled by default from 2604. Volumes are presented as NTFS Cluster Shared Volumes, each appearing as a folder path you map to a storage path.
 - Rack aware clusters are not supported with external SAN storage on hyperconverged deployments.
 
-The day-2 procedure is [Phase 06 Task 10: Enable external storage (hybrid)](../implementation/04-cluster-deployment/phase-06-post-deployment/task-10-enable-external-storage-hybrid.mdx).
+The day-2 procedure is [Part 4, Phase 06 Task 10: Enable external storage (hybrid)](../implementation/04-cluster-deployment/phase-06-post-deployment/task-10-enable-external-storage-hybrid.mdx).
 
 ### Disaggregated SAN
 
@@ -144,7 +247,7 @@ At deployment time the system needs two LUNs, and they must be **RAW**: no parti
 Every LUN must be presented to **all** cluster nodes with the same LUN ID (no partial presentation), and all nodes must have identical HBA configuration and zoning. Only NTFS volumes are supported for SAN-backed CSVs, and each LUN is dedicated to one CSV.
 
 :::danger Critical: do not initialize the LUNs before deployment
-The infrastructure and performance history LUNs must stay RAW. Initializing either with Disk Management, `diskpart` or an array tool before the deployment runs causes the deployment to fail. Present them to the nodes and leave them untouched. This also means a local-disk wipe must never touch SAN disks (see Phase 03 Task 11).
+The infrastructure and performance history LUNs must stay RAW. Initializing either with Disk Management, `diskpart` or an array tool before the deployment runs causes the deployment to fail. Present them to the nodes and leave them untouched. This also means a local-disk wipe must never touch SAN disks (see [Part 4, Phase 03, Task 11](../implementation/04-cluster-deployment/phase-03-os-configuration/task-11-clear-previous-storage-configuration-conditional.mdx)).
 :::
 
 ### When the LUNs must be visible
@@ -169,7 +272,10 @@ Rules common to disaggregated deployments:
 
 - There is no S2D and no RDMA storage intent. **RDMA and jumbo-frame storage settings are an S2D storage-intent concern**, not a disaggregated one.
 - Network ATC manages only the management and compute intent. The cluster networks (CSV, Live Migration, heartbeat over SMB Multichannel) run on standalone ports that Network ATC does not manage. The default cluster VLANs are 1711 and 1712.
-- All of this traffic is TCP, so **PFC and lossless Ethernet are not required**. Learn also says host-side DCB or ETS isn't needed on a routed multi-rack fabric because 802.1p CoS is discarded when a leaf routes the frame; engineer the fabric for capacity instead. Learn's FC pattern pages still list CoS and ETS reservations for a single-rack L2 design (priority 0 about 78 to 79 percent, priority 3 CSV and Live Migration 20 percent, priority 7 heartbeat 1 to 2 percent, PFC off). Pick the approach that fits the fabric; this difference between two Learn pages is an open question for the design review.
+- All of this traffic is TCP, so **PFC and lossless Ethernet are not required**. Two Learn pages describe QoS differently, and you need to know which applies to you:
+  - Learn's network considerations page says host-side DCB or ETS is not needed for disaggregated deployments, because host ETS only affects the host-to-leaf link and is not honored across a routed leaf-spine fabric. Engineer the fabric capacity instead.
+  - Learn's Fibre Channel pattern pages list CoS and ETS reservations for a single-rack Layer 2 design (priority 0 about 78 to 79 percent, priority 3 CSV and Live Migration 20 percent, priority 7 heartbeat 1 to 2 percent, PFC off).
+  - Learn does not say why the two differ. Our reading is that they describe different designs. Use the reservations only on a single-rack Layer 2 design and engineer capacity on a routed multi-rack fabric. Confirm this at the network design review, and record the decision.
 - Jumbo frames still help the cluster ports. Azure Local applies the MTU you set in the portal or template to the host adapters; you set the same MTU on the switch ports yourself (a common pairing is 9000 on the host and 9216 on the switch). For IP-based SAN use the MTU your storage vendor specifies, end to end.
 - iSCSI hosts need a persistent /32 route per target IP bound to the storage adapter, with the iSCSI adapters on static IPs and no default gateway, plus MPIO. Only the management interface has a default gateway.
 - Minimum four Ethernet ports per node. iSCSI adapters at least 10 GbE.
@@ -184,7 +290,7 @@ Rules common to disaggregated deployments:
 - Use **Windows Server 2025 certified HBAs and drivers** that are supported for the node model, and check the SAN vendor's host support matrix for the HBA and driver combination. The [Azure Local catalog](https://aka.ms/azurelocalcatalog) governs Microsoft Support.
 - **Dual-fabric zoning is strongly recommended**: two independent FC switches, each carrying one fabric. A single switch failure must not interrupt storage access.
 - **Redundant single-initiator zoning** following the fabric and array vendor design (this is the wording Microsoft uses in its rack aware SAN article). Many designs also use one initiator to one target; that tighter pattern is the Azure Local Cloud standard here, not a Microsoft requirement. Each HBA port is zoned only to the array target ports it needs.
-- Use the inbox Microsoft DSM (MSDSM) with the array's vendor and product IDs registered. There is **no vendor DSM package to stage**. Vendor IDs and tuning are in Phase 03 Task 13.
+- Use the inbox Microsoft DSM (MSDSM) with the array's vendor and product IDs registered. There is **no vendor DSM package to stage**. Vendor IDs and tuning are in [Part 4, Phase 03, Task 13](../implementation/04-cluster-deployment/phase-03-os-configuration/task-13-configure-mpio-and-vendor-msdsm-conditional.mdx).
 
 ### FC Switch Port Planning
 
@@ -243,11 +349,11 @@ Complete before the hardware provisioning phase.
 
 **Implementation:**
 
-- [Phase 03 Task 12: Install FC HBA drivers](../implementation/04-cluster-deployment/phase-03-os-configuration/task-12-install-fc-hba-drivers-conditional.mdx)
-- [Phase 03 Task 13: Configure MPIO and vendor MSDSM](../implementation/04-cluster-deployment/phase-03-os-configuration/task-13-configure-mpio-and-vendor-msdsm-conditional.mdx)
-- [Phase 03 Task 14: Verify SAN LUN presentation](../implementation/04-cluster-deployment/phase-03-os-configuration/task-14-verify-san-lun-presentation-conditional.mdx)
-- [Phase 05: SAN deployment runbooks](../implementation/04-cluster-deployment/phase-05-cluster-deployment/deployment-methods/san/index.mdx)
-- [Phase 06 Task 10: Enable external storage (hybrid)](../implementation/04-cluster-deployment/phase-06-post-deployment/task-10-enable-external-storage-hybrid.mdx)
+- [Part 4, Phase 03 Task 12: Install FC HBA drivers](../implementation/04-cluster-deployment/phase-03-os-configuration/task-12-install-fc-hba-drivers-conditional.mdx)
+- [Part 4, Phase 03 Task 13: Configure MPIO and vendor MSDSM](../implementation/04-cluster-deployment/phase-03-os-configuration/task-13-configure-mpio-and-vendor-msdsm-conditional.mdx)
+- [Part 4, Phase 03 Task 14: Verify SAN LUN presentation](../implementation/04-cluster-deployment/phase-03-os-configuration/task-14-verify-san-lun-presentation-conditional.mdx)
+- [Part 4, Phase 05: SAN deployment runbooks](../implementation/04-cluster-deployment/phase-05-cluster-deployment/deployment-methods/san/index.mdx)
+- [Part 4, Phase 06 Task 10: Enable external storage (hybrid)](../implementation/04-cluster-deployment/phase-06-post-deployment/task-10-enable-external-storage-hybrid.mdx)
 - [Appendix P: FC Fabric Configuration](../implementation/appendices/appendix-p-fc-fabric.mdx)
 
 **Microsoft Learn:**
@@ -266,3 +372,4 @@ Complete before the hardware provisioning phase.
 |---------|------|--------|---------|
 | 1.0.0 | 2026-05-02 | Azure Local Cloud | Initial release |
 | 1.1.0 | 2026-11-08 | Azure Local Cloud | Rewritten against Learn 2610: hybrid topology, iSCSI, disaggregated host networking, billing, FC zoning timing split by topology, no vendor DSM package |
+| 1.2.0 | 2026-12-12 | Azure Local Cloud | Added "Choose your storage" and a full Storage Spaces Direct planning section with a worked two-node example; pointed to Surveyor and S2D Cartographer; flagged the CoS and ETS difference between two Learn pages; checked against Learn 2611; fixed references and badge |
