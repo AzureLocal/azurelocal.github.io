@@ -42,6 +42,7 @@ const badgeStyle = {
   color: '#fff',
 };
 
+// Cards marked `hidden: true` are stub solution sites (hidden until they have real content, issue 216).
 const resources = [
   {
     category: 'Guide',
@@ -158,6 +159,7 @@ const resources = [
     title: 'Custom Images',
     desc: 'Hardened golden VM image pipelines using Packer and Azure Image Builder.',
     link: 'https://azurelocal.cloud/azurelocal-custom-images/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -166,6 +168,7 @@ const resources = [
     title: 'VMware to Azure Local Migration',
     desc: 'Runbooks and tooling for migrating VMware vSphere workloads to Azure Local.',
     link: 'https://azurelocal.cloud/azurelocal-vmware-migration/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -174,6 +177,7 @@ const resources = [
     title: 'AKS on Azure Local',
     desc: 'IaC and automation for AKS on Azure Local.',
     link: 'https://azurelocal.cloud/azurelocal-aks/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -182,6 +186,7 @@ const resources = [
     title: 'IoT Operations on Azure Local',
     desc: 'Azure IoT Operations on Azure Local.',
     link: 'https://azurelocal.cloud/azurelocal-iot/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -190,6 +195,7 @@ const resources = [
     title: 'SQL High Availability',
     desc: 'Highly available SQL Server (FCI or AG) on Azure Local.',
     link: 'https://azurelocal.cloud/azurelocal-sql-ha/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -198,6 +204,7 @@ const resources = [
     title: 'Monitoring',
     desc: 'Azure Monitor, Prometheus and Grafana for Azure Local.',
     link: 'https://azurelocal.cloud/azurelocal-monitoring/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -206,6 +213,7 @@ const resources = [
     title: 'BCDR',
     desc: 'Business continuity and disaster recovery for Azure Local.',
     link: 'https://azurelocal.cloud/azurelocal-bcdr/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -214,6 +222,7 @@ const resources = [
     title: 'Cost Management',
     desc: 'Chargeback, showback and cost reporting for Azure Local.',
     link: 'https://azurelocal.cloud/azurelocal-cost/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -222,6 +231,7 @@ const resources = [
     title: 'Governance',
     desc: 'Azure Policy, security baselines, RBAC and CIS automation.',
     link: 'https://azurelocal.cloud/azurelocal-governance/',
+    hidden: true,
     linkLabel: 'Open the site →',
     external: true,
   },
@@ -286,7 +296,7 @@ export default function Resources() {
 
         <div style={sectionStyle}>
           <div style={cardGridStyle}>
-            {resources.map((resource) => (
+            {resources.filter((resource) => !resource.hidden).map((resource) => (
               <div key={resource.title} style={cardStyle}>
                 <span
                   style={{
