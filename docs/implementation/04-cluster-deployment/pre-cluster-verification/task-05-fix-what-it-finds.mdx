@@ -1,0 +1,103 @@
+---
+title: "Task 05: Fix What the Gate Finds"
+sidebar_label: "Task 05: Fix What It Finds"
+sidebar_position: 6
+description: "The failures seen in practice and the check that catches each, the VLAN plan and the switch port checklist, ports found by MAC address, the SBE package, and Fibre Channel zoning."
+category: "Runbook"
+scope: "Pre-cluster verification"
+purpose: "Turn a failed or skipped check into the change that clears it, then run the gate again"
+author: "Azure Local Cloud"
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags: ["azure-local", "pre-cluster-verification", "troubleshooting"]
+status: "Active"
+---
+
+# Task 05: Fix What the Gate Finds
+
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: Clearing a failed or skipped check
+> **PURPOSE**: Map each failure to its remedy, then run the gate again until the verdict is Pass
+> **MASTER REFERENCE**: toolkit `docs/pre-cluster-verification.md`
+
+Every failed result carries its own remedy with the exact command, in `summary.md`. This page adds the context: the failures that Azure's Validate returned in real runs and the check that now catches each, and the areas where people most often need to look further.
+
+After each change, run the gate again ([Task 02](./task-02-run-the-gate.mdx)). A result from before the change does not count.
+
+## Failures Azure returned, and the check that catches each
+
+| Failure | Check |
+|---|---|
+| Validate: Arc integration, mandatory resource provider registration | AZ-004 (run with `-Fix`, or register the provider) |
+| Wrong Azure tenant context | AZ-001, AZ-002 |
+| Active Directory preparation skipped (OU, LCM user) | ID-AD-003, ID-AD-004, ID-AD-005, ID-AD-007. A gate that cannot ask is Skipped and blocks |
+| DNS and Active Directory name resolution, ADWS (TCP 9389) | ID-AD-009, ID-DNS-001, ID-DNS-003 |
+| Cluster validation: RDMA operational on a management intent | NW-002 |
+| Test-Cluster: "Two disks ... cannot be distinguished" (SAN LUNs seen once per path, not claimed) | ST-004, ST-006, ST-007, ST-011 |
+| Environment checker step: SBE not validated with the solution, or an SBE left in `C:\SBE` | ND-004, RD-003 |
+| `RoleAssignmentExists` after a portal attempt, and zombie role assignments | AZ-020, AZ-019 |
+| Another Validate after a failed deployment | AZ-018 (see `-AllowRevalidate` in [Task 02](./task-02-run-the-gate.mdx#validate-after-a-failed-deployment)) |
+| `unsupported-os-version` | ND-003, ND-004 |
+| The local administrator name in Key Vault differs from the file, or is the built-in Administrator | AZ-013, ID-LA-001, ID-LA-003, ID-LA-004 |
+| Storage adapters still carry a VLAN ID, address or gateway from an earlier attempt | NW-014 (see below) |
+
+## Where this guide and Microsoft Learn differ
+
+Learn wins. The gate follows Learn on these points, and some pages in this guide may still say otherwise:
+
+- **Domain join before deployment.** Learn supports it from version 2604 (the deployment user must be in the local Administrators group). The nodes may also stay in a workgroup and be joined during the deployment. ID-AD-010 encodes exactly that; for local identity, ID-LI-004 requires a workgroup. See [Install the Azure Stack HCI operating system manually by using SConfig](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-install-os?view=azloc-2611#configure-the-operating-system-using-sconfig).
+- **KDS root key.** Learn does not list one as a requirement for Azure Local; the gate checks it only because group managed service accounts need one (ID-AD-012, never blocking).
+- **DNS.** Public resolvers are not supported. CNO and VCO host records are required only when the DNS server has no secure dynamic update (ID-DNS-002).
+- **Hybrid Fibre Channel.** Do not zone the HBA WWNs until after the deployment (ST-008, ST-011).
+
+## The VLAN plan and the switch ports
+
+The gate cannot read a switch. It checks the plan inside the file (NW-015) and what it can read on the nodes, and lists what a person must verify on each switch port (NW-016).
+
+- **NW-015** checks that `networking.vlans[]` has no VLAN ID, name or subnet twice and no overlapping subnets; the management subnet belongs to exactly one entry; the management ports agree with it (untagged access means the NIC VLAN must be 0, tagged means the host tags the management VLAN); every storage network uses a distinct VLAN of the plan, not the management VLAN; and the node addresses, the gateway and the infrastructure pool are inside the management subnet.
+- **Compute VLANs** must be allowed on the compute ports. List them in `nodes[].network_adapters[].allowed_vlans` for a trunk port. A tagged compute port without it makes the check **Skipped**, which blocks, never Passed.
+- **NW-016** gives one line per used port that has `switch_port` data: "switch trunk/access config is not readable from here; verify against the switch and port", with the expected mode and VLANs. The same rows are in `report.json` (`switchPortChecklist`) and as a table in `summary.md`. Check each row on the switch and record it in your handover.
+
+### Storage adapters must be bare
+
+The Validate step for storage adapter readiness fails when a storage adapter still has a VLAN ID, a manual or DHCP IPv4 address or a default gateway. NW-014 catches this before Validate. The remedy is the PowerShell the result prints, in the form `Set-NetAdapterAdvancedProperty -Name <adapter> -RegistryKeyword VlanID -RegistryValue 0`, then `Restart-NetAdapter`. Network ATC applies the storage VLANs itself, from `networking.storage.networks[].vlan_id`.
+
+## Ports are found by MAC address
+
+The gate never assumes a port name. NW-013 reads only what the file says for each port (`nodes[].network_adapters[]`: name, MAC, roles, slot), finds the port on the node by its MAC, and shows the file name next to the operating system name.
+
+- The same file port must have the **same OS name on every node**, because Network ATC needs one adapter name per intent adapter on every node.
+- When the names differ, NW-013 fails and the remedy offers two ways out: install the nodes consistently so that the OS names the adapter alike everywhere, or set `nodes[].network_adapters[].os_name_override` for the port (the same value on every node) and run the OS configuration `NicNames` step, which finds each adapter by MAC and renames it. Nothing is renamed without `os_name_override`.
+- A different PCI location than the file says is reported by the OS configuration, never failed by this gate.
+
+## The SBE package
+
+The OEM Solution Builder Extension (SBE) package is treated as a requirement: downloaded, and on a share the automation can read (`hardware.sbe.source_path`), for the first cluster update at the latest. Learn describes the three files of a package (the discovery manifest `SBE_Discovery_<Manufacturer>.xml`, the inventory `SBE_<Manufacturer>_<Family>_<Version>.xml` and the payload `.zip`) in [Update Azure Local by using PowerShell](https://learn.microsoft.com/en-us/azure/azure-local/update/update-via-powershell-23h2?view=azloc-2611#step-3-import-and-rediscover-updates).
+
+| Result | What to do |
+|---|---|
+| SB-001 Failed | Set `hardware.sbe.requirement` to `required`, or to `not_applicable` **with** `not_applicable_reason`; without the reason it fails |
+| SB-002 Skipped or Failed | A share that answers but has no such folder, or refuses the credential, is Failed. A share this host cannot reach is Skipped, because another host may reach it |
+| SB-003 Failed | One of the three files is missing. When a share holds several packages, choose one with `hardware.sbe.family` and `hardware.sbe.version` |
+| SB-004 Failed | The files disagree: names against the discovery entry, a zero size, or a SHA-256 that does not match the manifest |
+| SB-005 Failed | The package family does not list the hardware model of every node. Use the package that does |
+| SB-006 Failed | The package is not validated for the target solution version (`deployment.solution_version`) |
+
+How the package reaches the nodes (`hardware.sbe.delivery`: `winrm_copy`, the default when a package path is set, `node_pull`, or `skip`) is a separate setting and is not checked here. See [Zero-touch provisioning](../../../automation/03-automation-guides/ztp-provisioning.mdx#the-sbe-and-driver-stage).
+
+## Fibre Channel and SAN
+
+- **Do not zone the HBAs before the deployment.** Learn's Fibre Channel prerequisites say so ([Enable external storage](https://learn.microsoft.com/en-us/azure/azure-local/deploy/enable-external-storage?view=azloc-2611)). ST-008 and ST-011 report it. Workarounds: let MPIO claim the array first, or disable the HBA for the deployment window.
+- **ST-006** follows OS configuration: the array must be multipathed (`Get-MPIOAvailableHW`), registered with the Microsoft DSM, and listed in MPIO's own supported device list.
+- **ST-004** fails when a LUN is visible more than once, which is the cause of the Test-Cluster "Two disks ... cannot be distinguished" failure.
+
+## Outbound endpoints
+
+AZ-023, NW-005 and ID-DNS-003 read one list of endpoints taken from Learn's [Firewall requirements for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611). The region is substituted exactly where Learn shows it. A host that does not resolve is Failed only when it is in that list. Wildcards cannot be tested and the result names them as not tested. Revocation list hosts on port 80, and entries Learn marks as conditional, are Warnings.
+
+## Next
+
+Run the gate until the verdict is Pass, then continue to [Phase 05: Cluster Deployment](../phase-05-cluster-deployment/index.mdx).
