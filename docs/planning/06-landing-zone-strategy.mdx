@@ -2,15 +2,15 @@
 title: "Landing Zone Strategy"
 sidebar_label: "Landing Zone Strategy"
 sidebar_position: 7
-description: "Choose the appropriate Azure Landing Zone deployment model for your deployment requirements"
+description: "What an Azure landing zone is, what Azure Local puts in it, and how to choose: use an existing one, Simplified, or Full CAF"
 ---
 
 # Landing Zone Strategy
 
-[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
+[![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
 
-> **DOCUMENT CATEGORY**: Runbook 
+> **DOCUMENT CATEGORY**: Reference
 > **SCOPE**: Azure Landing Zone deployment models 
 > **PURPOSE**: Choose appropriate landing zone architecture 
 > **MASTER REFERENCE**: [Microsoft CAF Landing Zones](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/landing-zone/)
@@ -19,239 +19,183 @@ description: "Choose the appropriate Azure Landing Zone deployment model for you
 
 ---
 
-During the planning phase, a critical decision must be made regarding the Azure Landing Zone deployment model. This decision impacts governance structure, subscription organization, cost, and complexity.
+A **landing zone** is the part of Azure that your Azure Local instance lands in: the subscription, resource groups, access control (RBAC), policy, and shared services it depends on. Microsoft defines an Azure landing zone as a flexible architecture for governing, securing, and scaling a multi-subscription Azure environment, made of a **platform landing zone** (the shared foundation: management group hierarchy and central resources) and **workload landing zones** (where a workload runs within the platform's guardrails). An Azure Local instance is a workload, so it lands in a workload landing zone. (Source: Microsoft Learn, "What is an Azure landing zone?")
 
-## Overview
+This page helps you decide, during planning, which of three routes to take. The decision changes how many subscriptions and management groups you build, who needs which permissions, and how long Part 2 takes.
 
-Azure Local supports two deployment models for Azure Landing Zones:
+## What Azure Local needs in Azure
 
-| Aspect | Full CAF/WAF Deployment | Simplified Deployment |
-|--------|-------------------------|----------------------|
-| **Management Groups** | Complete hierarchy per CAF Enterprise-Scale | Single Azure Local Cloud management group |
-| **Subscriptions** | Dedicated subscription per landing zone | Single Azure subscription |
-| **Resource Groups** | Standard RGs per subscription | RGs organized by landing zone pattern |
-| **Governance** | MG-level policies with inheritance | RG-level policies |
-| **Complexity** | Higher | Lower |
-| **Cost** | Higher (multiple subscriptions) | Lower (single subscription) |
+Azure Local is managed from Azure through Azure Arc, so every instance needs the following in Azure before deployment:
 
-## Deployment Models
+| Need | What it is | Why |
+|------|-----------|-----|
+| **Subscription** | An Azure subscription of any type you can deploy into. You need Contributor and User Access Administrator on it | The subscription registers the instance. After you deploy, the only way to change the subscription is to redeploy |
+| **Resource group** | The group the machines register into and the instance deploys to. Note its name and the subscription | The Arc machines, the Azure Local resource, the resource bridge, the custom location, and the Key Vault are created there. Azure Local VMs cannot be moved to another resource group after creation, so plan this up front |
+| **Permissions (RBAC)** | Roles for the person who deploys, on the resource group, for example Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, and Storage Account Contributor | Registration and deployment fail without them |
+| **Resource providers** | Registered on the subscription, for example Microsoft.HybridCompute, Microsoft.AzureStackHCI, and Microsoft.Insights | Required to register and deploy |
+| **Key Vault** | Stores secrets, local admin credentials, and BitLocker recovery keys for the instance | Required. Public network access must be allowed at least until deployment finishes |
+| **Witness storage** | A storage account for the cloud witness of a two-node instance. A storage account cannot be shared between systems in this release | Required for two nodes |
+| **Arc gateway (optional)** | An Azure resource that reduces the outbound endpoints you open. Create it in the same subscription you deploy to | Optional. Each subscription has a limit of five Arc gateway resources. See [Outbound connectivity](./12-outbound-connectivity-and-firewall.mdx) |
+| **Policy, monitoring, budgets** | Azure Policy, a Log Analytics workspace, and Cost Management budgets | Your organization's governance |
 
-### Full CAF/WAF Deployment
+(Sources: Microsoft Learn, "Review deployment prerequisites for Azure Local", "Assign required permissions for Azure Local deployment", "About Azure Arc gateway for Azure Local", "Simplify network configuration requirements with Azure Arc Gateway", and "System requirements for Azure Local".)
 
-The Full CAF/WAF deployment follows Microsoft's Cloud Adoption Framework and Well-Architected Framework guidelines for enterprise-scale landing zones.
+A landing zone is how you provide these in a consistent, governed way. The decision on this page is how much of that structure you build yourself.
 
-#### When to Use
+## The three routes
 
-- **Enterprise environments** with strict governance and compliance requirements
-- **Multi-environment production** deployments (dev, test, staging, prod, DR)
-- **Large organizations** requiring clear separation of duties
-- **Regulated industries** (healthcare, finance, government) requiring audit trails
-- **Multi-team environments** where different teams manage different landing zones
-- **Long-term strategic deployments** planned for growth
+| Aspect | Use an existing landing zone | Simplified | Full CAF |
+|--------|------------------------------|------------|----------|
+| **Use when** | Your organization already has Azure landing zones and a platform team | A proof of concept, lab, or small organization with one team | An enterprise with strict governance, several teams, or growth planned |
+| **What you build** | Almost nothing: request a subscription (or resource group) from the platform team and check it against the list above | One management group, one subscription, and one resource group | The full management group hierarchy, platform subscriptions (identity, connectivity, management, security), and a subscription per Azure Local workload |
+| **Governance** | Inherited from the platform's management groups and policy | Policy and RBAC at the resource group (or the one management group) | Policy inheritance and RBAC boundaries at management group level |
+| **Effort** | Lowest, but depends on how fast the platform team responds | Low | Highest |
 
-#### Architecture
+Subscriptions themselves cost nothing. Charges come from the resources in them (Microsoft Learn, "What is a cloud subscription?"). More subscriptions add management work, not a subscription fee.
 
-```
-Tenant Root
-├── cmp-prod-root (Azure Local Cloud CMP Root)
-│ ├── cmp-platform-prod (Platform Services)
-│ │ ├── cmp-platform-management-prod (Management)
-│ │ ├── cmp-platform-connectivity-prod (Connectivity)
-│ │ ├── cmp-platform-identity-prod (Identity)
-│ │ └── cmp-platform-security-prod (Security)
-│ ├── cmp-landing-zones-prod (Landing Zones)
-│ │ ├── cmp-lz-online-prod (Online Workloads)
-│ │ └── cmp-lz-corp-prod (Corporate Workloads)
-│ ├── cmp-sandbox-prod (Sandbox)
-│ └── cmp-decommissioned-prod (Decommissioned)
-```
+### Route 1: Use an existing landing zone
 
-**Subscriptions**:
-- `sub-Azure Local Cloud-management` - Management services
-- `sub-Azure Local Cloud-connectivity` - Network connectivity
-- `sub-Azure Local Cloud-identity` - Identity services
-- `sub-Azure Local Cloud-security` - Security services
-- `sub-Azure Local Cloud-azurelocal-{site}` - Azure Local per site
+This is the common case in an established organization. You do not build a hierarchy. Instead:
 
-#### Benefits
+1. Ask the platform team for a subscription in the right management group (often the Local or Corp workload landing zone). The Microsoft landing zone reference architecture includes an Azure Local clusters workload landing zone under the Local management group.
+2. Confirm in writing what the platform already provides (policy, networking, Key Vault, monitoring) and what you must create in your own resource group.
+3. Check that policy does not block what Azure Local needs: the required resource providers, public network access on the deployment Key Vault, and the storage account for the witness.
+4. Record the subscription, resource group, and region in `infrastructure.yml` (see [Record the decision](#record-the-decision)). Skip the landing zone tasks in Part 2 that build what already exists, and do the resource group, RBAC, and Azure Local specific tasks.
 
-- ✅ Maximum governance and policy control
-- ✅ Clear RBAC boundaries at management group level
-- ✅ Cost allocation per subscription
-- ✅ Isolated blast radius for changes
-- ✅ Follows Microsoft best practices exactly
+### Route 2: Simplified
 
-#### Considerations
+The Simplified route gives you the minimum structure with good practice: a management group for your organization, one subscription, and **one** resource group for the Azure Local instance.
 
-- ⚠️ Higher complexity to set up and maintain
-- ⚠️ Requires EA/MCA enrollment for subscription creation
-- ⚠️ More Azure AD permissions required
-- ⚠️ Longer initial deployment time
-
----
-
-### Simplified Deployment
-
-The Simplified deployment provides a streamlined structure for smaller deployments, POCs, or cost-conscious scenarios while still maintaining organizational best practices.
-
-#### When to Use
-
-- **Proof of Concept (POC)** deployments
-- **Azure Local Cloud labs and demos**
-- **Smaller organizations** with limited Azure footprint
-- **Cost-conscious deployments** minimizing subscription overhead
-- **Quick-start scenarios** requiring rapid deployment
-- **Single-team environments** where one team manages all resources
-
-#### Architecture
-
-```
-Tenant Root
-├── cmp-Azure Local Cloud (Azure Local Cloud Management Group)
-│ └── Single subscription containing all resources
-│ ├── rg-platform-management-{env}-{region}
-│ ├── rg-platform-connectivity-{env}-{region}
-│ ├── rg-platform-identity-{env}-{region}
-│ ├── rg-platform-security-{env}-{region}
-│ ├── rg-lz-azlocal-{env}-{region}-001
-│ ├── rg-lz-azlocal-{env}-{region}-compute
-│ ├── rg-lz-azlocal-{env}-{region}-network
-│ └── rg-lz-azlocal-{env}-{region}-storage
+```text
+Tenant root group
+└── <org> management group
+    └── <org> Azure Local subscription
+        └── Resource group for the instance (holds the Arc machines, the Azure Local resource, the resource bridge, the custom location, the Key Vault, and the witness storage account)
 ```
 
-**Subscriptions**:
-- `sub-Azure Local Cloud-azurelocal-{site}` - Single subscription for all resources
+Use it for proofs of concept, labs, small organizations, and single-team environments. Limits: RBAC and policy are coarser, there is less isolation between environments, and moving to Full later means moving resources. The Simplified tasks in Part 2 create a single resource group for everything the instance needs ([Simplified deployment](../implementation/02-azure-foundation/phase-01-landing-zones/simplified-deployment/index.mdx)).
 
-#### Benefits
+### Route 3: Full CAF
 
-- ✅ Faster deployment
-- ✅ Lower complexity
-- ✅ Single subscription cost tracking
-- ✅ Minimal Azure AD permissions required
-- ✅ Easier to manage for small teams
+The Full route follows the Cloud Adoption Framework Azure landing zone reference architecture: a management group hierarchy (root, platform, landing zones, sandbox, decommissioned), platform subscriptions for identity, connectivity, management, and security, and a workload subscription for Azure Local.
 
-#### Considerations
+```text
+Tenant root group
+└── <org> root
+    ├── Platform
+    │   ├── Identity
+    │   ├── Connectivity
+    │   ├── Management
+    │   └── Security
+    ├── Landing zones   (the Azure Local workload subscription goes here)
+    ├── Sandbox
+    └── Decommissioned
+```
 
-- ⚠️ Less granular RBAC (resource group level only)
-- ⚠️ Single subscription limits apply
-- ⚠️ Less isolation between environments
-- ⚠️ May require migration to Full deployment later
+Use it for enterprises, regulated industries, multi-team environments, and long-term deployments. Costs are setup time and permissions: you need access at the tenant root to create management groups, and creating subscriptions depends on your billing agreement (Microsoft Learn describes separate steps for Enterprise Agreement, Microsoft Customer Agreement, and partner subscriptions). See [Full deployment](../implementation/02-azure-foundation/phase-01-landing-zones/full-deployment/index.mdx).
 
----
+Microsoft's accelerators can deploy the platform landing zone for you. Compare their output with the tasks in Part 2 before you rely on them.
 
-## Decision Matrix
+### Names
 
-Use this matrix to determine the appropriate deployment model:
+Do not paste a name from an example into your tenant. Management group IDs cannot be changed after creation, and names must follow Azure's character rules (a management group ID cannot contain spaces). Choose an organization prefix once and use it everywhere. The naming rules and the prefix pattern are in [Naming Standards](./01-naming-standards.mdx#management-groups); the examples above use `<org>` as a placeholder.
 
-| Requirement | Full CAF/WAF | Simplified |
-|-------------|:------------:|:---------:|
-| Enterprise environment with existing Azure governance | ✅ | ❌ |
-| POC or lab environment | ❌ | ✅ |
-| Regulatory compliance requirements (SOX, HIPAA, etc.) | ✅ | ⚠️ |
-| Multi-team management | ✅ | ❌ |
-| Single team/operator | ⚠️ | ✅ |
-| Budget constraints | ❌ | ✅ |
-| Future growth expected | ✅ | ⚠️ |
-| Quick deployment timeline | ❌ | ✅ |
-| Existing EA/MCA enrollment | ✅ | ⚠️ |
-| First Azure Local deployment | ⚠️ | ✅ |
+## Decision matrix
 
-**Legend**: ✅ Recommended | ⚠️ Possible with limitations | ❌ Not recommended
+| Question | Existing landing zone | Simplified | Full CAF |
+|----------|:---------------------:|:----------:|:--------:|
+| Does your organization already run Azure landing zones? | Yes | No | No, and you need them |
+| POC or lab? | | Yes | |
+| Regulatory requirements that need separate platform subscriptions? | If the platform already meets them | Limited | Yes |
+| More than one team manages Azure? | Yes (the platform team) | No | Yes |
+| Expect to add many sites or workloads? | Yes | Limited | Yes |
+| Need to deliver quickly with little Azure permission? | Fastest, if the platform team supports it | Fast | Slower |
 
----
+## Discovery questions
 
-## Discovery Questions
+Ask these in the discovery workshops ([Discovery Sessions](./discovery-sessions/index.mdx)):
 
-During discovery workshops, ask these questions to determine the appropriate model:
+**Governance and compliance**
 
-### Governance and Compliance
-
-1. Are there existing Azure governance policies?
-2. Are there regulatory compliance requirements (SOX, HIPAA, FedRAMP)?
-3. Are audit trails required at the subscription level?
+1. Does the organization already have Azure landing zones, management groups, and policy?
+2. Are there regulatory requirements (for example SOX, HIPAA, FedRAMP)?
+3. Are audit trails required at subscription level?
 4. Are there data residency or sovereignty requirements?
 
-### Organization and Teams
+**Organization and teams**
 
-5. How many teams will manage Azure resources?
-6. Is there a dedicated platform/infrastructure team?
-7. Is separation of duties required?
-8. Will different business units have different access requirements?
+5. Who is the platform team, and can they give you a subscription?
+6. How many teams will manage Azure resources? Is separation of duties required?
 
-### Scale and Growth
+**Scale and growth**
 
-9. How many Azure Local sites are planned (now and future)?
-10. Is this a POC that will become production?
-11. What is the expected timeline for growth?
-12. Will additional workloads be deployed to Azure?
+7. How many Azure Local sites are planned, now and later?
+8. Will a proof of concept become production?
 
-### Cost and Resources
+**Billing and permissions**
 
-13. Is there an Enterprise Agreement or MCA?
-14. Is there a preference for simplified billing?
-15. What is the deployment timeline?
-16. Are there constraints on initial setup complexity?
+9. What type of billing agreement applies (Enterprise Agreement, Microsoft Customer Agreement, partner)?
+10. Who can create subscriptions and management groups, and how long does a request take?
 
----
+## Record the decision
 
-## Documentation Checklist
-
-Before proceeding to [Phase 03: Landing Zones](../implementation/02-azure-foundation/phase-01-landing-zones/), document the following:
-
-- [ ] **Deployment Model Selected**: Full CAF/WAF or Simplified
-- [ ] **Justification**: Business and technical reasons for selection
-- [ ] **Stakeholder Approval**: Stakeholder sign-off
-- [ ] **Future Considerations**: Plan for migration if starting with Simplified
-
-### Decision Record Template
+Write the decision down before you start Part 2.
 
 ```markdown
 ## Landing Zone Strategy Decision
 
-**Organization**: [Organization Name]
+**Organization**: [Organization name]
 **Date**: [Date]
-**Decided By**: [Names]
+**Decided by**: [Names]
 
-### Selected Model
-[ ] Full CAF/WAF Deployment
-[ ] Simplified Deployment
+### Selected route
+[ ] Use an existing landing zone
+[ ] Simplified
+[ ] Full CAF
 
 ### Justification
-[Document the reasons for selecting this model]
+[Reasons for this route]
 
-### Key Factors
+### Key factors
 - Governance requirements: [Low/Medium/High]
-- Team structure: [Single team/Multiple teams]
+- Team structure: [Single team/Multiple teams/Platform team]
 - Compliance requirements: [None/SOX/HIPAA/Other]
-- Growth expectations: [Stable/Moderate growth/Rapid growth]
-- Timeline constraints: [Flexible/Fixed deadline]
+- Growth expectations: [Stable/Moderate/Rapid]
 
-### Future Considerations
-[Document any plans to migrate from Simplified to Full if applicable]
+### Future considerations
+[Plan to move from Simplified to Full, if any]
 
 ### Approval
 - [ ] IT stakeholder
-- [ ] Azure Local Cloud Solution Architect
-- [ ] Azure Local Cloud Project Manager
+- [ ] Solution architect
+- [ ] Project manager
 ```
 
----
+### Record it in infrastructure.yml
 
-## Next Steps
+`infrastructure.yml` has no key that stores the route by name. The route shows in which keys you fill. Every key is described in the toolkit's variables reference.
 
-After the landing zone strategy is determined:
+| Key | Existing landing zone | Simplified | Full CAF |
+|-----|-----------------------|------------|----------|
+| `azure.subscription_id` | The subscription the platform team gave you | Your one subscription | The Azure Local workload subscription |
+| `azure.resource_group` | Your resource group in that subscription | The one resource group | The instance resource group |
+| `azure.location` | The region of the instance | Same | Same |
+| `landing_zone.management_groups[]` | Leave empty (the platform exists) | One root entry | The full hierarchy, with `name`, `display_name`, `parent`, and `role` |
+| `landing_zone.subscriptions[]` | Leave empty | Optional | One entry per subscription, with `name`, `id`, `role`, and `management_group` |
+| `landing_zone.resource_groups[]` | Leave empty | Leave empty (the script creates the one resource group from `azure.resource_group`) | One entry per group, with `name`, `subscription`, `location`, and `purpose` |
 
-1. **Document the decision** using the template above
-2. **Update infrastructure.yml** with the selected model
-3. **Proceed to Phase 03: Landing Zones** and follow the appropriate deployment path:
- - [Full CAF/WAF Deployment](../implementation/02-azure-foundation/phase-01-landing-zones/full-deployment/)
- - [Simplified Deployment](../implementation/02-azure-foundation/phase-01-landing-zones/simplified-deployment/)
+## Next steps
 
----
+1. Record the decision with the template above.
+2. Update `infrastructure.yml` as shown.
+3. Continue to [Part 2, Phase 01: Landing Zones](../implementation/02-azure-foundation/phase-01-landing-zones/index.mdx) and follow your route:
+   - [Full deployment](../implementation/02-azure-foundation/phase-01-landing-zones/full-deployment/index.mdx)
+   - [Simplified deployment](../implementation/02-azure-foundation/phase-01-landing-zones/simplified-deployment/index.mdx)
 
-## Related Documentation
+## Related documentation
 
-- [Naming Standards - Management Groups](./01-naming-standards#management-groups)
-- Discovery Sessions - Requirements Workshops
-- [Phase 03: Landing Zones](../implementation/02-azure-foundation/phase-01-landing-zones/)
-- [Microsoft CAF Landing Zones](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/landing-zone/)
+- [Naming Standards: management groups](./01-naming-standards.mdx#management-groups)
+- [Discovery Sessions](./discovery-sessions/index.mdx)
+- [Part 2, Phase 01: Landing Zones](../implementation/02-azure-foundation/phase-01-landing-zones/index.mdx)
+- [Microsoft Learn: What is an Azure landing zone?](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/landing-zone/)
+- [Microsoft Learn: Review deployment prerequisites for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prerequisites)

@@ -5,6 +5,9 @@ sidebar_position: 7
 description: "Hardware specifications and requirements for Azure Local clusters"
 ---
 
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
 # Hardware Requirements
 
 [![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
@@ -21,30 +24,39 @@ description: "Hardware specifications and requirements for Azure Local clusters"
 
 ## Overview
 
-This document defines hardware requirements and specifications for Azure Local cluster deployments. It covers:
+This page defines hardware requirements for Azure Local cluster deployments. It is vendor-neutral: it applies to any hardware in the Azure Local catalog. Vendor-specific detail sits in tabs. It covers:
 
-- **Supported Hardware Platforms** - Dell integrated systems and validated nodes
-- **Minimum Requirements** - CPU, memory, storage, and network specifications
-- **Firmware Baselines** - Required BIOS, iDRAC, NIC, and controller versions
-- **Hardware Discovery** - Automated inventory collection via iDRAC Redfish API
-- **Node Inventory Worksheets** - Per-site hardware documentation
+- **Supported hardware** - how to pick hardware from the Azure Local catalog
+- **Minimum requirements** - CPU, memory, storage, network, and GPU
+- **Firmware baselines** - BIOS, BMC, NIC, and controller versions, and the Solution Builder Extension (SBE)
+- **Hardware discovery** - inventory collection through the BMC Redfish API
+- **Node inventory worksheets** - per-site hardware documentation
 
-:::tip Azure Local Cloud Standard
-Azure Local Cloud deploys Dell AX-series integrated systems for Azure Local. All hardware must meet Microsoft Azure Local certification requirements.
+:::tip Use catalog hardware
+Microsoft Support may only be provided for Azure Local running on hardware in the [Azure Local catalog](https://aka.ms/azurelocalcatalog). Choose hardware from the catalog and record the exact model, firmware, and SBE version you plan to run.
 :::
 
 ---
 
 ## Supported Hardware Platforms
 
-### Dell Integrated Systems (AX-Series)
+Azure Local runs only on validated hardware from Microsoft's OEM partners. The catalog lists three categories:
 
-Dell AX-series nodes are purpose-built for Azure Local with pre-validated configurations:
+| Category | What it is | Firmware and driver servicing |
+|----------|-----------|-------------------------------|
+| **Premier Solution** | Turnkey solution built with the OEM, with the highest level of integration and validation | Applied automatically through the Azure Local update process |
+| **Integrated System** | Validated hardware delivered preinstalled and preconfigured | Manual updates; use the OEM Solution Builder Extension (SBE) package where the model supports it |
+| **Validated Node** | Validated server hardware that may come preinstalled | A driver and firmware check, or side-loading of update packages, per the OEM's guidance. An SBE may not exist for the model |
 
-| Model | CPU | Max RAM | Storage | Network | Use Case |
-|-------|-----|---------|---------|---------|----------|
-| **Dell AX-760** | Intel Xeon Scalable 5th Gen | 4TB | NVMe + SSD | 4x 100GbE | General purpose |
-| **Dell AX-770** | Intel Xeon Scalable 5th Gen | 4TB | NVMe + SSD | 4x 100GbE | High-performance |
+Browse the [Azure Local catalog](https://aka.ms/azurelocalcatalog) and filter by vendor, solution category, GPU support, and capability. Vendors in the catalog include Dell, Lenovo, HPE, DataON, Supermicro, and others. Model numbers change often, so this page does not list models. Take the model from the catalog entry and your vendor's Azure Local configuration guide.
+
+Decide these before you order:
+
+- All machines in an instance must match: model, manufacturer, processor type, network adapters, and the number and type of drives.
+- Whether you need GPUs (see [GPUs](#gpus)).
+- Whether you want the [simplified machine provisioning](#simplified-provisioning-hardware) preview, which supports only some models.
+
+(Sources: Microsoft Learn, "System requirements for Azure Local", "Infrastructure resiliency for Azure Local", and "Solution Builder Extension updates for your Azure Local".)
 
 ---
 
@@ -68,7 +80,37 @@ Maximums: 512 logical processors per host, 24 TB RAM per host, and 2,048 virtual
 
 **Link speed.** A link runs at the lower of the adapter speed and the switch port speed. A 25 GbE adapter cabled to a 10 GbE SFP+ switch port runs at 10 Gbps, so size and record the storage and management bandwidth at the speed the switch port gives, not the speed the adapter is capable of. Every machine must run the same speed per intent (from 2611 a mismatch is a critical validation error).
 
-**GPUs.** Decide the assignment model before you order. A GPU is either assigned whole to one VM (**DDA**) or split between VMs (**GPU-P**, which needs the NVIDIA vGPU license), never both; the GPUs must be the same model on every machine; and AKS enabled by Azure Arc supports DDA only. See [GPUs in the Discovery Checklist](./02-discovery-checklist.mdx) and the guide's [Task 12: Prepare GPUs](../implementation/04-cluster-deployment/phase-06-post-deployment/task-12-prepare-gpus.mdx).
+:::note Planning example: 25G adapters on 10G switches
+The adapters in a planning example can be 25 GbE capable while the top-of-rack switch ports are 10 GbE SFP+. The links then run at 10 Gbps, so plan bandwidth, RDMA, and cabling labels at 10G. Record both numbers in the inventory: the adapter's capability and the speed the switch port gives. If you want 25G, the switch ports must be 25G (or a QSFP28 breakout where the switch supports it).
+:::
+
+### GPUs
+
+GPUs are optional. Decide the assignment model before you order:
+
+- **DDA** (Discrete Device Assignment) gives a whole physical GPU to one VM.
+- **GPU-P** (GPU partitioning) splits one GPU between VMs. For NVIDIA GPUs it needs the NVIDIA vGPU software driver on each host and each VM that uses it, plus NVIDIA licensing.
+
+Requirements from Microsoft Learn ("Prepare GPUs for Azure Local"):
+
+1. The system must be an Azure Local solution with GPU support. Browse the [catalog with the GPU filter](https://azurestackhcisolutions.azure.microsoft.com/#/catalog?gpuSupport=GPU_P&gpuSupport=DDA).
+2. The GPU configuration must be homogeneous: the same make and model of GPU on every machine.
+3. For GPU-P, virtualization support and SR-IOV must be enabled in each machine's BIOS.
+4. GPU model support differs by assignment type and workload type. For example, the NVIDIA T4 supports DDA but not GPU-P, and AKS enabled by Azure Arc does not currently support GPU partitions. Check the support table on the Learn page for your model.
+5. GPU memory of up to 192 GB per machine is supported.
+
+See [GPUs in the Discovery Checklist](./02-discovery-checklist.mdx) and the guide's [Task 12: Prepare GPUs](../implementation/04-cluster-deployment/phase-06-post-deployment/task-12-prepare-gpus.mdx).
+
+### Simplified provisioning hardware
+
+[Simplified machine provisioning](../implementation/04-cluster-deployment/phase-02-os-installation/simplified-provisioning/index.mdx) is a preview feature. Per Microsoft Learn ("Install the operating system and register Azure Local machines by using simplified machine provisioning (preview)"), the hardware prerequisites are:
+
+- A Microsoft-validated SKU. The Learn page lists Lenovo ThinkAgile MX650 V3 and MX650 V4, HPE ProLiant DL360 Gen11, and Dell AX-750 and AX-650.
+- A USB port on each machine.
+- A Windows 11 computer with a reliable internet connection and a USB port.
+- A USB flash drive with at least 8 GB of space.
+
+Check the Learn page for changes before you order, because the preview list can change.
 
 :::note Verified against Microsoft Learn (November 2026, view azloc-2610)
 See [System requirements for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/concepts/system-requirements-23h2?view=azloc-2611). The 16 core and 128 GB figures used by the validation script below are the Cloud Standard baseline, not Microsoft requirements. Machines that cannot meet the memory and ECC requirement can use a [virtual deployment](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-virtual?view=azloc-2611) for testing.
@@ -96,7 +138,7 @@ Use [Surveyor](https://azurelocal.cloud/azurelocal-surveyor/) to model S2D capac
 
 | Interface | Speed | RDMA | Purpose |
 |-----------|-------|------|---------|
-| **Management** | 1 GbE or 10 GbE | No | Cluster management, iDRAC |
+| **Management** | 1 GbE or 10 GbE | No | Cluster management, BMC |
 | **Storage** | 25 GbE or 100 GbE (10 Gb is the minimum for RDMA) | **Required** for S2D storage traffic (RoCEv2 or iWARP) | Storage Spaces Direct (S2D). Disaggregated SAN deployments have no RDMA storage intent |
 | **Compute/VM** | 25 GbE or 100 GbE | No (guest RDMA is not supported) | VM traffic, SDN |
 
@@ -110,26 +152,57 @@ RDMA adapters only work with adapters that use the same RDMA protocol, InfiniBan
 
 ## Firmware Baseline Requirements
 
-### Azure Local Cloud Standard Firmware Versions
+Azure Local needs BIOS, BMC, NIC, and storage controller firmware and drivers that your OEM has validated for the Azure Local version you run. Do not pick versions yourself. Take them from the OEM's compatibility matrix for the solution version, and follow the OEM's installation steps. (Source: Microsoft Learn, "System requirements for Azure Local", Manage drivers and firmware.)
 
-| Component | Minimum Version | Target Version | Notes |
-|-----------|-----------------|----------------|-------|
-| **Dell BIOS** | 2.0.0 | Latest stable | Check Dell support matrix |
-| **iDRAC Firmware** | 7.0.0 | Latest stable | iDRAC 9 required |
-| **NIC Firmware** | Varies by model | Latest validated | Check Azure Local catalog |
-| **RAID Controller** | Varies by model | Latest stable | PERC/HBA firmware |
-| **Dell SBE Package** | 4.2.2512 | 4.2.2512.1616+ | Solution Builder Extension. **The package is a requirement**: download it before you start (see [the SBE package](../implementation/04-prerequisites-and-assumptions.mdx#sbe-package)). Only the build-time side-load is opt-in |
+| Component | Baseline | Where to get it |
+|-----------|----------|-----------------|
+| **BIOS** | The version in the OEM matrix for your model and Azure Local version | OEM support site or SBE package |
+| **BMC firmware** | Latest validated by the OEM. The BMC must support the Redfish API | OEM support site or SBE package |
+| **NIC firmware and driver** | Qualified for the traffic type each adapter carries. Inbox drivers are not supported | OEM matrix, Azure Local catalog, Windows Server Catalog |
+| **Storage controller or HBA** | Latest validated by the OEM | OEM matrix |
+| **Solution Builder Extension (SBE)** | The package version matching your node model and the Azure Local solution version | OEM. **The package is a requirement**: download it before you start (see [the SBE package](../implementation/04-prerequisites-and-assumptions.mdx#sbe-package)). Only the build-time side-load is opt-in |
 
-### Dell Gold Image
+The SBE carries vendor firmware and driver updates through the Azure Local update process. A model may have no SBE if it was added to the catalog before Azure Local 2311.2 or was bought as a Validated Node, so confirm with your vendor. (Source: Microsoft Learn, "Solution Builder Extension updates for your Azure Local".)
 
-Azure Local Cloud standard Dell Gold Image specifications:
+### Vendor details
 
-| Component | Version | Notes |
-|-----------|---------|-------|
-| **Windows Server Build** | 2510 | Azure Local OS (value from earlier engagements; the 2611 release runs OS build 26100.33822, so confirm the gold image for the 2611 media with Dell) |
-| **SBE Version** | 4.2.2512.1616 | Dell Solution Builder Extension |
-| **Dell Solution Version** | 12.2510.0.3165 | Integrated solution package |
-| **Azure Local Build** | 2601 | Running version after Arc registration (earlier engagement value; the latest release is 12.2611.1004.9, see [Releases and Support Lifecycle](./08-release-and-support-lifecycle.mdx)) |
+The BMC is the out-of-band management controller. Its name depends on the vendor.
+
+<Tabs>
+<TabItem value="dell" label="Dell" default>
+
+- BMC: iDRAC (iDRAC 9 or later for the discovery script in this guide).
+- Firmware and drivers: the Dell SBE package and the Dell support matrix for your AX-series model.
+- Values from earlier engagements, kept as examples only. Confirm each against the current Dell matrix before you use it:
+
+| Item | Earlier engagement value |
+|------|--------------------------|
+| Dell SBE package | 4.2.2512, target 4.2.2512.1616 or later |
+| Dell solution version | 12.2510.0.3165 |
+| Gold image OS and Azure Local build | 2510 and 2601. The latest release is now newer: see [Releases and Support Lifecycle](./08-release-and-support-lifecycle.mdx), and confirm the gold image for current media with Dell |
+
+</TabItem>
+<TabItem value="lenovo" label="Lenovo">
+
+- BMC: Lenovo XClarity Controller (XCC).
+- Firmware and drivers: the ThinkAgile MX SBE for models that have one. Learn lists the ThinkAgile MX Premier and Standard families as SBE-based. For other Lenovo Integrated Systems and Validated Nodes, Learn points to the Lenovo XClarity Integrator for Windows Admin Center.
+- Take the matrix and versions from Lenovo's ThinkAgile MX documentation.
+
+</TabItem>
+<TabItem value="hpe" label="HPE">
+
+- BMC: HPE iLO.
+- Firmware and drivers: follow HPE's Azure Local documentation and the SBE or validated bundle for your model.
+- Take the matrix and versions from HPE.
+
+</TabItem>
+<TabItem value="other" label="Other vendors">
+
+- BMC and tooling vary. DataON, for example, uses an SBE for some models and its MUST tooling for others (Learn, "Solution Builder Extension updates for your Azure Local").
+- Ask the vendor for the BIOS, BMC, firmware, and driver matrix for your model and Azure Local version, and for the SBE or equivalent process.
+
+</TabItem>
+</Tabs>
 
 ### Firmware Validation
 
@@ -152,7 +225,7 @@ foreach ($server in $discovery.servers.PSObject.Properties.Value) {
 
 ### Overview
 
-Hardware discovery automates collection of Dell server specifications via iDRAC Redfish API, enabling:
+Hardware discovery automates collection of server specifications through the BMC Redfish API (iDRAC, XClarity Controller, or iLO), enabling:
 
 - **Accurate hardware inventory** for deployment planning
 - **Validation** that hardware meets Azure Local requirements
@@ -164,12 +237,12 @@ Hardware discovery automates collection of Dell server specifications via iDRAC 
 
 ### Prerequisites
 
-**iDRAC Access Requirements:**
-- iDRAC 9 or later with Redfish API enabled
-- Network connectivity to iDRAC management interface (HTTPS/443)
-- iDRAC administrator credentials
+**BMC access requirements:**
+- A BMC with the Redfish API enabled (the script in this guide is written and tested against Dell iDRAC 9 or later)
+- Network connectivity to the BMC management interface (HTTPS/443)
+- BMC administrator credentials
 
-**Verify iDRAC Accessibility:**
+**Verify BMC accessibility:**
 ```powershell
 # Test network connectivity
 Test-NetConnection -ComputerName "10.10.10.11" -Port 443
@@ -187,11 +260,11 @@ Invoke-RestMethod -Uri "https://10.10.10.11/redfish/v1/" -SkipCertificateCheck
 | **Memory** | Total capacity, DIMM count, speed, type |
 | **Storage** | NVMe/SSD/HDD count, capacity, controller firmware |
 | **Network** | Adapter model, MAC addresses, firmware version |
-| **Firmware** | BIOS, iDRAC, NIC, controller versions |
+| **Firmware** | BIOS, BMC, NIC, controller versions |
 
 ### Running Discovery
 
-**All servers** (the iDRAC address of each server comes from `nodes[].bmc.ip_address` in `infrastructure.yml`):
+**All servers** (the BMC address of each server comes from `nodes[].bmc.ip_address` in `infrastructure.yml`):
 ```powershell
 cd C:\git\azurelocal-toolkit
 
@@ -225,7 +298,7 @@ After discovery, validate hardware meets Azure Local requirements:
 |-------|-------|
 | **Site Name/ID** | `________________________` |
 | **Number of Nodes** | ☐ 2 ☐ 3 ☐ 4 ☐ 8 ☐ 16 |
-| **Node Model** | `________________________` (e.g., Dell AX-7525) |
+| **Node Model** | `________________________` (from the Azure Local catalog) |
 | **Cluster Configuration** | ☐ 2-node ☐ 3-node ☐ 4+ node |
 
 ### Node Details
@@ -236,8 +309,8 @@ Complete for each node in the cluster:
 
 | Field | Value |
 |-------|-------|
-| **Hostname** | `________________________` (e.g., CONAX01) |
-| **Service Tag** | `________________________` |
+| **Hostname** | `________________________` (per the [naming standards](./01-naming-standards.mdx)) |
+| **Service Tag or serial number** | `________________________` |
 | **Asset Tag** | `________________________` |
 
 **Compute:**
@@ -273,7 +346,7 @@ Complete for each node in the cluster:
 | Component | Current Version | Target Version | Status |
 |-----------|-----------------|----------------|--------|
 | BIOS | `____________` | `____________` | ☐ Current ☐ Update needed |
-| iDRAC | `____________` | `____________` | ☐ Current ☐ Update needed |
+| BMC | `____________` | `____________` | ☐ Current ☐ Update needed |
 | NIC Firmware | `____________` | `____________` | ☐ Current ☐ Update needed |
 | RAID Controller | `____________` | `____________` | ☐ Current ☐ Update needed |
 
@@ -284,25 +357,25 @@ Complete for each node in the cluster:
 | Field | Value |
 |-------|-------|
 | **Hostname** | `________________________` |
-| **Service Tag** | `________________________` |
+| **Service Tag or serial number** | `________________________` |
 | **Asset Tag** | `________________________` |
 
 *(Continue for additional nodes)*
 
 ---
 
-### iDRAC Access and Credentials
+### BMC Access and Credentials
 
-| Node | iDRAC IP | Username | Password Location | Access Verified |
+| Node | BMC IP | Username | Password Location | Access Verified |
 |------|----------|----------|-------------------|-----------------|
 | Node 1 | `____________` | `________` | Key Vault: `________` | ☐ Yes ☐ No |
 | Node 2 | `____________` | `________` | Key Vault: `________` | ☐ Yes ☐ No |
 | Node 3 | `____________` | `________` | Key Vault: `________` | ☐ Yes ☐ No |
 | Node 4 | `____________` | `________` | Key Vault: `________` | ☐ Yes ☐ No |
 
-**iDRAC Verification:**
-- [ ] iDRAC firmware version matches baseline: ☐ Yes ☐ No
-- [ ] iDRAC web interface accessible: ☐ Yes ☐ No
+**BMC verification:**
+- [ ] BMC firmware version matches baseline: ☐ Yes ☐ No
+- [ ] BMC web interface accessible: ☐ Yes ☐ No
 - [ ] Redfish API enabled and accessible: ☐ Yes ☐ No
 - [ ] Virtual console (KVM) functional: ☐ Yes ☐ No
 - [ ] Virtual media mount tested: ☐ Yes ☐ No
@@ -345,8 +418,8 @@ Document the physical NIC identification for each node:
 - [ ] RAM meets minimum requirements (128 GB+)
 - [ ] Storage drives meet minimum requirements (2+ NVMe)
 - [ ] Network adapters are RDMA-capable (for storage)
-- [ ] iDRAC accessible from deployment workstation
-- [ ] Service tags documented
+- [ ] BMC accessible from deployment workstation
+- [ ] Service tags or serial numbers documented
 - [ ] Hardware warranty verified and documented
 
 ### Discovery Outputs
