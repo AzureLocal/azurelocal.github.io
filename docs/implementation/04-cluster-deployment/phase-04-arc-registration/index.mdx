@@ -88,7 +88,7 @@ Registration does not install your hardware vendor's **Solution Builder Extensio
 **Outcome:** All cluster nodes registered with Azure Arc and visible in Azure Portal, enabling cloud-based deployment orchestration and management for Azure Local cluster deployment. Without Arc-enabled nodes, the cloud deployment orchestrator cannot communicate with the cluster. Arc also enables centralized monitoring, update management, and security posture management across hybrid infrastructure.
 
 :::warning Critical Warning
-Arc deregistration requires OS reinstallation. Verify subscription and resource group settings before proceeding. Once registered, nodes cannot be moved between subscriptions without reinstalling the operating system.
+Verify the subscription and resource group before you register. Learn 2611 says that once you have selected a subscription and deployed the cluster, the only way to change the subscription is to redeploy the cluster. That deregistering a machine needs an operating system reinstall is not confirmed for 2611.
 :::
 
 ---
@@ -97,7 +97,7 @@ Arc deregistration requires OS reinstallation. Verify subscription and resource 
 
 When you run `Invoke-AzStackHciArcInitialization`, the following sequence occurs:
 
-![Arc registration process flow. Run Invoke-AzStackHciArcInitialization, then an OEM image check. A current image goes straight to installing the Arc agent. An outdated image downloads the Lifecycle Manager updates, reboots, and resumes the registration by itself, which can repeat, then joins the same path. After the Arc agent the node registers with Azure Arc, installs the required extensions and is ready for cluster deployment in Phase 05.](/img/cluster-deployment/arc-registration-flow.png)
+![Arc registration process flow. Run Invoke-AzStackHciArcInitialization, then an OEM image check. A current image goes straight to installing the Arc agent. An outdated image downloads the Lifecycle Manager updates and reboots; after the reboot you check the status and rerun the registration, which can repeat, then it joins the same path. After the Arc agent the node registers with Azure Arc, installs the required extensions and is ready for cluster deployment in Phase 05.](/img/cluster-deployment/arc-registration-flow.png)
 
 Select the diagram to open it full screen and zoom. Source: [`arc-registration-flow.drawio`](https://github.com/AzureLocal/azurelocal.github.io/blob/main/docs/assets/diagrams/arc-registration-flow.drawio). The numbered flow below says the same in text.
 
@@ -106,16 +106,16 @@ Follow the flow top to bottom:
 1. You run `Invoke-AzStackHciArcInitialization` (directly on the node, or through the toolkit's OS configuration `ArcRegistration` step).
 2. **OEM image check.**
    - **Current image:** the registration goes straight on to step 6.
-   - **Outdated image:** the node downloads the Lifecycle Manager (LCM) updates (step 3), applies them and **reboots** (step 4), and the registration **resumes by itself** after the reboot (step 5). This can happen more than once.
+   - **Outdated image:** the node downloads the Lifecycle Manager (LCM) updates (step 3), applies them and **reboots** (step 4). After the reboot you rerun the registration (step 5). This can happen more than once.
 3. Download LCM updates (outdated image only).
 4. System reboot (outdated image only).
-5. Registration resumes after the reboot (outdated image only).
+5. After the reboot (outdated image only), check the status with `Get-ArcBootstrapStatus` and rerun `Invoke-AzStackHciArcInitialization`, as Learn says for 2611. The toolkit's `ArcRegistration` step does the retry for you (setting `arcRegistrationTries`, default 3). That the bootstrap continues without a rerun is not confirmed for 2611.
 6. The Arc agent is installed.
 7. The node registers with Azure Arc.
 8. The required extensions are installed.
 9. Registration is complete and the node is ready for cluster deployment (Phase 05).
 
-For an OEM user the long part is steps 3 to 5: the node updates itself, reboots and continues without you. Do not restart the registration when a node reboots, and do not interrupt it. [Task 03](./task-03-monitor-bootstrap-process.mdx) shows how to watch it.
+For an OEM user the long part is steps 3 to 5: the node updates itself and reboots. Do not interrupt the update while it runs; when the node is back, check the status and rerun the registration. [Task 03](./task-03-monitor-bootstrap-process.mdx) shows how to watch it.
 
 ### OEM Image Validation
 
@@ -125,8 +125,8 @@ If you purchased Integrated System or Premier solution hardware from the [Azure 
 
 1. **Detects outdated OEM image** — Checks if the preinstalled OS meets minimum requirements
 2. **Downloads Lifecycle Manager (LCM) updates** — Retrieves required updates from Microsoft
-3. **Applies updates and reboots** — System restarts automatically (may occur multiple times)
-4. **Resumes registration** — After reboot, registration continues automatically
+3. **Applies updates and reboots** — System restarts automatically (may occur multiple times). Learn: the update typically takes 40 to 45 minutes, followed by a reboot
+4. **Resumes registration** — After the reboot, rerun `Invoke-AzStackHciArcInitialization` (Learn 2611); the toolkit step retries by itself
 5. **Completes Arc enablement** — Installs Arc agent and required extensions
 
 | Status | Meaning |
@@ -136,7 +136,7 @@ If you purchased Integrated System or Premier solution hardware from the [Azure 
 | `Failed` | Registration failed—collect logs for troubleshooting |
 
 :::info Expected Duration
-The Arc registration script takes **20-30 minutes per node**. If an OEM image update is triggered, add an additional **15-30 minutes** for updates and reboots.
+The registration script takes a few minutes on a current image (Learn: "a few minutes"). The 20 to 30 minutes per node in this guide is an estimate, not a Learn figure. If an OEM image update is triggered, Learn says the update typically takes 40 to 45 minutes followed by a reboot; plan for that, not for 15 to 30 minutes.
 :::
 
 ---
@@ -146,7 +146,7 @@ The Arc registration script takes **20-30 minutes per node**. If an OEM image up
 | Step | Description | Duration | Link |
 |------|-------------|----------|------|
 | 1 | Pre-Registration Validation | 10-15 min | [Task 1](./task-01-pre-registration-validation.mdx) |
-| 2 | Register Cluster Nodes with Azure Arc | 20-30 min/node | [Task 2](./task-02-register-cluster-nodes-with-azure-arc.mdx) |
+| 2 | Register Cluster Nodes with Azure Arc | a few minutes to about an hour per node (longer with an OEM image update) | [Task 2](./task-02-register-cluster-nodes-with-azure-arc.mdx) |
 | 3 | Monitor Bootstrap Process | 15-45 min | [Task 3](./task-03-monitor-bootstrap-process.mdx) |
 | 4 | Verify Arc Registration and Connectivity | 15 min | [Task 4](./task-04-verify-arc-registration-and-connectivity.mdx) |
 
@@ -174,13 +174,13 @@ After completing Arc registration, proceed to:
 | Next Stage | Description |
 |------------|-------------|
 | [Pre-Cluster Verification](../pre-cluster-verification/index.mdx) | Check the whole environment, read only, before Validate |
-| [Phase 05: Cluster Deployment](../phase-05-cluster-deployment/) | Deploy the Azure Local cluster via Azure Portal |
+| [Phase 05: Cluster Deployment](../phase-05-cluster-deployment/index.mdx) | Deploy the Azure Local cluster with the Azure portal or an ARM template |
 
 ---
 
 ## References
 
-- [Microsoft Learn - Arc Registration Workflow](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-install-os?view=azloc-2611)
+- [Microsoft Learn - Register Azure Local with Azure Arc without Arc gateway](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-without-azure-arc-gateway?view=azloc-2611)
 - [Microsoft Learn - Arc Gateway Setup](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-with-azure-arc-gateway?view=azloc-2611)
 - [Microsoft Learn - Evaluate deployment readiness (Environment Checker)](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker?view=azloc-2611)
 - [Microsoft Learn - Server Permissions](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-arc-register-server-permissions?view=azloc-2611)

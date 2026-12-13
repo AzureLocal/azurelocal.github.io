@@ -3,7 +3,7 @@ title: "Active Directory - Via ARM Template"
 sidebar_label: "AD - ARM Template"
 sidebar_position: 2
 description: "Deploy Azure Local cluster with Active Directory authentication using ARM templates"
-updated: 2026-11-15
+updated: 2026-12-13
 ---
 
 import Tabs from '@theme/Tabs';
@@ -12,7 +12,7 @@ import TabItem from '@theme/TabItem';
 # Active Directory Authentication - ARM Template Deployment
 
 [![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](../../../index.mdx)
-[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/?view=azloc-2611)
 
 > **DOCUMENT CATEGORY**: Runbook  
 > **SCOPE**: ARM template-based cluster deployment with Active Directory  
@@ -113,7 +113,7 @@ Per Microsoft Learn, starting with software version 12.2512 new deployments do n
 | `azure.hci_resource_provider_object_id` | string | HCI RP Object ID |
 | `key_vaults[]` | object | Key Vault references |
 | `networking` | object | Network intents and IP allocation |
-| `deployment.solution_version` | string | The solution version the nodes run (four numeric parts, for example `12.2611.1004.9`). Set it to the version ZTP installed (the `vsrVersion` of the ZTP handoff) or the version you passed as `TargetSolutionVersion` at Arc registration. The pre-cluster verification check SB-006 blocks the verdict when the target solution version is unknown or the SBE package is not validated for it |
+| `deployment.solution_version` | string | The solution version the nodes run (four numeric parts, for example `12.2611.1004.12`). Set it to the version ZTP installed (the `vsrVersion` of the ZTP handoff) or the version you passed as `TargetSolutionVersion` at Arc registration. The pre-cluster verification check SB-006 blocks the verdict when the target solution version is unknown or the SBE package is not validated for it |
 | `deployment.pre_cluster_verification_max_age_hours` | int | How long a passing verification result stays valid for the ARM run (default 4, 1 to 168) |
 | `deployment.acknowledge_known_issues` | list of string | Known-issue ids you accept, so a precondition or a resume that a known issue would block goes ahead |
 | `deployment.events_directory` | string | The one folder where the toolkit writes event feeds and Sonar reads them |
@@ -277,7 +277,8 @@ The toolkit keeps no parameter file to fill in by hand: the earlier files with `
 | `namingPrefix` | `cluster.naming_prefix` (at most eight characters, unique per instance; the toolkit uses `hci` when the key is not set) |
 | `physicalNodesSettings` | `nodes[].name`, `nodes[].management.ip_address` |
 | `startingIPAddress`, `endingIPAddress`, `defaultGateway`, `dnsServers` | `networking.management.infrastructure_pool.start`, `.end`, `networking.management.gateway`, `networking.management.dns_servers` |
-| `intentList` | `networking.intents[]` (`name`, `traffic`, `adapters`) || `AzureStackLCMAdminUsername` | `identity.active_directory.lcm_user.username` (sAMAccountName, no `@domain`) |
+| `intentList` | `networking.intents[]` (`name`, `traffic`, `adapters`) |
+| `AzureStackLCMAdminUsername` | `identity.active_directory.lcm_user.username` (sAMAccountName, no `@domain`) |
 | `domainFqdn` | `identity.active_directory.domain_fqdn` |
 | `adouPath` | `identity.active_directory.ou_path` (OU distinguished name) |
 
@@ -336,9 +337,10 @@ Task 4 has two steps, in this order: **Step A** checks the whole environment (re
 Run the full pre-cluster verification from the workstation, after the OS configuration and before Validate. It is read only and checks the Azure side, the identity, the nodes, the network, the storage and the readiness prerequisites (SBE package included) against `infrastructure.yml`.
 
 ```powershell
-./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -Mode Verify -ReportDirectory ./verification
+./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -Mode Verify
 ```
 
+- **Do not pass `-ReportDirectory`.** The ARM run reads the result from the folder named by `deployment.pre_cluster_verification_report_directory` (default: `arm-report\verification\live` in the environment data folder). A gate run that writes to another folder is not found, and Validate refuses to go on.
 - **It must be the full run.** The Phase 03 Task 16 check, and any run with `-Category` (for example `-Category nodes` or `-Category identity`), is a partial check: it never satisfies the ARM run. Run `-Mode Verify` with no `-Category` so that all six categories are covered. Exit code 0 means the verdict is Pass; 1 means a check failed; 3 means a partial run.
 - **The result expires.** The ARM run accepts only a passing result that is for the same `infrastructure.yml` (a changed file changes its hash) and is not older than `deployment.pre_cluster_verification_max_age_hours` (default **4 hours**, up to 168). When Validate starts later than that, or after you edit the file, run Step A again.
 - **`-Mode Plan` does not count.** It lists the checks without a verdict.
@@ -423,7 +425,7 @@ Requires PowerShell 7 and an Azure sign-in. The script does not sign in.
 # Plan: checks the preconditions and writes the parameter file. Nothing is submitted.
 ./Invoke-AzureLocalArmDeployment.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -HandoffFile ./ztp-handoff.json -Mode Plan -ReportDirectory ./arm-plan
 
-# Validate: submits deploymentMode Validate and waits, about 10 to 30 minutes.
+# Validate: submits deploymentMode Validate and waits (Learn: about 10 minutes; allow up to 30).
 ./Invoke-AzureLocalArmDeployment.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -HandoffFile ./ztp-handoff.json -Mode Validate -ReportDirectory ./arm-validate
 ```
 
@@ -473,7 +475,7 @@ Validation runs the full deployment pipeline but stops before provisioning. **Ne
 
 ### Task 5: Deploy Cluster
 
-After validation passes, switch to **Deploy** mode and run the deployment. This provisions the cluster — the process takes 1.5–3 hours depending on node count.
+After validation passes, switch to **Deploy** mode and run the deployment. This provisions the cluster. Learn says the ARM deployment takes 2.5 to 3 hours; this guide's own estimate by node count is 1.5 to 3 hours (table below).
 
 <Tabs groupId="deployment-method">
 <TabItem value="manual" label="Manual Commands" default>
@@ -505,7 +507,7 @@ $deployment | Select-Object DeploymentName, ProvisioningState, Timestamp
 ```
 
 :::danger This is a Long-Running Operation
-The `New-AzResourceGroupDeployment` command blocks until deployment completes (1.5–3 hours). Do not close the terminal. Use the monitoring script in a separate terminal to track progress.
+The `New-AzResourceGroupDeployment` command blocks until deployment completes (Learn: 2.5 to 3 hours). Do not close the terminal. Watch it with Sonar in a separate window.
 :::
 
 </TabItem>
@@ -698,7 +700,7 @@ It checks that the Azure Local instance `cluster.name` is `Succeeded`, that its 
 | Deployment timeout | Network or Azure service issue | Check node Azure endpoint connectivity |
 | Arc extension failed | Node not reachable from Azure | Verify WinRM/HTTPS and Arc agent status |
 | `deploymentMode` stuck on `Validate` | Forgot to switch mode | Run `Invoke-AzureLocalArmDeployment.ps1 -Mode Deploy`, or set `deploymentMode` to `Deploy` in the JSON |
-| Parameter file has `{{` placeholders | Incomplete placeholder replacement | Search file for `{{` and replace all remaining |
+| Parameter file still has a sample value | A hand-built file with a value you did not replace (the toolkit's generated file has none) | Compare every value with `parameter-sources.json`, or generate the file again with `New-AzureLocalArmParameters.ps1` |
 
 ### When Validate or Deploy fails
 
@@ -736,6 +738,13 @@ Invoke-Command -ComputerName $nodeIP -Credential $cred -ScriptBlock {
 | ✅ Validation passed | Switch to `Deploy` mode (Task 5) |
 | ✅ Deployment succeeded | Run verification (Task 6), then proceed to [Phase 06: Post-Deployment](../../../../phase-06-post-deployment/index.mdx) |
 | ❌ Failed | Review [Troubleshooting](#troubleshooting) table and deployment logs |
+
+
+## Navigation
+
+| Previous | Up | Next |
+|----------|-----|------|
+| [Phase 05: Cluster Deployment](../../../index.mdx) | [Deployment Methods](../../index.mdx) | [Phase 06: Post-Deployment](../../../../phase-06-post-deployment/index.mdx) |
 
 ---
 
@@ -779,7 +788,7 @@ This reference follows the parameter table that Microsoft Learn (2611) publishes
 
 | Parameter | Type | Required | Description | Example |
 |-----------|------|----------|-------------|---------|
-| `localAdminUserName` | string | ⚠️ | Local admin on all nodes | `osfadmin` |
+| `localAdminUserName` | string | ⚠️ | Local admin on all nodes | `azladmin` |
 | `localAdminPassword` | securestring | ⚠️ | Key Vault reference for password | *(KV ref)* |
 | `AzureStackLCMAdminUsername` | string | ⚠️ | LCM admin — **sAMAccountName only, no `@domain`** (domain comes from `domainFqdn`) | `svc-azlocal-lcm` |
 | `AzureStackLCMAdminPassword` | securestring | ⚠️ | Key Vault reference for LCM pwd | *(KV ref)* |
@@ -839,10 +848,10 @@ This reference follows the parameter table that Microsoft Learn (2611) publishes
 | Parameter | Type | Description | Example |
 |-----------|------|-------------|---------|
 | `subnetMask` | string | Management subnet mask | `255.255.255.0` |
-| `defaultGateway` | string | Management gateway | `192.168.100.1` |
-| `startingIPAddress` | string | Cluster IP pool start | `192.168.100.30` |
-| `endingIPAddress` | string | Cluster IP pool end | `192.168.100.39` |
-| `dnsServers` | array | DNS servers | `["192.168.100.10"]` |
+| `defaultGateway` | string | Management gateway | `198.51.100.1` |
+| `startingIPAddress` | string | Cluster IP pool start | `198.51.100.30` |
+| `endingIPAddress` | string | Cluster IP pool end | `198.51.100.39` |
+| `dnsServers` | array | DNS servers | `["198.51.100.10"]` |
 | `useDhcp` | bool | Use DHCP for management | `false` |
 | `networkingType` | string | Deployment topology | `switchedMultiServerDeployment` |
 | `networkingPattern` | string | Intent layout | `convergedManagementCompute` |

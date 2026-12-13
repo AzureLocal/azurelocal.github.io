@@ -3,7 +3,7 @@ title: "Local Identity - Via ARM Template"
 sidebar_label: "Local Identity - ARM Template"
 sidebar_position: 2
 description: "Deploy Azure Local cluster with local identity authentication using ARM templates and Azure Key Vault"
-updated: 2026-11-15
+updated: 2026-12-13
 ---
 
 import Tabs from '@theme/Tabs';
@@ -12,7 +12,7 @@ import TabItem from '@theme/TabItem';
 # Local Identity Authentication - ARM Template Deployment
 
 [![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](../../../index.mdx)
-[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/?view=azloc-2611)
 
 > **DOCUMENT CATEGORY**: Runbook  
 > **SCOPE**: ARM template-based deployment with local identity  
@@ -233,7 +233,19 @@ Requires: PowerShell 7.
 
 ### Task 3: Validate Deployment
 
-Run the ARM template in **Validate** mode first. Validation executes the full deployment pipeline — environment checks, connectivity tests, credential validation — but stops before provisioning. Fix all errors before proceeding to Deploy.
+Task 3 has two steps, in this order: **Step A** checks the whole environment (read only), **Step B** submits the ARM template in **Validate** mode. The toolkit's ARM run refuses Step B unless Step A passed and is still current.
+
+#### Step A: Verify the whole environment (toolkit route)
+
+```powershell
+./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -Mode Verify
+```
+
+Run it with no `-Category` (a partial run never satisfies the ARM run) and no `-ReportDirectory` (the ARM run reads the result from `deployment.pre_cluster_verification_report_directory`). The Active Directory checks are NotApplicable for local identity; the local identity checks (`ID-LI-001` to `ID-LI-005`) and the local administrator checks (`ID-LA-001` to `ID-LA-004`) apply. The result expires after 4 hours by default. Set `deployment.solution_version` first (check SB-006). Full detail: [Pre-Cluster Verification](../../../../pre-cluster-verification/index.mdx) and [Task 4 of the Active Directory page](../active-directory/arm-template-instructions.mdx#task-4-validate-deployment), which describes the OS configuration report you hand over.
+
+#### Step B: Validate
+
+Run the ARM template in **Validate** mode. Validation executes the full deployment pipeline — environment checks, connectivity tests, credential validation — but stops before provisioning. Fix all errors before proceeding to Deploy.
 
 <Tabs groupId="deployment-method">
 <TabItem value="manual" label="Manual" default>
@@ -302,7 +314,7 @@ Requires PowerShell 7 and an Azure sign-in. The script does not sign in.
 # Plan: checks the preconditions and writes the parameter file. Nothing is submitted.
 ./Invoke-AzureLocalArmDeployment.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -HandoffFile ./ztp-handoff.json -Mode Plan -ReportDirectory ./arm-plan
 
-# Validate: submits deploymentMode Validate and waits, about 10 to 30 minutes.
+# Validate: submits deploymentMode Validate and waits (Learn: about 10 minutes; allow up to 30).
 ./Invoke-AzureLocalArmDeployment.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -HandoffFile ./ztp-handoff.json -Mode Validate -ReportDirectory ./arm-validate
 ```
 
@@ -328,7 +340,7 @@ Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azu
 
 The default `-Mode` is `Validate`. `-WhatIf` checks the preconditions, builds the parameters, runs the pre-flight `az deployment group validate` and submits nothing. A Validate is refused when the instance is in a failed deployment state, unless you pass `-AllowRevalidate` (support-guided recovery only).
 
-The local administrator password and the LCM user password go to Azure as Key Vault references in the parameter file: no secret value is read, written or put on a command line by this script. A secret that is not a `keyvault://` reference (`env://`, `file://`, `command://`) cannot be handed to Azure this way, so the script stops with exit code 2 and names the PowerShell script, which reads it on the machine that runs it. The template is Microsoft's, read by Azure from its address (`-TemplateFile` uses a local copy); the run setting `deploymentSettingsApiVersion` is not applied here.
+The local administrator password goes to Azure as a Key Vault reference (local identity has no LCM user) in the parameter file: no secret value is read, written or put on a command line by this script. A secret that is not a `keyvault://` reference (`env://`, `file://`, `command://`) cannot be handed to Azure this way, so the script stops with exit code 2 and names the PowerShell script, which reads it on the machine that runs it. The template is Microsoft's, read by Azure from its address (`-TemplateFile` uses a local copy); the run setting `deploymentSettingsApiVersion` is not applied here.
 
 #### Run
 
@@ -352,7 +364,7 @@ Validation runs the full deployment pipeline but stops before provisioning. **Ne
 
 ### Task 4: Deploy Cluster
 
-After validation passes, switch to **Deploy** mode and run the deployment. This provisions the cluster — the process takes 1.5–3 hours depending on node count.
+After validation passes, switch to **Deploy** mode and run the deployment. This provisions the cluster. Learn says the ARM deployment takes 2.5 to 3 hours; this guide's own estimate by node count is 1.5 to 3 hours (table below).
 
 <Tabs groupId="deployment-method">
 <TabItem value="manual" label="Manual" default>
@@ -384,7 +396,7 @@ $deployment | Select-Object DeploymentName, ProvisioningState, Timestamp
 ```
 
 :::danger This is a Long-Running Operation
-The `New-AzResourceGroupDeployment` command blocks until deployment completes (1.5–3 hours). Do not close the terminal. Use the monitoring script in a separate terminal to track progress.
+The `New-AzResourceGroupDeployment` command blocks until deployment completes (Learn: 2.5 to 3 hours). Do not close the terminal. Watch it with Sonar in a separate window.
 :::
 
 </TabItem>
@@ -402,7 +414,7 @@ The `New-AzResourceGroupDeployment` command blocks until deployment completes (1
 ./Invoke-AzureLocalArmDeployment.ps1 -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -HandoffFile ./ztp-handoff.json -Mode Deploy -ReportDirectory ./arm-deploy
 ```
 
-The deployment takes about 2.5 to 3 hours. A running deployment is attached to. A failed one is submitted again only with `-Resume`. To run Validate and Deploy in one run, use `-Mode ValidateAndDeploy` with `-ApprovalMode stop` (the default: the run ends after a good Validate; run `-Mode Deploy` after the approval) or `-ApprovalMode none` (it continues at once). The same setting is `deployment.approval` in the file. Nothing asks on the console.
+The deployment takes about 2.5 to 3 hours (Learn). A running deployment is attached to. A failed one is submitted again only with `-Resume`. To run Validate and Deploy in one run, use `-Mode ValidateAndDeploy` with `-ApprovalMode stop` (the default: the run ends after a good Validate; run `-Mode Deploy` after the approval) or `-ApprovalMode none` (it continues at once). The same setting is `deployment.approval` in the file. Nothing asks on the console.
 
 The local administrator's password (a `keyvault://` reference) is read from Key Vault into memory and sent as a secure parameter. It is never written to the parameter file or to the report. To watch the steps while it runs, use [Azure Local Sonar](../../../deployment-monitoring/index.mdx).
 
@@ -505,7 +517,7 @@ Invoke-Command -ComputerName $nodeIP -Credential $cred -ScriptBlock {
 
 Two checks of this script only pass after [Phase 06](../../../../phase-06-post-deployment/index.mdx), so a failure of either right after the deployment is not a deployment failure: the logical networks that `infrastructure.yml` lists ([Phase 06 Task 08](../../../../phase-06-post-deployment/task-08-logical-network-creation.mdx) creates them, so the logical network check cannot pass before that task; the deployment creates only its own infrastructure logical network, which is not one of the networks in your file) and the local group assignments of the security groups (applied in Phase 06). Run the full check again when Phase 06 is done.
 
-The logical networks check of this script only passes after [Phase 06](../../../../phase-06-post-deployment/index.mdx), so a failure of it right after the deployment is not a deployment failure: Phase 06 creates the logical networks that `infrastructure.yml` lists, and a "1 Succeeded of 1" line counts the deployment's own infrastructure network, not the networks in your file. Run the full check again when Phase 06 is done.
+A "1 Succeeded of 1" line in the logical networks check counts the deployment's own infrastructure network, not the networks in your file.
 
 The earlier verification scripts of this task folder (`Test-ClusterHealth.ps1`, `Test-LocalIdentityConfig.ps1`, `Invoke-VerifyClusterHealth-Orchestrated.ps1` and the `-Standalone` copies) are removed. `Invoke-VerifyLocalIdentityConfig-Orchestrated.ps1` in the `powershell` folder of this task is a thin wrapper: it keeps the file name of this page and runs `Invoke-PostDeploymentVerification-Orchestrated.ps1` of Task 09 (the node checks, the Azure checks, the solution health summary and, with an external SAN, the SAN disks; the local identity checks are part of the node checks). It takes `-InfrastructureFile` (required), `-Credential`, `-TargetNode`, `-SkipAzure` and `-LogPath`, and supports `-WhatIf`. Exit 0: passed. Exit 1: a check failed. Exit 2: bad input, including a missing file. See [Task 09: Post-deployment verification](../../../../phase-06-post-deployment/task-09-post-deployment-verification.mdx).
 
@@ -570,7 +582,7 @@ It checks that the Azure Local instance `cluster.name` is `Succeeded`, that its 
 | Deployment timeout | Network or Azure service issue | Check node Azure endpoint connectivity |
 | Arc extension failed | Node not reachable from Azure | Verify WinRM/HTTPS and Arc agent status |
 | `deploymentMode` stuck on `Validate` | Forgot to switch mode | Run `Invoke-AzureLocalArmDeployment.ps1 -Mode Deploy`, or set `deploymentMode` to `Deploy` in the JSON |
-| Parameter file has `{{` placeholders | Incomplete placeholder replacement | Search file for `{{` and replace all remaining |
+| Parameter file still has a sample value | A hand-built file with a value you did not replace (the toolkit's generated file has none) | Compare every value with `parameter-sources.json`, or generate the file again with `New-AzureLocalArmParameters.ps1` |
 | `domainFqdn`, `adouPath` or LCM parameters in the parameter file | Active Directory parameter file or wrong template used | Use the `create-adless-cluster-external-dns-public-preview` template and remove those parameters; set `identityProvider` to `LocalIdentity` |
 | `dnsZones` or `dnsServerConfig` validation error | Missing or placeholder values | Provide `dnsServerConfig = UseDnsServer` and a real `dnsZones` array (`dnsZoneName`, `dnsForwarder`) |
 
@@ -602,6 +614,13 @@ Invoke-Command -ComputerName $nodeIP -Credential $cred -ScriptBlock {
 | ✅ Validation passed | Switch to `Deploy` mode (Task 4) |
 | ✅ Deployment succeeded | Run verification (Task 5), then proceed to [Phase 06: Post-Deployment](../../../../phase-06-post-deployment/index.mdx) |
 | ❌ Failed | Review [Troubleshooting](#troubleshooting) table and deployment logs |
+
+
+## Navigation
+
+| Previous | Up | Next |
+|----------|-----|------|
+| [Phase 05: Cluster Deployment](../../../index.mdx) | [Deployment Methods](../../index.mdx) | [Phase 06: Post-Deployment](../../../../phase-06-post-deployment/index.mdx) |
 
 ---
 
@@ -645,7 +664,7 @@ This reference follows the parameter table that Microsoft Learn (2611) publishes
 
 | Parameter | Type | Required | Description | Example |
 |-----------|------|----------|-------------|---------|
-| `localAdminUserName` | string | ⚠️ | Local admin on all nodes | `osfadmin` |
+| `localAdminUserName` | string | ⚠️ | Local admin on all nodes | `azladmin` |
 | `localAdminPassword` | securestring | ⚠️ | Key Vault reference for password | *(KV ref)* |
 | `hciResourceProviderObjectID` | string | ⚠️ | `Microsoft.AzureStackHCI` RP Object ID | `abcdef01-...` |
 
@@ -701,10 +720,10 @@ This reference follows the parameter table that Microsoft Learn (2611) publishes
 | Parameter | Type | Description | Example |
 |-----------|------|-------------|---------|
 | `subnetMask` | string | Management subnet mask | `255.255.255.0` |
-| `defaultGateway` | string | Management gateway | `192.168.100.1` |
-| `startingIPAddress` | string | Cluster IP pool start | `192.168.100.30` |
-| `endingIPAddress` | string | Cluster IP pool end | `192.168.100.39` |
-| `dnsServers` | array | DNS servers | `["192.168.100.10"]` |
+| `defaultGateway` | string | Management gateway | `198.51.100.1` |
+| `startingIPAddress` | string | Cluster IP pool start | `198.51.100.30` |
+| `endingIPAddress` | string | Cluster IP pool end | `198.51.100.39` |
+| `dnsServers` | array | DNS servers | `["198.51.100.10"]` |
 | `useDhcp` | bool | Use DHCP for management | `false` |
 | `networkingType` | string | Deployment topology | `switchedMultiServerDeployment` |
 | `networkingPattern` | string | Intent layout | `convergedManagementCompute` |
