@@ -66,7 +66,7 @@ The customer's own tenant (`-CustomerTenantId`) and administrator (`-CustomerAdm
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/07-validation-handover/task-06-customer-transfer/powershell/Set-CustomerTransfer.ps1` | Entra lookup, two role assignments, the record. `-WhatIf` reads Azure, assigns nothing and writes no file |
+| `scripts/deploy/07-validation-handover/task-06-customer-transfer/powershell/Set-CustomerTransfer.ps1` | Entra lookup, two role assignments (Contributor on `azure.resource_group`, Reader on the subscription `azure.subscription_id`), the record. `-WhatIf` reads Azure, assigns nothing and writes no file |
 
 | Parameter | Meaning |
 |-----------|---------|
@@ -83,8 +83,8 @@ The script does not sign in and changes the subscription of the session while it
 :::
 
 ```powershell
-./Set-CustomerTransfer.ps1 -InfrastructureFile ./infrastructure.yml -CustomerTenantId <customer-tenant-id> -CustomerAdminUPN admin@contoso.example -WhatIf
-./Set-CustomerTransfer.ps1 -InfrastructureFile ./infrastructure.yml -CustomerTenantId <customer-tenant-id> -CustomerAdminUPN admin@contoso.example -OutputPath ./handover
+./Set-CustomerTransfer.ps1 -InfrastructureFile ./infrastructure.yml -CustomerTenantId <customer-tenant-id> -CustomerAdminUPN <customer-admin-upn> -WhatIf
+./Set-CustomerTransfer.ps1 -InfrastructureFile ./infrastructure.yml -CustomerTenantId <customer-tenant-id> -CustomerAdminUPN <customer-admin-upn> -OutputPath ./handover
 ```
 
 </TabItem>
@@ -100,17 +100,28 @@ The script does not sign in and changes the subscription of the session while it
 
 ```powershell
 az login --tenant <tenant-id>
-./Set-CustomerTransfer.azcli.ps1 -InfrastructureFile ./infrastructure.yml -CustomerTenantId <customer-tenant-id> -CustomerAdminUPN admin@contoso.example -OutputPath ./handover
+./Set-CustomerTransfer.azcli.ps1 -InfrastructureFile ./infrastructure.yml -CustomerTenantId <customer-tenant-id> -CustomerAdminUPN <customer-admin-upn> -OutputPath ./handover
 ```
 
 - **Arguments.** Every `az` argument goes through the toolkit's guard (`scripts/common/azure-cli/AzlAzureCliArgument.psm1`). A value of the file, or the `-CustomerAdminUPN`, that holds `&`, `|`, `<`, `>`, `^`, `%`, `"` or a line break ends the run with exit code 2 before any `az` call, also under `-WhatIf`. On Windows `az` is a batch file (`az.cmd`), which would read these characters as commands.
-- **An apostrophe in the address.** The guest lookup by mail uses an OData filter, and the script doubles an apostrophe in the address as OData requires (`o'brien@contoso.example` is sent as `o''brien@contoso.example`). The address reaches `az` whole.
+- **An apostrophe in the address.** The guest lookup by mail uses an OData filter, and the script doubles an apostrophe in the address as OData requires (`o'brien@<customer-domain>` is sent as `o''brien@<customer-domain>`). The address reaches `az` whole.
 - **Subscription.** The script selects `azure.subscription_id` and puts the earlier subscription back at the end. If it cannot, it prints a warning, adds a `Failed` step and ends with exit code 1; `az` then stays set to the subscription of the file. Run `az account set --subscription <your earlier subscription>`.
 
 </TabItem>
 </Tabs>
 
 Exit codes (both): `0` the transfer is in place (assigned, already there, or planned under `-WhatIf`) and the record is written; `1` an Azure call failed or a precondition failed (not signed in, wrong tenant, the administrator not found, an assignment failed), or (Azure CLI) the earlier subscription could not be put back; `2` a value in the file or a parameter is missing or not usable.
+
+---
+
+## What the Script Does Not Do
+
+The script changes only the two Azure role assignments and writes the record. Do these by hand before you close the handover (the toolkit has no script that does them together):
+
+- [ ] **Local access on the nodes.** Local administrator access is the customer's decision. Give the customer a domain group (`identity.active_directory.security_groups`) and add it to the local Administrators group of each node.
+- [ ] **Secrets.** Hand over the break-glass and administrator secret locations (references, never values in the record) and agree who rotates them. See [Appendix C](../appendices/appendix-c-auth-setup.mdx).
+- [ ] **Deployment identities.** Remove the roles the deployment identities no longer need (the Arc registration roles are not needed after registration), following [the deployment identity model](../02-azure-foundation/deployment-identity-model.mdx).
+- [ ] **Azure Local roles.** Whether Contributor and Reader are enough for the customer to operate the instance is a decision for the customer: the Azure Local specific roles (for example Azure Stack HCI Administrator) are not assigned by this script.
 
 ---
 
