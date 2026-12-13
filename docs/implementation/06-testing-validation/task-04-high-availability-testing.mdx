@@ -327,6 +327,10 @@ $DrainStart = Get-Date
 # Pause node (drains all roles to other nodes)
 Suspend-ClusterNode -Name $NodeToDrain -Drain
 
+# Learn (suspend and resume Azure Local machines): after the suspend, remove the node
+# from the Azure Local VM configuration so that no new Azure Local VMs are placed on it.
+Remove-MocPhysicalNode -NodeName $NodeToDrain
+
 $DrainEnd = Get-Date
 $DrainDuration = ($DrainEnd - $DrainStart).TotalSeconds
 
@@ -335,7 +339,14 @@ $NodeState = (Get-ClusterNode -Name $NodeToDrain).State
 "Node drain complete: $NodeToDrain is $NodeState ($([math]::Round($DrainDuration, 2)) seconds)" | Add-Content $ReportFile
 
 # Resume node
+# Learn's example is Resume-ClusterNode -Name <machine> without -Failback; -Failback Immediate is kept here
+# so the drained roles return at once. Check that you want that before a production test.
 Resume-ClusterNode -Name $NodeToDrain -Failback Immediate
+
+# Learn: add the machine back to the Azure Local VM configuration, then check the pool.
+New-MocPhysicalNode -NodeName $NodeToDrain
+Get-StoragePool -FriendlyName "SU1_Pool"   # Learn: if it is not Healthy, check the repair jobs with Get-StorageJob
+Get-StorageJob
 "Node $NodeToDrain resumed" | Add-Content $ReportFile
 ```
 
@@ -688,6 +699,15 @@ Scripts for this task are located in the [azurelocal-toolkit](https://github.com
 ## Alternatives
 
 The procedures in this task use the methods shown in the tabs above. The toolkit is PowerShell 7 only and has no Bash scripts. A few tasks that act on Azure also have an Azure CLI script written in PowerShell. The [script status](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/script-status.md) page of the toolkit lists which task has which script.
+
+## Sources and unverified items
+
+- [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/en-us/azure/azure-local/manage/suspend-resume-cluster-maintenance): the Azure Local procedure is `Suspend-ClusterNode -Drain`, then `Remove-MocPhysicalNode`, and on resume `Resume-ClusterNode`, `New-MocPhysicalNode`, then a pool health check (`Get-StoragePool -FriendlyName "SU1_Pool"`, and `Get-StorageJob` for repair jobs if it is not healthy). Step 3.2 now includes them. Learn requires version 2311.2 or later.
+- [Get-StorageJob](https://learn.microsoft.com/en-us/powershell/module/storage/get-storagejob) and [Resume-ClusterNode](https://learn.microsoft.com/en-us/powershell/module/failoverclusters/resume-clusternode).
+- Unverified: the pass thresholds of step 6.1 (5 s, 30 s, 120 s, 10 s) are targets set in this guide, not figures from Learn, and the CSV failover row is a fixed text, not a measurement. The parameter values of `Move-ClusterVirtualMachineRole -MigrationType` and the Hyper-V VM creation steps of part 1 were not checked against Learn in this pass.
+- Toolkit side: `Test-HighAvailability.ps1` reports Cluster-Aware Updating readiness. This pass did not confirm from Learn that Cluster-Aware Updating applies to Azure Local updates (updates run through the update service); the check is unverified. The script does not run the Moc node steps above because it drains nothing.
+
+---
 
 ## Navigation
 
