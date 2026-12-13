@@ -47,6 +47,8 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | Key | What the script does with it |
 |-----|------------------------------|
 | `cluster.name` | The cluster to test |
+| `nodes[]` | The management addresses the script connects to |
+| `identity.active_directory` | The deployment user and its secret reference, used as the remoting account unless `-Credential` is given |
 
 The limits (`-CsvUsageWarningPercent`, `-MaxAvgWriteLatencyMs`, `-MaxAvgReadLatencyMs`) are parameters, not values of a deployment.
 
@@ -75,18 +77,27 @@ Get-ClusterSharedVolume | Select-Object Name, State, OwnerNode
 
 | Parameter | Meaning |
 |-----------|---------|
-| `-InfrastructureFile` | The `infrastructure.yml` (schema 5). Required |
-| `-VolumeNames` | Only these volumes. Default: all |
-| `-RunPerformanceTest`, `-DurationSeconds` | The I/O test and its length in seconds (at least 2, default 60) |
-| `-CsvUsageWarningPercent` | A volume fuller than this is a warning (default 85) |
-| `-MaxAvgWriteLatencyMs`, `-MaxAvgReadLatencyMs` | Latency above which the test warns (defaults 10 and 5) |
-| `-OutputPath` | A folder for the JSON results |
+| `-InfrastructureFile` | string, mandatory. The `infrastructure.yml` (schema 5) |
+| `-ComputerName` | string. The machine the cluster questions go to. Default: the first node of `nodes[]` that answers on WinRM; `cluster.name` when the file has no node address |
+| `-Credential` | pscredential. The account for the remoting sessions. Default: the deployment user of the file, through the secret resolver; the account that runs the script when the file has none |
+| `-VolumeNames` | string array. Only these volumes. Default: all |
+| `-RunPerformanceTest` | switch. The I/O test: a scratch file is written and read on every online volume (or those of `-VolumeNames`) and removed again. The infrastructure volume (`Infrastructure_1`) is tested only when `-VolumeNames` names it |
+| `-DurationSeconds` | int, at least 2, default 60. The length of the test, split evenly between the write test and the read test |
+| `-CsvUsageWarningPercent` | int, 1 to 100, default 85. A volume fuller than this is a warning |
+| `-MaxAvgWriteLatencyMs`, `-MaxAvgReadLatencyMs` | int, defaults 10 and 5. Latency above which the test warns |
+| `-OutputPath` | string. A folder (created when missing): the results are saved there as `storage-test-YYYYMMDD-HHmmss.json`. Without it nothing is written |
+
+Without `-RunPerformanceTest` the script is read only. It has no `-WhatIf`.
 
 ```powershell
 ./Test-StoragePerformance.ps1 -InfrastructureFile ./infrastructure.yml -OutputPath ./handover
 ```
 
-Exit codes: `0` no check logged an error, `1` a check or the run failed, `2` `cluster.name` is missing or the file cannot be read.
+Exit codes: `0` no check logged an error (warnings are listed), `1` a check or the run failed, `2` `cluster.name` is missing or the file cannot be read.
+
+:::note Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` does not run this script. Its `storage-volumes` and `storage-paths` steps (`-Only task-05`) create volumes and storage paths; they do not test health or performance. Run this script on its own, or in the `validation` pipeline.
+:::
 
 </TabItem>
 </Tabs>

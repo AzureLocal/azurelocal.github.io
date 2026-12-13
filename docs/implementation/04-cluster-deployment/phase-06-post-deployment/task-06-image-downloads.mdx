@@ -50,8 +50,8 @@ appendix or in the custom image management section of this documentation.
 
 - Azure Local cluster deployed and Arc-enabled (Phase 05 complete)
 - CSV volumes created and healthy (Task 05 complete)
-- Azure identity authenticated: `az login` or Az PowerShell `Connect-AzAccount`
-- `az stack-hci-vm` CLI extension installed (`az extension add --name stack-hci-vm`)
+- Azure identity authenticated for the tool you use: `Connect-AzAccount -Tenant <azure.tenant_id>` for the PowerShell script (Az modules `Az.Accounts`, `Az.Resources`, `Az.StackHCIVM`), `az login --tenant <azure.tenant_id>` for the Azure CLI script and the manual commands below (extension `stack-hci-vm`: `az extension add --name stack-hci-vm`; the PowerShell script does not need the Azure CLI)
+- The `Microsoft.EdgeMarketplace` resource provider registered in the subscription (the scripts check this), and the **Azure Connected Machine Resource Manager** role assigned to the `Microsoft.AzureStackHCI` resource provider app on the resource group (the scripts do not check this)
 - `storage.vm_images[]` populated in `infrastructure.yml`
 
 ---
@@ -98,7 +98,7 @@ or when CLI access is unavailable.
  | Windows 11 Enterprise Multi-Session 25H2 + Microsoft 365 Apps Gen 2 | `Windows 11 Enterprise multi-session` |
 
  :::note The offer of Windows Server 2022 Azure Edition
- Learn lists every Windows Server image under the offer `windowsserver` ([Create Azure Local VM image using Azure Marketplace images](https://learn.microsoft.com/en-us/azure/azure-local/manage/virtual-machine-image-azure-marketplace?view=azloc-2611)). On the Edge Marketplace of an Azure Local instance, Windows Server 2022 Datacenter: Azure Edition is offered as `windowsserver2022`, so a `storage.vm_images[]` entry for it with `offer: windowsserver` finds nothing. Read the publisher, offer and SKU from the **Image to download** list in the portal before you fill in `storage.vm_images[]`. Windows Server 2025 Datacenter: Azure Edition is `windowsserver`, as Learn says.
+ Learn's image table ([Create Azure Local VM image using Azure Marketplace images](https://learn.microsoft.com/en-us/azure/azure-local/manage/virtual-machine-image-azure-marketplace?view=azloc-2611)) lists Windows Server 2022 Datacenter: Azure Edition under the offer `windowsserver2022`, and Windows Server 2025 Datacenter: Azure Edition and Windows Server 2019 under `windowsserver` (publisher `microsoftwindowsserver`). A `storage.vm_images[]` entry for the 2022 image with `offer: windowsserver` finds nothing. Read the publisher, offer and SKU from the **Image to download** list in the portal before you fill in `storage.vm_images[]`.
  :::
 
  :::warning Select the correct generation
@@ -133,7 +133,7 @@ or when CLI access is unavailable.
 |---|---|
 | `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-06-image-downloads/powershell/New-VmImage.ps1` | Downloads the Azure Marketplace images that storage.vm_images of infrastructure.yml lists to Azure Local, as Azure Local VM images. Supports `-WhatIf`. |
 
-Requires: PowerShell 7, the Az modules Az.Accounts, Az.Resources and Az.StackHCIVM, signed in with `Connect-AzAccount -Tenant <azure.tenant_id>`. It takes `-InfrastructureFile`, `-WhatIf`, `-LogPath`, `-MaxWaitMinutes` and `-PollSeconds`. Exit 0: every image exists (created now, already there, still downloading, planned under `-WhatIf`) or the file lists none. Exit 1: an Azure call or a precondition failed, or an image is `Failed`. Exit 2: a value in the file is missing or not usable (nothing is sent to Azure).
+Requires: PowerShell 7, the Az modules Az.Accounts, Az.Resources and Az.StackHCIVM, signed in with `Connect-AzAccount -Tenant <azure.tenant_id>`. It takes `-InfrastructureFile` (required), `-WhatIf`, `-LogPath` (a file), `-MaxWaitMinutes` (0 to 600, default 60) and `-PollSeconds` (1 to 600, default 30). Under `-WhatIf` it still needs the sign-in and reads Azure (the provider, existing images, storage paths, and the Edge Marketplace for `latest`). When any image asks for `latest`, `cluster.name` must be in the file (exit 2 otherwise). `storage.vm_images[].storage_path` is optional and, when set, must be listed in `storage.paths[]`; without it Azure Local chooses a storage path. `os_type` is `Windows` or `Linux`, `version` is `latest` (the default) or a version such as `26100.4652.250808`, and the image name is 1 to 80 letters, digits, hyphen, period or underscore. Exit 0: every image exists (created now, already there, still downloading, planned under `-WhatIf`) or the file lists none. Exit 1: an Azure call or a precondition failed, or an image is `Failed`. Exit 2: a value in the file is missing or not usable (nothing is sent to Azure).
 
 **Waiting for the download.** `New-AzStackHCIVMImage` returns when Azure has accepted the image. While the image is not `Succeeded` the script reads it again every `-PollSeconds` (default 30), prints the state and the percent, and waits up to `-MaxWaitMinutes` (default 60, the time after which this page calls a download stuck; 0 does not wait). An image that an earlier run left downloading gets the same wait. Past the limit the image is reported as `InProgress` (exit 0, not a failure) and the next run reads it again; an image that ends `Failed` is reported with the error Azure gives (exit 1). `-WhatIf` waits for nothing. The images are created one after the other.
 
@@ -151,6 +151,14 @@ Prerequisite from Learn that the script does not check: the **Azure Connected Ma
 ./New-VmImage.ps1 -InfrastructureFile ./infrastructure.yml
 ```
 
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers this task as step `vm-images`: `-Only task-06` or `-Only vm-images`. The step runs only when `storage.vm_images` is not empty and does not need the cluster to answer. `-Mode Plan` passes `-WhatIf` (a storage path that Task 05 has not created yet is reported as "will be created by task 05" and the plan goes on); `-Mode Apply` passes no `-WhatIf` and `-Confirm:$false`, and a missing storage path then fails the step, so run the storage steps first (`-From storage-volumes`). The orchestrator passes `-InfrastructureFile` and a per-step `-LogPath` file only, so `-MaxWaitMinutes` and `-PollSeconds` keep their defaults (60 and 30), and a download that takes longer ends as `InProgress` (exit 0): run the step again to read it. It does not sign in. `-Route AzureCli` runs `New-VmImage.azcli.ps1` instead.
+
+```powershell
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-06
+```
+:::
+
 </TabItem>
 <TabItem value="azure-cli" label="Azure CLI">
 
@@ -166,7 +174,7 @@ Prerequisite from Learn that the script does not check: the **Azure Connected Ma
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`. Needs the Azure CLI extension `stack-hci-vm` (`az extension add --name stack-hci-vm`); the script does not install it.
 
-Only Azure Marketplace images are supported. The images are created one after the other. The script waits for each download the way the PowerShell tab describes (`-MaxWaitMinutes`, default 60, and `-PollSeconds`, default 30; past the limit the image is `InProgress`, not a failure). `latest` is the newest version of the Edge Marketplace of the instance, and the script reports the version it got without writing it to the file. An image that exists is left alone, and a difference from the file (including the tags) is reported; an image that failed is reported as `Failed` and is not deleted or recreated (delete it with `az stack-hci-vm image delete`, then run the script again). The `Microsoft.EdgeMarketplace` provider must be registered in the subscription (the script checks this).
+Only Azure Marketplace images are supported. The images are created one after the other. The script waits for each download the way the PowerShell tab describes (`-MaxWaitMinutes`, 0 to 600, default 60, and `-PollSeconds`, 1 to 600, default 30; past the limit the image is `InProgress`, not a failure). `latest` is the newest version of the Edge Marketplace of the instance, and the script reports the version it got without writing it to the file. An image that exists is left alone, and a difference from the file (including the tags) is reported; an image that failed is reported as `Failed` and is not deleted or recreated (delete it with `az stack-hci-vm image delete`, then run the script again). The `Microsoft.EdgeMarketplace` provider must be registered in the subscription (the script checks this).
 
 #### Run
 

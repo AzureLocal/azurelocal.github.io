@@ -97,6 +97,16 @@ An update that was prepared with `-PrepareOnly` has to be installed from PowerSh
 | `-PrepareOnly` | Download and readiness checks only, nothing is installed. Run again without it to install |
 | `-ComputerName`, `-Credential` | One machine instead of `cluster.name`; the deployment user |
 | `-LogPath` | Also append the progress lines to this file |
+| `-WhatIf`, `-Confirm` | The script supports `ShouldProcess`. See below |
+
+How the script behaves, exactly:
+
+- **Order.** It reads the infrastructure file, then (mode `AfterDeployment` only) the switch, then the update environment and the discovered updates. It never waits or polls: one read, at most one `Start-SolutionUpdate`, then it returns.
+- **Chooses.** Only solution updates (package type `Solution`) are chosen. With `latest`, the highest one in a startable state (`Ready`, `ReadyToInstall`, `HealthCheckExpired`), unless a newer one is stuck (then `Failed`: it never starts an older update past a failed newer one). With a version, that exact solution update; a version older than the installed one, or one the service does not list, is `Failed`; an installed one is `AlreadyAtTarget`.
+- **Blocks on.** The health of the update environment (`Failure`, `Error` or `Warning`) blocks the start with `Failed`. The check runs when an update is chosen; only `-PrepareOnly` on an update that is already `ReadyToInstall` skips it (`AlreadyPrepared`). The script does not run the readiness checks itself: `Start-SolutionUpdate` downloads the update and runs them before it installs.
+- **`-WhatIf`.** The cluster is still read, and every check above still runs, so a plan fails (exit 1) for the same reasons a real run would. Only the call of `Start-SolutionUpdate` is skipped: the row says `WouldStart` or `WouldPrepare`. With `-WhatIf` in mode `AfterDeployment` and the switch off, the script exits 0 before it reads the cluster. The event file records the mode `WhatIf`.
+- **Output.** One table of rows (`Item`, `Action`, `Detail`), and an event feed `update-events.jsonl` (mode `Install`, or `WhatIf`) in the events folder for [Sonar](./observability.mdx).
+- **Roles.** The account that runs the script (or `-Credential`) must be the deployment user or another administrator who can open a remoting session and run the update cmdlets on a cluster machine (Learn: sign in with the deployment user account). The script signs in to Azure nowhere; the Azure RBAC roles of Update Manager (Azure Stack HCI Administrator or Device Management Role) apply only to the portal route.
 
 #### Run
 
@@ -126,6 +136,21 @@ In `latest` mode with no update ready, an update environment state of `UpdateFai
 | `AlreadyRunning`, `AlreadyAtTarget`, `AlreadyPrepared` | Nothing was started (exit 0) |
 | `WouldStart`, `WouldPrepare` | `-WhatIf` plan |
 | `Failed` | The update is in a failed, waiting or unknown state, needs content or a prerequisite, the update environment failed, the health blocks it, a newer update is stuck, or the call failed (exit 1) |
+
+#### Standalone, and in the deployment process
+
+| | Standalone | In the deployment process |
+|---|---|---|
+| How | You (or the update pipeline) run `Start-AzureLocalSolutionUpdate.ps1 -Mode OnDemand`, at any time | `-Mode AfterDeployment` (the default) after the deployment, with `operations.updates.install_after_deployment: true` |
+| Decision | The operator, or the person who approves the pipeline run | The switch in `infrastructure.yml`. With it `false` or missing, the script reports it and exits 0, starting nothing |
+| Checks and states | The same in both modes | The same in both modes |
+| Typical use | The monthly update, with `-PrepareOnly` first | The first update after the deployment |
+
+The script was `Start-SolutionUpdateAfterDeployment.ps1`; that name no longer exists. The post-deployment orchestrator does not call this script. Run it yourself after phase 06 has finished, and run [Task 01](./task-01-check-for-updates.mdx) first.
+
+:::note Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` (phase 06) does not start the update. It covers one thing of this task: the SBE import (phase 06, task 11, step `sbe-import-plan`). In `-Mode Plan` that step is the plan (`-WhatIf`: it prints the files and the commands), and in `-Mode Apply` it passes `-Execute` to `Get-AzureLocalSbeImportPlan.ps1`, which copies the three SBE files, checks the hash, runs `Add-SolutionUpdate` and waits (up to `-MaxWaitMinutes`, default 30, polling every `-PollSeconds`, default 30) until no update reports `AdditionalContentRequired` and one is `Ready`. It is skipped when `hardware.sbe.requirement` is `not_applicable` or no SBE path is set, and it does nothing (`NotNeeded`) when no update reports `AdditionalContentRequired`. The import does not install the update: starting it is this task.
+:::
 
 Exit codes: `0` started, prepared, nothing to start, or planned; `1` the cluster could not be read, the system is not ready or the update cannot be started; `2` a value in the file is missing or not usable (nothing is sent).
 

@@ -57,9 +57,10 @@ Learn: when you select the **Security** log in a data collection rule, the event
 
 ## Prerequisites
 
-- Log Analytics workspace created in Part 2 (Azure Foundation)
-- Azure Monitor Agent deployed (or will deploy via DCR)
-- Arc-enabled servers registered (or will be during cluster deployment)
+- Log Analytics workspace created (Part 2, Azure Foundation, and Phase 02 of this part)
+- Azure Monitor Agent (`AzureMonitorWindowsAgent` extension) already on the instance (Phase 02 Task 02). The script checks for it and stops without it; it does not install it
+- Arc-enabled machines of the nodes registered
+- For the script: `operations.monitoring.enabled` is `true` in `infrastructure.yml`
 
 ## Values from infrastructure.yml
 
@@ -156,9 +157,15 @@ Learn recommends at least Critical, Error and Warning for System and Application
 |---|---|
 | `scripts/deploy/05-operational-foundations/phase-04-security-governance/task-04-enable-security-logging/powershell/Invoke-SecurityLogging-Orchestrated.ps1` | Creates the data collection rule `operations.security_logging.data_collection_rule` (a `windowsEventLogs` data source on the `Microsoft-Event` stream, sent to the Log Analytics workspace of `operations.monitoring`, so into the Event table) and one association with the Arc machine of every node, named `<machine>-<rule>`. First it checks, read only, that `operations.monitoring.enabled` is true, that the workspace exists and that the Azure Monitor Agent extension is on the instance. A rule that exists is checked and never changed: when it sends to another workspace or collects other queries than the file says, the run fails and no node is associated. Supports `-WhatIf`. |
 
+Requires PowerShell 7 and the Az modules that provide `Get-AzOperationalInsightsWorkspace`, `Get-AzStackHciExtension`, `New-AzDataCollectionRule` and `New-AzDataCollectionRuleAssociation` (Az.OperationalInsights, Az.StackHCI, Az.Monitor). The rule is created as kind Windows in the workspace resource group and the region of the workspace, with the file-level tags. Each association targets the Arc machine of a `nodes[]` entry in `azure.resource_group`. A rule that exists is never changed, and an association of the same name to another rule is a `Conflict` (exit 1).
+
 Parameters: `-InfrastructureFile` (required) and `-LogPath`. With `operations.security_logging.enabled` false or absent the script does nothing and exits 0. It does not sign in: run `Connect-AzAccount -Tenant <azure.tenant_id>` first. You need Monitoring Contributor on the workspace resource group and on the Arc machines, and Log Analytics Contributor on the workspace. Exit 0: the rule and every association are in place (created now, already there, planned under `-WhatIf`, or not asked for). Exit 1: an Azure call or a precondition failed. Exit 2: a value in the file is missing or not usable; nothing is sent to Azure.
 
 The keys it reads: `operations.security_logging.enabled`, `data_collection_rule`, `security_audit` and `event_levels`, with `operations.monitoring.log_analytics_workspace` and `workspace_resource_group`.
+
+:::info Run it from the orchestrator
+Not covered. `Invoke-AzureLocalPostDeployment.ps1` runs only the eleven post-deployment tasks of phase 06 (SDN, quorum, security groups, SSH, storage, VM images, NSGs, logical networks, verification, external storage, SBE import). It has no security logging step, so run this task script by itself.
+:::
 
 #### Run
 
@@ -271,7 +278,7 @@ $arcServerResourceId = "/subscriptions/$subscriptionId/resourceGroups/rg-azurelo
 New-AzDataCollectionRuleAssociation `
  -TargetResourceId $arcServerResourceId `
  -AssociationName "dcr-association-node01" `
- -RuleId $dcrId
+ -DataCollectionRuleId $dcrId
 ```
 
 ---

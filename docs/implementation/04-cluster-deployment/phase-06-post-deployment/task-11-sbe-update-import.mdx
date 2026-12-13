@@ -96,7 +96,7 @@ An update that reports `Invalid` does not match the hardware model or the family
 
 > **When to use**: You want the files and the exact commands listed from `infrastructure.yml`, or you want the script to do the import
 
-Without `-Execute` (or with `-WhatIf`) the script reads the share (a read only list and the discovery manifest, no copy, no hash), chooses the package the same way the pre-cluster verification does, and prints the files and the commands. It runs nothing, changes nothing on the share, the nodes or in Azure, and does not sign in to Azure.
+Without `-Execute` (or with `-WhatIf`, which wins over `-Execute`) the script reads the share from the machine that runs it (the share must be readable from that host; a read only list and the discovery manifest, no copy, no hash), chooses the package the same way the pre-cluster verification does, and prints the files and the commands. It runs nothing, changes nothing on the share, the nodes or in Azure, and does not sign in to Azure.
 
 With `-Execute` it runs the steps of the other tab on one machine of the cluster, as the deployment user, and never prompts:
 
@@ -115,14 +115,14 @@ The import does not install the update: [start the update](../../08-day2-operati
 | Parameter | Meaning |
 |-----------|---------|
 | `-InfrastructureFile` | The `infrastructure.yml` (schema 5). Required |
-| `-Execute` | Run the import. Without it, or with `-WhatIf`, nothing is run |
-| `-ComputerName`, `-Credential` | With `-Execute`: the cluster machine (default: the first node of `nodes[]` that answers) and the account (default: `identity.active_directory.lcm_user` of the file) |
-| `-ImportFolder` | The folder on the infrastructure volume the files are copied into. Default: the folder named in the other tab |
-| `-MaxWaitMinutes`, `-PollSeconds` | With `-Execute`: how long (default 30 minutes) and how often (default 30 seconds) to read the update state after the import |
+| `-Execute` | Run the import. Without it, or with `-WhatIf`, nothing is run. The script supports `-WhatIf`: it lists the files and the commands only |
+| `-ComputerName`, `-Credential` | With `-Execute`: the cluster machine (default: the management address of the first node of `nodes[]`, then the next one) and the account (default: `identity.active_directory.lcm_user` with Active Directory, `identity.local_admin` with local identity; the password is a secret reference). With neither the script stops with exit 2 |
+| `-ImportFolder` | The folder on the infrastructure volume the files are copied into. Default: `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\import` (the folder named in the other tab) |
+| `-MaxWaitMinutes`, `-PollSeconds` | With `-Execute`: how long (0 to 240, default 30 minutes; 0 does not wait) and how often (1 to 600, default 30 seconds) to read the update state after the import |
 | `-OutputPath` | Also write the plan as JSON to this file. Keep it out of the repository |
 | `-LogPath` | Also append the progress lines to this file |
 
-Exit codes: 0 the plan was printed, the import is done, or nothing is needed; 1 the share could not be read, a step failed, the hash differs, the update is `Invalid`, or the wait ran out; 2 a value in the file is missing or not usable (no source path, no single package, a file missing from the package, no login).
+With `hardware.sbe.requirement` set to `not_applicable` the script says so and exits 0 before it reads the share. Exit codes: 0 the plan was printed, the import is done, or nothing is needed; 1 the share could not be read, a step failed, the hash differs, the update is `Invalid`, or the wait ran out; 2 a value in the file is missing or not usable (no source path, no single package, a file missing from the package, no login).
 
 #### Run
 
@@ -130,6 +130,10 @@ Exit codes: 0 the plan was printed, the import is done, or nothing is needed; 1 
 ./Get-AzureLocalSbeImportPlan.ps1 -InfrastructureFile ./infrastructure.yml            # print the plan
 ./Get-AzureLocalSbeImportPlan.ps1 -InfrastructureFile ./infrastructure.yml -Execute   # do the import
 ```
+
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` runs this script as step `sbe-import-plan` (`-Only sbe-import-plan` or `-Only task-11`). The step applies only when `hardware.sbe.requirement` is not `not_applicable` and `hardware.sbe.source_path` or `hardware.sbe.bundle_path` is set; otherwise it is skipped. It needs the cluster, so the orchestrator probes it first. The orchestrator always passes `-Execute`: in Plan mode it also passes `-WhatIf`, so the script only prints the files and the commands (the same as running it without `-Execute`); in Apply mode it does the import (copy, hash check, `Add-SolutionUpdate`, wait for `Ready`), but only if an update reports `AdditionalContentRequired`. It passes `-ComputerName` and `-Credential` only when you gave them to the orchestrator, and a per-step `-LogPath`. It does not pass `-ImportFolder`, `-MaxWaitMinutes`, `-PollSeconds` or `-OutputPath`, so the defaults apply. A warning from the script stops the run (exit 3) unless `-ContinueOnWarning`; exit 1 or 2 of the script fails the step. `-Route AzureCli` has no effect on this step.
+:::
 
 </TabItem>
 </Tabs>

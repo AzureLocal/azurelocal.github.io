@@ -44,7 +44,7 @@ Azure Monitor alerts provide proactive notification when cluster health degrades
 | Log Analytics Workspace | Data collection active | Queries return data |
 | HCI Insights | Enabled (Step 3) | Workbook shows data |
 | Notification Targets | Email addresses, Teams webhooks, etc. | Contact list prepared |
-| RBAC Permissions | Monitoring Contributor | Role assignment verified |
+| RBAC Permissions | Monitoring Contributor (or Contributor) on the resource group | Role assignment verified |
 
 ## Values from infrastructure.yml
 
@@ -57,6 +57,7 @@ operations.monitoring.workspace_resource_group   the resource group of the actio
 operations.monitoring.action_group               the name of the action group
 operations.monitoring.alert_email                an address that receives alerts
 operations.notifications.emails                  the addresses that receive notifications
+operations.monitoring.action_group_enable_if_disabled   optional, default false: true enables a group that exists disabled
 ```
 
 ## Action Groups
@@ -107,12 +108,21 @@ Action groups define **who** and **how** to notify when alerts fire. Create thes
 |---|---|
 | `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-04-setup-alerting/powershell/Deploy-ActionGroup.ps1` | Creates the Azure Monitor action group that tells the operations team about alerts, from infrastructure.yml. Supports `-WhatIf`. |
 
-Requires: PowerShell 7.
+Parameters: `-InfrastructureFile` (mandatory) and `-LogPath`. Requires PowerShell 7, the Az PowerShell modules, and a session signed in with `Connect-AzAccount -Tenant <azure.tenant_id>` (the script does not sign in); you need Monitoring Contributor (or Contributor) on `operations.monitoring.workspace_resource_group`.
+
+It creates only the action group (global), in that resource group, with one email receiver for each address of `operations.notifications.emails` and `operations.monitoring.alert_email`, and no alert rules: there is no toolkit script for the alert rules in this task, so create them in the portal as below. It is additive: a group that exists is not recreated, an address the group lacks is added and no receiver is removed. A group that exists but is disabled sends nothing; it is reported as `Disabled` (a warning) and enabled only when `operations.monitoring.action_group_enable_if_disabled` is true. Exit 0: the group exists with every listed address (created, already there, receivers added, or planned under `-WhatIf`), or monitoring is off. Exit 1: an Azure call or a precondition failed. Exit 2: a value in the file is missing or not usable, or no email address is listed.
+
+:::info Not in the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers the post-deployment phase of Part 4 only. It has no step for the action group, so run this script on its own.
+:::
 
 #### Run
 
 ```powershell
+Connect-AzAccount -Tenant <azure.tenant_id>
+
 ./Deploy-ActionGroup.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+./Deploy-ActionGroup.ps1 -InfrastructureFile ./infrastructure.yml
 ```
 
 </TabItem>
@@ -128,7 +138,7 @@ Requires: PowerShell 7.
 |---|---|
 | `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/task-04-setup-alerting/azurecli/Deploy-ActionGroup.azcli.ps1` | Creates the Azure Monitor action group that tells the operations team about alerts, from infrastructure.yml, with the Azure CLI. Supports `-WhatIf`. |
 
-Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`.
+Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>` (the script does not sign in). Parameters are `-InfrastructureFile` (mandatory) and `-LogPath`; exit codes and the `Disabled` handling are as for the PowerShell script.
 
 It creates only the action group, with one email receiver for each address of `operations.notifications.emails` and `operations.monitoring.alert_email`, and no alert rules. It is additive: an address the group lacks is added and no receiver is removed. Each receiver is named from its address; when that name is already taken by another receiver of the group, the name ends with `-` and the first 8 hex digits of the address's SHA-256, so every receiver has its own name. With `operations.monitoring.enabled` false it does nothing and exits 0.
 

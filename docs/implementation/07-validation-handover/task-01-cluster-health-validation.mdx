@@ -47,6 +47,8 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | Key | What the script does with it |
 |-----|------------------------------|
 | `cluster.name` | The cluster to check |
+| `nodes[]` | The management addresses the script connects to |
+| `identity.active_directory` | The deployment user and its secret reference, used as the remoting account unless `-Credential` is given |
 
 ---
 
@@ -70,19 +72,29 @@ Get-StoragePool -IsPrimordial $false; Get-VirtualDisk; Get-ClusterNetwork
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/07-validation-handover/task-01-cluster-health-validation/powershell/Test-AzureLocalClusterHealth.ps1` | Runs the checks and prints `PASSED`, `WARNING` or `FAILED` for each. Needs the failover clustering tools (a cluster node, or a management server with RSAT) |
+| `scripts/deploy/07-validation-handover/task-01-cluster-health-validation/powershell/Test-AzureLocalClusterHealth.ps1` | Read only. Runs the checks and prints `PASSED`, `WARNING` or `FAILED` for each. Every question is asked on a node over PowerShell remoting, so the host needs neither the failover clustering tools nor membership of the cluster's domain, and the cluster name need not resolve from it |
 
-| Parameter | Meaning |
-|-----------|---------|
-| `-InfrastructureFile` | The `infrastructure.yml` (schema 5). Required |
-| `-OutputFormat` | `Console` (default), `JSON` or `HTML` |
-| `-OutputPath` | The folder for the JSON or HTML report |
+`Test-ClusterHealth.ps1` no longer exists: it was the earlier name of this script, with `-ClusterName`. The script `Test-InfrastructureHealth.ps1` of [Part 6, Task 01](../06-testing-validation/task-01-infrastructure-health-validation.mdx) is a different script (it also runs `Test-Cluster`).
+
+| Parameter | Type | Meaning |
+|-----------|------|---------|
+| `-InfrastructureFile` | string, mandatory | The `infrastructure.yml` (schema 5) |
+| `-ComputerName` | string | The machine the cluster questions go to. Default: the first node of `nodes[]` that answers on WinRM; `cluster.name` when the file has no node address |
+| `-Credential` | pscredential | The account for the remoting sessions. Default: the deployment user of the file, through the secret resolver; the account that runs the script when the file has none |
+| `-OutputFormat` | `Console` (default), `JSON` or `HTML` | `JSON` and `HTML` write `cluster-health-YYYYMMDD-HHmmss.json` or `.html`; the report is not written in `Console` mode |
+| `-OutputPath` | string | The folder for the JSON or HTML report, created when missing. Without it the report goes to the current folder |
+
+The script has no `-WhatIf`: it changes nothing.
 
 ```powershell
 ./Test-AzureLocalClusterHealth.ps1 -InfrastructureFile ./infrastructure.yml -OutputFormat JSON -OutputPath ./handover
 ```
 
-Exit codes: `0` no check failed (warnings are listed), `1` a check failed, `2` `cluster.name` is missing or the file cannot be read.
+Exit codes: `0` no check failed (warnings are listed), `1` a check failed or the cluster could not be reached, `2` `cluster.name` is missing or the file cannot be read.
+
+:::note Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` does not run this script. The orchestrator covers the eleven post-deployment tasks of Part 4 phase 06 only; its `verification` step (`-Only task-09`) checks the deployed instance against the file and is a different check. Run this script on its own, or in the `validation` pipeline.
+:::
 
 </TabItem>
 </Tabs>
@@ -91,7 +103,7 @@ Exit codes: `0` no check failed (warnings are listed), `1` a check failed, `2` `
 
 ## Validation
 
-- [ ] Overall status is `PASSED` (exit code 0)
+- [ ] Overall status is `PASSED` (exit code 0). `WARNING` also exits 0: read each warning before you accept it
 - [ ] Every node is `Up`, the storage pools and virtual disks are `Healthy`, the quorum type is the one you configured in Phase 06 task 02
 
 ---
@@ -100,7 +112,7 @@ Exit codes: `0` no check failed (warnings are listed), `1` a check failed, `2` `
 
 | Issue | Cause | Resolution |
 |-------|-------|------------|
-| `Cannot connect to cluster` | The cluster name does not resolve, or the account has no rights | Check `cluster.name` and DNS; run as a cluster administrator |
+| `Cannot connect to cluster` | No node answered over PowerShell remoting, or the account has no rights on the node | Check `nodes[]` and WinRM (TCP 5985 or 5986) to the node; use a cluster administrator account (`-Credential` or the deployment user of the file) |
 | `WARNING` for the Arc agent | The agent reports a state other than `Connected` | [Task 02](./task-02-arc-connectivity-validation.mdx) |
 | A virtual disk is `Warning` after a reboot | A storage repair job is running | `Get-StorageJob`; wait for it to finish |
 

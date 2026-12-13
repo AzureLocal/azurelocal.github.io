@@ -105,9 +105,11 @@ Remove-NetRoute -InterfaceAlias "Ethernet 2" -DestinationPrefix "0.0.0.0/0" -Con
 
 ```bash
 az stack-hci-vm network nsg rule create \
-  --nsg-name nsg-iic-production \
-  --resource-group rg-iic-platform-01 \
+  --nsg-name <nsg-name> \
+  --resource-group <resource-group> \
   --subscription <subscription-id> \
+  --custom-location <custom-location-resource-id> \
+  --location <azure-region> \
   --name "Allow-SQL-AppTier" \
   --priority 300 \
   --direction Inbound \
@@ -123,10 +125,11 @@ az stack-hci-vm network nsg rule create \
 
 ```bash
 az stack-hci-vm network nsg rule delete \
-  --nsg-name nsg-iic-production \
-  --resource-group rg-iic-platform-01 \
+  --nsg-name <nsg-name> \
+  --resource-group <resource-group> \
   --subscription <subscription-id> \
-  --name "Allow-SQL-AppTier"
+  --name "Allow-SQL-AppTier" \
+  --yes
 ```
 
 ### Associate NSG with VM NIC
@@ -170,8 +173,8 @@ Remove-NetRoute -InterfaceAlias "Ethernet 2" -DestinationPrefix "0.0.0.0/0" -Con
 
 ```bash
 az stack-hci-vm network nsg rule list \
-  --nsg-name nsg-iic-management \
-  --resource-group rg-iic-platform-01 \
+  --nsg-name <nsg-name> \
+  --resource-group <resource-group> \
   --subscription <subscription-id> -o table
 ```
 
@@ -228,11 +231,15 @@ See procedure steps above for manual execution guidance.
 | Script | What it does |
 |---|---|
 | `scripts/deploy/05-operational-foundations/phase-01-sdn-deployment/task-02-configure-network-security-groups/powershell/Invoke-SdnIntegration-Orchestrated.ps1` | Runs the three steps in order. A step that ends with exit code 1 or 2 stops the run. `-WhatIf` goes to steps 1 and 2, which read Azure and change nothing; step 3 is not run under `-WhatIf`, because it would report the groups that the plan has not created. `-RemoveUnlistedRules` goes to step 2. It takes `-InfrastructureFile` (required), `-RemoveUnlistedRules` and `-LogPath`. Exit 0: every step ended with 0. Exit 1: a step failed. Exit 2: a value in the file is missing or SDN is off. |
-| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-07-configure-nsgs/powershell/New-NetworkSecurityGroup.ps1` | Step 1. Creates the network security groups of `networking.network_security_groups[]` and the rules a group lacks. Needs `sdn.enabled: true`. Refuses a group without rules. |
-| `scripts/deploy/05-operational-foundations/phase-01-sdn-deployment/task-02-configure-network-security-groups/azurecli/Set-NetworkSecurityGroupRule.azcli.ps1` | Step 2. Updates the rules that differ from the file. |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-07-configure-nsgs/powershell/New-NetworkSecurityGroup.ps1` | Step 1. Creates the network security groups of `networking.network_security_groups[]` and the rules a group lacks. Needs `sdn.enabled: true`; with it off, or with a group that has no rules, it exits 2 and creates nothing. A group that exists is reported as `AlreadyExists` and left alone, and a rule that exists but differs is reported, not changed (step 2 changes it). Nothing is deleted. Supports `-WhatIf`. |
+| `scripts/deploy/05-operational-foundations/phase-01-sdn-deployment/task-02-configure-network-security-groups/azurecli/Set-NetworkSecurityGroupRule.azcli.ps1` | Step 2. Creates the rules of the file that a group lacks and updates the rules that differ from the file. A rule the group has and the file does not list is reported as `Unlisted`; it is removed only with `-RemoveUnlistedRules`, after every rule of the file is in place. A group that does not exist is reported as `Failed` (this script never creates a group). A rule of the file whose priority is held by an unlisted rule fails: remove that rule, then run again. Supports `-WhatIf`. |
 | `scripts/deploy/05-operational-foundations/phase-01-sdn-deployment/task-03-configure-network-security-groups/azurecli/Test-NetworkSecurityGroupRule.azcli.ps1` | Step 3. Checks every group and rule against the file. Read only. |
 
-Prerequisites: SDN enabled by Azure Arc (`sdn.enabled` true; `Enable-ArcSdn.ps1` of the post-deployment SDN task), the Azure CLI with the `stack-hci-vm` extension, signed in with `az login --tenant <azure.tenant_id>`.
+Prerequisites: SDN enabled by Azure Arc (`sdn.enabled` true; `Enable-ArcSdn.ps1` of the post-deployment SDN task), the Azure CLI with the `stack-hci-vm` extension (the scripts do not install it), signed in with `az login --tenant <azure.tenant_id>` (the scripts do not sign in, and step 1 stops when the signed-in tenant is not `azure.tenant_id`). None of the three steps associates a group with a logical network or a network interface.
+
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` (in `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/`) covers only step 1 of this task: its step `nsgs` runs `New-NetworkSecurityGroup.ps1` when `networking.network_security_groups` is not empty and `sdn.enabled` is true (`-Only task-07`, with `-Mode Plan` or `-Mode Apply`; `-Route AzureCli` runs the Azure CLI twin of that script). It does not update or remove rules and does not verify them: the Day 2 work of this page runs from `Invoke-SdnIntegration-Orchestrated.ps1`.
+:::
 
 #### Run
 

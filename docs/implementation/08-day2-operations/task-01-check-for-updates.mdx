@@ -93,6 +93,18 @@ Review `HealthState`: `Failure`, `Error` or `Warning` has to be fixed before an 
 | `-Credential` | The deployment user. Without it the account that runs the script is used |
 | `-WaitMinutes`, `-PollSeconds` | Read again every `-PollSeconds` (default 60) until an update is offered or `-WaitMinutes` (0 to 240, default 0) have passed. The wait stops at once, with the verdict `AttentionNeeded`, when an update failed or needs a prerequisite, the health is `Failure`, `Error` or `Warning`, or the update environment is `UpdateFailed`, `NeedsAttention` or `PreparationFailed`: waiting longer fixes none of them |
 | `-OutputPath` | Also write the whole report as JSON to this file. Keep it out of the repository |
+| `-LogPath` | Also append the progress lines to this file. Keep it out of the repository |
+
+How the script behaves, exactly:
+
+- **Read only.** It has no `-WhatIf` (it changes nothing to plan). It reads `Get-SolutionUpdateEnvironment` and `Get-SolutionUpdate` over PowerShell remoting, as the account that runs it or as `-Credential`. It signs in to nothing and reads no secret.
+- **Polling.** With `-WaitMinutes` greater than 0 it reads again every `-PollSeconds` while no update is offered. An update counts as offered when it is `Ready`, `ReadyToInstall`, `HealthCheckExpired`, `AdditionalContentRequired`, or running. When the time is over with nothing offered, the verdict is `UpToDate` and the exit code is 0: the exit code alone does not tell a timeout from a cluster that is current, so read the verdict or the JSON (`Reads` holds the number of reads).
+- **Blocks on.** It blocks nothing; it reports. The verdict is `AttentionNeeded` (exit 1) when an update is in a failed state or needs a prerequisite, when the health is `Failure`, `Error` or `Warning`, or when the update environment state is `UpdateFailed`, `NeedsAttention` or `PreparationFailed`.
+- **Per update.** One row for each update that is not `Installed`, `Obsolete`, `Invalid` or `Recalled`, with `Next`: `Start` (`Ready`, `ReadyToInstall`, `HealthCheckExpired`: task 02; a standalone SBE update is marked as one the vendor must call urgent), `ImportSbe` (`AdditionalContentRequired`), `Follow` (running), `Wait` (`ScanInProgress`, `NotApplicableBecauseAnotherUpdateIsInProgress`, `PendingOEMValidation`), `Attention` (a failed state or `HasPrerequisite`).
+- **Target version.** `operations.updates.target_version` only adds a note to the report (installed or older, offered with its state, or not offered yet). It does not change the verdict.
+- **Event feed.** It appends `update-events.jsonl` (mode `Check`) to the events folder (`deployment.events_directory`, else `%ProgramData%\AzureLocalToolkit\<cluster.name>\events`) for [Sonar](./observability.mdx). The Azure CLI variant writes none.
+- **Output.** The rows, then a summary; with `-OutputPath` the JSON holds the cluster, versions, health, `LastChecked`, the verdict, `Attention` and every update.
+- **Roles.** The account that runs the script must be able to open a remoting session to a cluster machine: Learn signs in with the deployment user. The Azure CLI script needs only read access to the cluster resource.
 
 #### Run
 
@@ -125,6 +137,7 @@ The Azure CLI has no `az stack-hci update` command, so the script reads the two 
 | `-InfrastructureFile` | The `infrastructure.yml` (schema 5). Required |
 | `-MaxCheckAgeHours` | The longest time since the update service last checked (1 to 720, default 48). Longer is `AttentionNeeded`: the cluster is not looking for updates |
 | `-OutputPath` | Also write the whole report as JSON to this file |
+| `-LogPath` | Also append the progress lines to this file |
 
 ```powershell
 az login --tenant <tenant-id>
@@ -156,6 +169,10 @@ az login --tenant <tenant-id>
 | `AdditionalContentRequired` | An update waits for the hardware vendor's SBE files | [SBE update import](../04-cluster-deployment/phase-06-post-deployment/task-11-sbe-update-import.mdx), then check again |
 | `UpdateRunning` | An update is `Downloading`, `Preparing`, `HealthChecking` or `Installing` | Wait. Run this task again to follow it |
 | `AttentionNeeded` | An update failed or needs a prerequisite, the health is `Failure`, `Error` or `Warning`, the update environment is `UpdateFailed`, `NeedsAttention` or `PreparationFailed`, or (Azure CLI) a critical or warning readiness check failed or the update service has not checked for too long | Read the `[attention]` lines. Fix them before an update is started |
+
+:::note Run it from the orchestrator
+The post-deployment orchestrator (`Invoke-AzureLocalPostDeployment.ps1`, [Part 4, phase 06](../04-cluster-deployment/phase-06-post-deployment/index.mdx)) does **not** run this check: it has no step for task 01 of this part. Run the script by itself right after the deployment, or let the check pipeline run it (see [Run Day 2 Operations in a Pipeline](./run-day2-in-a-pipeline.mdx)). The orchestrator's last step, the SBE import (phase 06, task 11), is what you run when this check says `AdditionalContentRequired`.
+:::
 
 Exit codes: `0` the cluster was read and nothing needs attention (an update may be offered), `1` it could not be read, the verdict is `AttentionNeeded`, or (Azure CLI) the earlier subscription could not be put back, `2` a value in the file is missing or not usable (nothing is sent).
 

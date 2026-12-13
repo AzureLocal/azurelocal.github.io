@@ -101,7 +101,7 @@ On GitHub, copy a file to `.github/workflows/` in your repository. On GitLab, ea
 
 ### The rules every day 2 pipeline follows
 
-- **Plan first.** A pipeline that changes something runs the script with `-WhatIf` as a read-only plan job. The approved job starts only when the plan succeeded. A plan that fails (a node that is not in the file, an update already running, a health state of `Failure`) ends the run before anyone is asked to approve.
+- **Plan first.** A pipeline that changes something runs the script with `-WhatIf` as a read-only plan job. The approved job starts only when the plan succeeded. A plan that fails (a node that is not in the file, a health state of `Failure`, `Error` or `Warning` on the update environment, an update that is in a failed state) ends the run before anyone is asked to approve. An update that is already running is not a failure: the update plan reports `AlreadyRunning` and exits 0.
 - **One approval environment.** Every job that changes the cluster runs behind `devops.pipelines.environments.operations` (the variable `AZL_ENVIRONMENT_OPERATIONS`). The storage load test of the validation pipeline uses it too. Make it an entry of `devops.environments[]` with `approval_required: true`, and give it the approvers of your change process.
 - **Never two changes together.** The update, the node maintenance, the changing cluster operations and the storage load test share one lock. The read-only jobs hold no lock.
 - **One node per run.** The node is a run input, and the script gets `-RequireNodeInFile`. There is no matrix and no loop over nodes. Run the pipeline again for the next node after the storage has repaired (exit code 0).
@@ -127,10 +127,10 @@ The schedule is the key `devops.pipelines.schedules.check_for_updates` of `infra
 |----------|-----------------------|------------|
 | GitHub Actions | The `cron` line of `on.schedule` in `day2-check-updates.yml`. The sample carries the registry default | Change the line in your copy when your key differs. A scheduled run has no inputs, so it takes the Azure view |
 | GitLab CI | The project (**CI/CD > Schedules**), not the file | Create a schedule for the default branch with the value of the key. The Azure view is the default of `UPDATECHECK_SOURCE` |
-| Azure DevOps | Not in the sample | See the note below |
+| Azure DevOps | The `schedules` block of `day2-check-updates.yml`, with the registry default `17 4 * * *` and the branch `main` | Change the `cron` line and the branch in your copy when your key or default branch differs |
 
-:::note Azure DevOps cannot schedule the sample as it is
-An Azure DevOps schedule cannot use variables, and a scheduled run cannot supply run parameters. The sample's parameters `infrastructure_file`, `agent_pool`, `service_connection` and `variable_group` have no default, because no value of a deployment is written in a pipeline file. So the sample carries the `schedules` block only as a comment. To schedule the check, copy the file, give those four parameters the values of your deployment as defaults, and add the `schedules` block with the value of the key. Schedules set in the pipeline's Triggers settings take precedence over YAML schedules ([Configure schedules for pipelines](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/scheduled-triggers)).
+:::note Azure DevOps schedules are written in the file
+An Azure DevOps schedule cannot use variables ([Configure schedules for pipelines](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/scheduled-triggers)), so the `cron` line and the branch of the `schedules` block are written in `day2-check-updates.yml`: the sample carries the registry defaults of `devops.pipelines.schedules.check_for_updates` and `devops.repository.default_branch`. A scheduled run cannot be asked for a parameter, so every parameter has a default (`source` is `azure`); the values of a deployment (the pool, the service connection, the variable group and the infrastructure file) are compile-time variables of `variables/pipeline-settings.yml`, generated from `infrastructure.yml`, not run parameters. Schedules set in the pipeline's Triggers settings take precedence over YAML schedules.
 :::
 
 ### Start the solution update (task 02)
@@ -141,7 +141,7 @@ An Azure DevOps schedule cannot use variables, and a scheduled run cannot supply
 | `PrepareOnly` | The plan, then, after the approval, `-PrepareOnly`: it downloads the update and runs the readiness checks. Learn recommends this before the maintenance window. An update prepared this way must be installed with PowerShell, not from the portal |
 | `Install` | The plan, then, after the approval, the script starts the update. It does not wait: the update takes hours and the machines restart. Follow it with the check for updates, Azure Update Manager in the portal, or Sonar |
 
-The mode is `AfterDeployment` (start only when `operations.updates.install_after_deployment` is true) or `OnDemand` (the monthly update; the person who approves is the decision). Inputs: `action` and `update_mode` (GitHub and Azure DevOps), `DAY2UPDATE_ACTION` and `DAY2UPDATE_MODE` (GitLab). The pipeline does not sign in to Azure.
+In the `Plan` stage the pipeline passes the chosen mode, `-WhatIf` and, for the action `PrepareOnly`, `-PrepareOnly`; the approved stage passes the mode and `-PrepareOnly` (never `-WhatIf`). The mode is `AfterDeployment` (start only when `operations.updates.install_after_deployment` is true) or `OnDemand` (the monthly update; the person who approves is the decision). Inputs: `action` and `update_mode` (GitHub and Azure DevOps), `DAY2UPDATE_ACTION` and `DAY2UPDATE_MODE` (GitLab). The pipeline does not sign in to Azure. Neither this pipeline nor the post-deployment orchestrator (`Invoke-AzureLocalPostDeployment.ps1`) runs the update as part of a deployment: the orchestrator covers only the SBE import (phase 06, task 11). Starting the first update after a deployment is this pipeline, or the script by hand, in the mode `AfterDeployment`.
 
 ### Node maintenance (task 03)
 
@@ -212,7 +212,7 @@ One action per run.
 - **Approval**: `Apply` is a deployment job in the environment named by `AZL_ENVIRONMENT_OPERATIONS` of `pipelines/azure-devops/variables/approval-environments.yml`. The name is bound when the pipeline is compiled, so the person who queues a run cannot choose it. While the variable is empty, a run that would change something fails in the stage `ApprovalEnvironmentNotSet` and changes nothing. The read-only stages run as before.
 - **Lock**: `lockBehavior: sequential` on the pipeline and on the `Apply` stage, and the Exclusive lock check of the one `operations` environment. That check is what keeps an update and a node reboot apart.
 - **Checks**: add Approvals, an Exclusive lock and a Branch control check to the environment. See [Azure DevOps: Approval environments](../../automation/02-cicd-pipelines/azure-devops-pipelines.mdx#approval-environments).
-- **Run parameters** with no default: `infrastructure_file`, `agent_pool` and `variable_group` in every pipeline, and `service_connection` in the check for updates and the node maintenance. Start the pipelines by hand (`trigger: none`).
+- **Run parameters**: only the choices of the run (`source`, `action`, `update_mode`, `node`, `enable`). The pool, the service connection, the variable group and the infrastructure file are compile-time variables of `variables/pipeline-settings.yml`, generated from `infrastructure.yml`. Start the pipelines by hand (`trigger: none`); only the check for updates has a schedule.
 
 </TabItem>
 </Tabs>

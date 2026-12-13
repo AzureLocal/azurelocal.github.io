@@ -146,7 +146,7 @@ Add-VMHardDiskDrive -VMName $VMName -Path $StorageDisk.Path
 ### Step 1.4: Install Protection Agent on Cluster Nodes
 
 :::warning Application Control
-If Azure Benefits is enabled with WDAC, temporarily switch to **Audit** mode before agent installation.
+With a MABS version earlier than V4 UR2, switch Application Control (WDAC) to **Audit** mode before the agent is installed, then switch back to Enforced. MABS V4 UR2 and later can deploy the agent in Enforced mode once you create an Application Control supplemental policy for MABS. If Azure Benefits is enabled, also disable the firewall rule `AzsHci-ImdsAttestation-Block-TCP-In` for the agent WMI queries. See [Back up Azure Local VMs with Azure Backup Server](https://learn.microsoft.com/azure/backup/back-up-azure-stack-hyperconverged-infrastructure-virtual-machines).
 :::
 
 <Tabs groupId="deployment-method">
@@ -154,28 +154,51 @@ If Azure Benefits is enabled with WDAC, temporarily switch to **Audit** mode bef
 
 ### PowerShell
 
-> **When to use**: This task is parked and nothing runs it. The scripts below are under `scripts/deferred` and they still read an older configuration layout.
+> **When to use**: This task is parked and nothing runs it. The scripts below are under `scripts/deferred`, read an older configuration layout, and do **not** install the protection agent on the nodes. Install the agent as described in this step. What the scripts do is create the Recovery Services vault and a backup policy (the Azure side of Steps 1.2 and 1.6).
+
+:::info Run it from the orchestrator
+Not covered. `Invoke-AzureLocalPostDeployment.ps1` runs only the eleven post-deployment tasks of phase 06 of the Implementation guide (SDN, quorum, security groups, SSH, storage, VM images, NSGs, logical networks, verification, external storage, SBE import). It has no backup step. `Invoke-BackupConfiguration-Orchestrated.ps1` next to the task script is a placeholder: it does nothing and ends with exit code 3 (not implemented).
+:::
 
 #### Script
 
 | Script | What it does |
 |---|---|
-| `scripts/deferred/backup-dr/phase-03-backup-dr/task-01-configure-azure-backup/azurecli/Set-BackupConfiguration.azcli.ps1` | Configures Azure Backup for Azure Local cluster using Azure CLI. |
-| `scripts/deferred/backup-dr/phase-03-backup-dr/task-01-configure-azure-backup/powershell/Set-BackupConfiguration.ps1` | Configures Azure Backup and Disaster Recovery for Azure Local. |
+| `scripts/deferred/backup-dr/phase-03-backup-dr/task-01-configure-azure-backup/powershell/Set-BackupConfiguration.ps1` | Az PowerShell route. Creates (or reuses) a Recovery Services vault with geo-redundant storage, creates (or reuses) an Azure VM backup policy, lists the VMs of the cluster, checks that a MABS server is reachable when the config file names one, calls the Site Recovery vault settings, and writes a summary JSON. |
+| `scripts/deferred/backup-dr/phase-03-backup-dr/task-01-configure-azure-backup/azurecli/Set-BackupConfiguration.azcli.ps1` | Azure CLI route. Creates the vault and a backup policy with `az`, and prints Site Recovery guidance. |
+
+#### Parameters
+
+| Parameter | `Set-BackupConfiguration.ps1` | `Set-BackupConfiguration.azcli.ps1` |
+|---|---|---|
+| `-ClusterName` | Mandatory, string | Mandatory, string |
+| Resource group | `-ResourceGroup`, mandatory, string | `-ResourceGroupName`, mandatory, string |
+| `-VaultName` | Optional. Default `rsv-<ClusterName>` | Optional |
+| `-Location` | Optional. Default: the location of the resource group | Optional |
+| `-SubscriptionId` | Optional. Without it the current Az context is used | Optional |
+| Retention | `-RetentionDays` (int, default 30) is the daily retention. Weekly (12 weeks, Sunday) and monthly (12 months) are fixed in the script | `-DailyRetentionDays` (30), `-WeeklyRetentionWeeks` (12), `-MonthlyRetentionMonths` (12) |
+| `-BackupPolicyName` | Optional. Default `DefaultVMBackupPolicy` | Not a parameter |
+| `-ConfigFile` | Optional path to a config file read through the old helper scripts | Same |
+
+Neither script has `-WhatIf` (`SupportsShouldProcess` is not set) and neither takes a credential. The Az route needs the Az.RecoveryServices module and connects with `Connect-AzAccount` when there is no context; the CLI route needs Azure CLI signed in. The account needs a role that can create a vault and a backup policy in the resource group (for example Backup Contributor plus Contributor on the group). The Az route exits with code 1 on any failure.
 
 #### Run
 
 ```powershell
-.\Set-BackupConfiguration.azcli.ps1 -ClusterName "AZL-CLUSTER01" -ResourceGroupName "rg-azl-backup" -VaultName "rsv-azl-prod"
+.\Set-BackupConfiguration.ps1 -ClusterName "<cluster-name>" -ResourceGroup "<resource-group>" -VaultName "<vault-name>"
 
-.\Set-BackupConfiguration.ps1 -ClusterName "azl-cluster-01" -ResourceGroup "rg-azl-01" -VaultName "rsv-azl-01"
+.\Set-BackupConfiguration.azcli.ps1 -ClusterName "<cluster-name>" -ResourceGroupName "<resource-group>" -VaultName "<vault-name>"
 ```
+
+:::warning What the scripts do not do
+The Az route only logs the VMs it finds and states that Azure Local VMs need MABS: it does not enable protection of any VM. The policy it creates is an Azure VM policy (daily at 02:00). The summary file is written to `$env:TEMP\backup-config-<ClusterName>.json`. A new vault is set to geo-redundant storage, not the locally redundant type; change this before the first item is protected if you want another type.
+:::
 
 </TabItem>
 
 </Tabs>
 
-After agent installation, re-enable WDAC if it was disabled.
+After agent installation, switch Application Control back to Enforced if you changed it.
 
 ### Step 1.5: Create Protection Group for VMs
 

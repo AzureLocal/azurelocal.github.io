@@ -76,7 +76,7 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 
 ## Report Output
 
-All results are saved to:
+When you follow the manual steps, results are saved to:
 ```
 \\<ClusterName>\ClusterStorage$\Collect\validation-reports\
 ├── 02-vmfleet-storage-baseline-YYYYMMDD.csv
@@ -826,9 +826,27 @@ See procedure steps above for manual execution guidance.
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/06-testing-validation/task-02-vmfleet-storage-testing/powershell/Invoke-VmFleetStorageTest.ps1` | Deploys VMFleet for storage performance testing on Azure Local. Supports `-WhatIf`. |
+| `scripts/deploy/06-testing-validation/task-02-vmfleet-storage-testing/powershell/Invoke-VmFleetStorageTest.ps1` | Deploys VMFleet for storage performance testing on Azure Local. Accepts `-WhatIf` (see below for what it skips). |
 
-Requires: PowerShell 7.
+Requires: PowerShell 7, run on a host with the failover clustering and storage cmdlets (a node or a management host with the tools), and access to the PowerShell Gallery when the `VMFleet` module is not installed (the script installs it for the current user).
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `-InfrastructureFile` | string, mandatory | none | The master `infrastructure.yml`. Only `cluster.name` and `storage.pool.name` are read. Without `storage.pool.name` the one pool of the cluster is used; with more than one pool the script stops. |
+| `-VmCount` | int | 4 | VMs per node. |
+| `-DurationSeconds` | int | 300 | Duration of each of the three workload runs. |
+| `-CollectVolumeSizeGiB` | int | 50 | Size of the `Collect` volume, created when no CSV with `Collect` in its name exists. |
+| `-VmFleetModuleVersion` | string | latest | Version of the `VMFleet` module to install when it is missing. |
+| `-FleetAdminCredential` | pscredential | none | Administrator account of the fleet VMs. Required unless `-WhatIf`; the script never prompts. |
+| `-OutputPath` | string | `.\logs\validation-reports` | The folder for the report. |
+
+The script runs three fixed workloads: 4K random read, 256K sequential write and a 70/30 mixed 8K profile. It creates the `Collect` volume and a fleet of VMs and removes the fleet at the end, so it is not read only. It does not run `Install-Fleet`, `New-Fleet`, `Measure-FleetCoreWorkload` or `Start-FleetSweep`, creates no per-node Fleet volumes and takes no base VHD parameter, so the folder structure, the Windows Server Core VHD and the fleet VMs prepared in the manual steps are not created by it. Use the manual steps for the baseline you hand over, and treat the script as unverified against VMFleet 2.x until it has been run on a lab cluster.
+
+The report is a JSON file named `02-vmfleet-storage-YYYYMMDD-HHmmss.json` in `-OutputPath`, with total IOPS, average latency and throughput per profile. It writes no CSV and no `summary.txt`.
+
+`-WhatIf`: the script itself guards only the module install and `Remove-Fleet`; the volume and fleet commands receive the preference through the cmdlets they call. Treat `-WhatIf` as a check of the parameters and the file, not as a full dry run, and do not rely on it to prove nothing is created. If `VMFleet` is not installed, `-WhatIf` skips the install and the import then fails.
+
+Exit codes: `0` the runs finished (or the plan is shown under `-WhatIf`); `1` a run failed; `2` `cluster.name` is missing, the file cannot be read, or `-FleetAdminCredential` is missing.
 
 #### Run
 
@@ -840,6 +858,10 @@ Requires: PowerShell 7.
 # The script never prompts for it; it is required unless -WhatIf.
 ./Invoke-VmFleetStorageTest.ps1 -InfrastructureFile ./infrastructure.yml -FleetAdminCredential $fleetCredential -VmCount 4 -DurationSeconds 300
 ```
+
+:::note Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` does not cover this task. It runs only the post-deployment tasks of Part 4 phase 06 and has no switch for VMFleet testing. Run this script on its own.
+:::
 
 </TabItem>
 </Tabs>

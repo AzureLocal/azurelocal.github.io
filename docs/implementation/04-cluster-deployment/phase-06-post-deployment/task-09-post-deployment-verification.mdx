@@ -39,7 +39,7 @@ Verify that all Phase 06 tasks completed successfully. This task must pass befor
 
 **Prerequisites:**
 
-- Tasks 01–07 complete
+- Tasks 01–08 complete (Task 09 checks the results of Tasks 02 to 08; Task 10 only for hybrid storage)
 - Administrative access to cluster and management server
 - Azure credentials with Reader access to the cluster resource group
 
@@ -55,21 +55,21 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 
 | Task | Check | Expected |
 |------|-------|----------|
-| 02 | Quorum type configured | `CloudWitness` or `FileShareWitness` |
-| 02 | Quorum state | `Normal` |
+| 02 | Quorum type configured; every node that is Up has a vote | Set; no node without a vote |
+| 02 | Witness matches `cluster.witness.type` (`cloud` is a Cloud Witness, `file_share` is a File Share Witness, `none` expects no witness) | Witness resource of that type, `Online` |
 | 03 | Admin AD group in `Administrators` on all nodes | Present |
 | 03 | Operator AD group in `Remote Management Users` on all nodes | Present |
-| 04 | `sshd` service running on all nodes | `Running` |
-| 04 | Port 22 reachable on all nodes | `TcpTestSucceeded : True` |
+| 04 | `sshd` service running on all nodes (a node where sshd is not installed or not running is reported as skipped, because SSH is optional) | `Running` |
+| 04 | Port 22 reachable on all nodes where sshd runs | `TcpTestSucceeded : True` |
 | 05 | Storage pool health (S2D) | `Healthy` |
-| 05 | CSV volumes mounted and online | Count matches design |
+| 05 | CSV volumes mounted and online; every volume of `storage.volumes[]` and every LUN of `storage.san.luns[]` is an Online CSV of that name; virtual disks Healthy | At least one CSV, all Online, every named volume found |
 | 05 | SAN LUN health (SAN only, FC or iSCSI) | `Healthy` for all SAN disks |
 | 05 | MPIO path count (SAN only) | ≥2 paths per LUN |
 | 05 | `UniqueId` of SAN disks identical on every node (SAN only) | Same set on all nodes |
 | 10 | Hybrid only: MSDSM IDs registered, `Test-Cluster -Include Storage` passes, SAN storage paths registered | See [Task 10](./task-10-enable-external-storage-hybrid.mdx) |
 | All | `Get-SolutionHealthSummary` (new in 2610) shows no critical or important health issues; for SAN clusters collect the `SANDiagnostics` log role if a storage check fails | Summary clean |
 | 06 | VM images in Azure | Provisioning state `Succeeded` |
-| 07 | Logical networks in Azure | Provisioning state `Succeeded` |
+| 08 | Logical networks in Azure; VLAN ID of each network that gives `vlan_id` | Every enabled network of the file exists and `Succeeded`; VLAN ID matches |
 
 ---
 
@@ -89,7 +89,7 @@ On a cluster node, run:
 ```powershell
 Get-ClusterQuorum | Format-List Cluster, QuorumResource, QuorumType
 ```
-Confirm a witness is set (`CloudWitness` or `FileShareWitness`). The script on the other tab also checks that the quorum state is `Normal`.
+Confirm a witness is set (`CloudWitness` or `FileShareWitness`) and its state is `Online`. The script on the other tab also checks that every node that is Up has a vote and that the witness type matches `cluster.witness.type`. (The cluster quorum object has no `Normal` state property; the script reads the state of the witness resource.)
 
 #### Task 03 — Security Groups
 
@@ -144,35 +144,39 @@ logical networks show provisioning state **Succeeded** and VLAN IDs match the si
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-09-post-deployment-verification/powershell/Invoke-PostDeploymentVerification-Orchestrated.ps1` | The whole verification in one run, read only. It runs `Invoke-VerifyPostDeployment.ps1` (below), then the Azure CLI script of this task, then two checks that neither covers: the solution health summary and, with an external SAN, the SAN disks. Each step runs even when an earlier one failed, so one run shows every problem. Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-09-post-deployment-verification/powershell/Invoke-PostDeploymentVerification-Orchestrated.ps1` | The whole verification in one run, read only. It runs `Invoke-VerifyPostDeployment.ps1` (below), then the Azure CLI script of this task, then Test-ArcSdn.ps1 when SDN is on, then two checks that none covers: the solution health summary and, with an external SAN, the SAN disks. Each step runs even when an earlier one failed, so one run shows every problem. Supports `-WhatIf` (passed to the first steps; the health and SAN steps are only listed). |
 | `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/task-09-post-deployment-verification/powershell/Invoke-VerifyPostDeployment.ps1` | Verifies a deployed Azure Local instance against `infrastructure.yml`. Read only. Supports `-WhatIf` (lists the checks and runs none). |
 
 `Invoke-PostDeploymentVerification-Orchestrated.ps1` runs five steps:
 
-1. `Invoke-VerifyPostDeployment.ps1` (the eight checks below).
+1. `Invoke-VerifyPostDeployment.ps1` (the eight checks below). With `-SkipAzure`, checks 7 and 8 of this script still read Azure, so the host still needs the Azure CLI, signed in, with the `stack-hci-vm` extension.
 2. `azurecli/Invoke-VerifyPostDeployment.azcli.ps1` (the Azure CLI tab). `-SkipAzure` leaves this step out, for a host without the Azure CLI.
 3. SDN, only when `sdn.enabled` is true: `Test-ArcSdn.ps1` of [Task 01](./task-01-deploy-sdn.mdx) (the Network Controller group and its resources are Online and the REST name resolves). With `sdn.enabled` not true the step is reported as Skipped with the reason `sdn.enabled is not true`.
 4. Solution health on one node: `Get-SolutionHealthSummary` (Azure Local 2610 and later; a status of FAILED fails, WARNING warns, SUCCESS passes), else `Get-SolutionUpdateEnvironment`. See Learn: [Use the Get-SolutionHealthSummary command](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-get-solution-health-summary-powershell-command?view=azloc-2611).
-5. Only when `scenario.storage_architecture` is `san` or `hybrid`, on every node: every Fibre Channel or iSCSI disk is Healthy, every MPIO disk has at least two paths, and the set of SAN disk unique IDs is the same on every node. With `hybrid` the array of `storage.san.array` is also registered in MSDSM (its vendor and product IDs are in `Get-MSDSMSupportedHw`) and the load balance policy is `RR`, as [Task 10](./task-10-enable-external-storage-hybrid.mdx) sets it.
+5. Only when `scenario.storage_architecture` is `san` or `hybrid`, on every node: every Fibre Channel or iSCSI disk is Healthy (otherwise collect the `SANDiagnostics` log role), every MPIO disk has at least two paths, and the set of SAN disk unique IDs is the same on every node. With `hybrid` the array of `storage.san.array` is also registered in MSDSM (its vendor and product IDs are in `Get-MSDSMSupportedHw`) and the load balance policy is the one the vendor table gives for the array, as [Task 10](./task-10-enable-external-storage-hybrid.mdx) sets it; a vendor that is not in the table is not judged. `Test-Cluster -Include Storage` is not run here (it is long and can disturb disks); Task 10 runs it with `-ValidateStorage`.
 
-It takes `-InfrastructureFile` (required), `-Credential`, `-TargetNode`, `-SkipAzure` and `-LogPath`. The login is `-Credential`, else the account the file names (the LCM user with Active Directory, the local administrator with local identity). Exit 0: every step passed (warnings allowed) or the checks were listed under `-WhatIf`. Exit 1: a step or a check failed. Exit 2: a value in the file is missing or there is no login.
+It takes `-InfrastructureFile` (required), `-Credential`, `-TargetNode` (node names or management addresses; passed to steps 1 and 2), `-SkipAzure` and `-LogPath` (passed to steps 1 and 2; the progress lines are appended to it). The login for the node, health and SAN steps is `-Credential`, else the account the file names (the LCM user with Active Directory, the local administrator with local identity). Exit 0: every step passed (warnings allowed) or the checks were listed under `-WhatIf`. Exit 1: a step or a check failed. Exit 2: a value in the file is missing or there is no login (also when step 1 or 2 ends with 2). A health status of WARNING, or a health state that has not finished, is a warning and does not fail the run. With `-WhatIf` the orchestrator lists the health and SAN steps as Plan and runs them not.
+
+:::info Run it from the orchestrator
+The post-deployment orchestrator `Invoke-AzureLocalPostDeployment.ps1` runs this script as step `verification` (`-Only verification` or `-Only task-09`). The step always applies, needs the cluster (the orchestrator probes it first) and is read only. In Plan mode the orchestrator passes `-WhatIf`, so the checks are only listed; in Apply mode it runs them. It passes `-InfrastructureFile`, a per-step `-LogPath`, `-Credential` (only if you gave `-Credential` to the orchestrator) and no `-TargetNode` or `-SkipAzure`, so every node is checked and the Azure step runs. `-Route AzureCli` has no effect on this step: the script already runs the Azure CLI script itself. Any warning the step writes makes the orchestrator report it as Warning and stop (exit 3) unless `-ContinueOnWarning`; a failed check ends the step with exit 1. See the [phase index](./index.mdx).
+:::
 
 `Invoke-VerifyPostDeployment.ps1` checks, in this order:
 
 1. **Cluster nodes**: every node of `nodes[]` is a cluster node and its state is Up.
 2. **Identity**: with `scenario.identity` `active_directory`, every node is joined to `identity.active_directory.domain_fqdn` and its secure channel works. With `local_identity`, every node is in a workgroup and the cluster name resource has `ADAware` 2.
-3. **Quorum**: a quorum type is set and the quorum state is Normal. The deployment creates the witness from `cluster.witness`.
-4. **Security groups**: each node has at least one group in Administrators and in Remote Management Users (from `identity.active_directory.security_groups[].local_groups`). Active Directory only.
-5. **SSH**: sshd runs on each node and TCP 22 answers.
+3. **Quorum**: a quorum type is set, every node that is Up has a vote, and the witness is the one `cluster.witness.type` asks for: `cloud` needs an Online Cloud Witness, `file_share` an Online File Share Witness, `none` or not set expects none (a witness found anyway is only a warning in the log). A value other than `cloud`, `file_share` or `none` fails.
+4. **Security groups**: each node has at least one group in Administrators and in Remote Management Users (from `identity.active_directory.security_groups[].local_groups`). Active Directory only; skipped with local identity or when the file puts no group in a local group.
+5. **SSH**: sshd runs on each node and TCP 22 answers. A node where sshd is not installed or not running is skipped, not failed; a node where sshd runs but TCP 22 does not answer fails.
 6. **Storage**: a non-primordial storage pool is healthy, at least one cluster shared volume exists and every one is Online, every virtual disk is Healthy, every volume of `storage.volumes[]` (Storage Spaces Direct) and every LUN of `storage.san.luns[]` (SAN, with `san` or `hybrid`) is an Online cluster shared volume of that name.
-7. **VM images in Azure**: the number of images that Succeeded is not below the number in `storage.vm_images[]`.
-8. **Logical networks in Azure**: the number that Succeeded is not below the number in `networking.logical_networks[]`, and each network of the file that gives a `vlan_id` exists in Azure with that VLAN ID.
+7. **VM images in Azure**: the number of images that Succeeded is not below the number in `storage.vm_images[]`. Skipped when the file lists none.
+8. **Logical networks in Azure**: every enabled network named in `networking.logical_networks[]` exists in Azure and Succeeded (compared by name, not by count; an entry with `enabled: false` is not expected), and each network of the file that gives a `vlan_id` exists in Azure with that VLAN ID. Skipped when the file lists none. This check fails until [Task 08](./task-08-logical-network-creation.mdx) has created the networks.
 
-The login is `-Credential`, else the account the file names: the LCM user (`identity.active_directory.lcm_user`) with Active Directory, the local administrator (`identity.local_admin`) with local identity. The password is a secret reference. The script never prompts: with neither it stops with exit code 2. Exit codes: 0 every check passed; 1 a check failed; 2 a value in the file is missing or there is no login.
+The checks of the cluster ask the first node with a management address over PowerShell remoting; the checks of one node ask that node at its management address, so the host needs neither the failover clustering tools nor the cluster's domain. The login is `-Credential`, else the account the file names: the LCM user (`identity.active_directory.lcm_user`) with Active Directory, the local administrator (`identity.local_admin`) with local identity. The password is a secret reference. The script never prompts: with neither it stops with exit code 2. Under `-WhatIf` no login is needed. Exit codes: 0 every check passed (skips allowed) or the checks were listed under `-WhatIf`; 1 a check failed; 2 a value in the file is missing or there is no login. The log goes to `logs\task-09-post-deployment-verification\<time>_VerifyPostDeployment.log` of the current folder unless `-LogPath` is given.
 
 The Azure CLI tab has a script for the checks that read Azure.
 
-Requires: PowerShell 7; modules FailoverClusters, Storage; the Azure CLI, signed in, for checks 7 and 8.
+Requires: PowerShell 7 with remoting to the nodes (the cluster modules are used on the nodes, not on your host); the Azure CLI, signed in, with the `stack-hci-vm` extension, for checks 7 and 8 and only when the file lists VM images or logical networks.
 
 #### Run
 
@@ -202,7 +206,7 @@ Requires: PowerShell 7; modules FailoverClusters, Storage; the Azure CLI, signed
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`. Needs the Azure CLI extensions `connectedmachine`, `stack-hci`, `stack-hci-vm`, `customlocation` (`az extension add --name connectedmachine`, `az extension add --name stack-hci`, `az extension add --name stack-hci-vm`, `az extension add --name customlocation`); the script does not install them.
 
-It checks the Arc machines and their extensions (including `WindowsOpenSSH`), the instance, the custom location, the cloud witness account, and that the numbers of storage paths, VM images and logical networks that Succeeded in Azure are not below the numbers in the file. With `sdn.enabled` true it also checks that the number of network security groups is not below `networking.network_security_groups[]`; otherwise that check is Skipped with the reason `sdn.enabled is not true`. It does not reach the nodes: the cluster state, domain membership, quorum, local groups, sshd, storage pool and cluster shared volumes are checked by the PowerShell script. `-TargetNode` limits the machine checks.
+It checks that every Arc machine of `nodes[]` exists in `azure.resource_group` and is Connected; that the Azure Local registration extensions (`AzureEdgeTelemetryAndDiagnostics`, `AzureEdgeDeviceManagement`, `AzureEdgeLifecycleManager`, `AzureEdgeRemoteSupport`) and `WindowsOpenSSH` are Succeeded; the instance and the custom location (`azure.custom_location`) are Succeeded; with `cluster.witness.type` `cloud`, the storage account `cluster.witness.storage_account`; and that the numbers of storage paths, VM images and logical networks (enabled entries only) that Succeeded in Azure are not below the numbers in the file. Unlike the PowerShell script, the logical network check here compares counts, not names, and does not check VLAN IDs. With `sdn.enabled` true it also checks that the number of network security groups is not below `networking.network_security_groups[]`; otherwise that check is Skipped with the reason `sdn.enabled is not true`. It does not reach the nodes: the cluster state, domain membership, quorum, local groups, sshd, storage pool and cluster shared volumes are checked by the PowerShell script. `-TargetNode` (node names) limits the machine checks. The script does not sign in and does not change the default subscription. It refuses, with exit 2 and before calling Azure (also under `-WhatIf`), a value of the file that holds `& | < > ^ %`, a double quote or a line break. Exit codes: 0 every check passed or planned under `-WhatIf`; 1 a check or a precondition failed (az missing, not signed in, wrong tenant); 2 a value in the file is missing or unusable. Run from the orchestrator it is part of the `verification` step (see the other tab); it has no step of its own.
 
 #### Run
 
@@ -221,7 +225,7 @@ It checks the Arc machines and their extensions (including `WindowsOpenSSH`), th
 
 All of the following must be true before proceeding to [Part 5: Operational Foundations](../../05-operational-foundations/index.mdx):
 
-- [ ] Cluster quorum configured and state is `Normal`
+- [ ] Cluster quorum configured, witness `Online`
 - [ ] Security groups applied to all cluster nodes (`Administrators` + `Remote Management Users`)
 - [ ] SSH running on all cluster nodes, port 22 reachable
 - [ ] Storage pool healthy, CSV volumes mounted and online
@@ -229,7 +233,7 @@ All of the following must be true before proceeding to [Part 5: Operational Foun
 - [ ] VM images staged with provisioning state `Succeeded`
 - [ ] Logical networks created for all workload VLANs, provisioning state `Succeeded`
 - [ ] VLAN IDs validated against site network plan
-- [ ] Verification script executed with zero failures
+- [ ] Verification script executed with zero failed checks (skips are explained)
 
 ---
 

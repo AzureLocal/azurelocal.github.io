@@ -43,7 +43,7 @@ This step performs comprehensive infrastructure validation before proceeding to 
 
 - [ ] Azure Local cluster deployed and accessible
 - [ ] Administrative credentials available
-- [ ] PowerShell 5.1+ or PowerShell 7
+- [ ] PowerShell 7 on the host that runs the script (the manual steps also run in Windows PowerShell 5.1 on a node)
 
 ## Values from infrastructure.yml
 
@@ -51,7 +51,7 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 
 ## Report Output
 
-Validation results are saved to:
+The manual steps below write their results to:
 ```
 \\<ClusterName>\ClusterStorage$\Collect\validation-reports\01-infrastructure-health-report-YYYYMMDD.txt
 ```
@@ -415,13 +415,31 @@ See procedure steps above for manual execution guidance.
 |---|---|
 | `scripts/deploy/06-testing-validation/task-01-infrastructure-health-validation/powershell/Test-InfrastructureHealth.ps1` | Validates Azure Local cluster infrastructure health. |
 
-Requires: PowerShell 7; modules FailoverClusters.
+Requires: PowerShell 7 and network access to the nodes over PowerShell remoting. The failover clustering tools are not needed on the host that runs the script, and the host does not have to be in the cluster's domain: every question is asked on a node.
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `-InfrastructureFile` | string, mandatory | none | The master `infrastructure.yml`. Only `cluster.name`, `nodes[]` and `identity.active_directory` are read. |
+| `-ComputerName` | string | first node of `nodes[]` that answers | The machine the cluster questions go to. |
+| `-Credential` | pscredential | the deployment user of the file, through the secret resolver | The account for the remoting sessions. |
+| `-TestClusterTimeoutMinutes` | int, 5 to 240 | 60 | How long to wait for `Test-Cluster`. |
+| `-OutputPath` | string | `.\logs\validation-reports` | The folder for the report. |
+
+The script is read only and has no `-WhatIf`. It checks node state, runs `Test-Cluster` (the System Configuration, Inventory, Network and Storage categories) as a one-shot scheduled task on a node, then reads Health Service faults, the Storage Spaces Direct pools, virtual disks and physical disks, and the Azure Arc agent status of each node that is up. It does not check cluster resources, quorum, CSV free space, Azure Local registration or the event log: the manual parts above cover those.
+
+The report is a JSON file named `01-infrastructure-health-YYYYMMDD-HHmmss.json` in `-OutputPath`, on the host that runs the script, not under `ClusterStorage$`. The `Test-Cluster` HTML report stays on the node; its path is written to the console.
+
+Exit codes: `0` every section is healthy; `1` a node is down, `Test-Cluster` failed, the Health Service reports a fault, the storage is not healthy, or the cluster cannot be reached; `2` `cluster.name` is missing or the file cannot be read. A disconnected Arc agent is reported on the console but does not change the exit code.
 
 #### Run
 
 ```powershell
 ./Test-InfrastructureHealth.ps1 -InfrastructureFile ./infrastructure.yml
 ```
+
+:::note Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` does not run this script. It runs the post-deployment tasks of Part 4 phase 06 only. Its `verification` step (`-Only task-09`) is a different, read-only check of the deployed instance against the file. Run this validation script on its own.
+:::
 
 </TabItem>
 </Tabs>

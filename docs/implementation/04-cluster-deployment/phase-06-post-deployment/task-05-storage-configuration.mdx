@@ -74,6 +74,19 @@ Both scripts:
 - Support `-WhatIf`, which changes nothing.
 - Use exit code 0 for success or nothing to do, 1 for a failed step, and 2 for a value in the file that is missing or not usable.
 
+:::info Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` covers this task as two steps, in this order: `storage-volumes` (`New-StorageVolume.ps1`) and `storage-paths` (`New-StoragePath.ps1`). `-Only task-05` runs both; `-Only storage-volumes` or `-Only storage-paths` runs one.
+
+- `storage-volumes` runs only when `storage.volumes` is not empty. The script alone also sets the pool alert threshold and the CSV read cache from `storage.pool` and `storage.csv` when `storage.volumes` is empty; the orchestrator skips the step in that case, so run `New-StorageVolume.ps1` alone for those two settings. The step needs the cluster to answer, and the orchestrator passes `-ComputerName` and `-Credential` to it.
+- `storage-paths` runs only when `storage.paths` is not empty. It does not connect to the cluster, so `-ComputerName` and `-Credential` are not passed to it. `-Route AzureCli` runs `New-StoragePath.azcli.ps1` for this step; `storage-volumes` has no Azure CLI twin and always runs the PowerShell script.
+- `-Mode Plan` passes `-WhatIf` to both. A storage path that points at a different folder than the file, and a connection note from the cluster, are written as warnings, so the orchestrator stops after that step unless `-ContinueOnWarning` is given. Each step gets its own `-LogPath` file inside the orchestrator log folder.
+- `New-SanVolume.ps1` (the SAN section at the bottom of this page) is not a step of the orchestrator, and the orchestrator has no step for the SAN LUNs of Task 05. For the hybrid attachment see [Task 10](./task-10-enable-external-storage-hybrid.mdx).
+
+```powershell
+./Invoke-AzureLocalPostDeployment.ps1 -InfrastructureFile ./infrastructure.yml -LogPath ./out -Mode Apply -Only task-05
+```
+:::
+
 The older scripts of this task are gone (`Invoke-StorageCSV-Orchestrated.ps1`, `Invoke-StoragePaths-Orchestrated.ps1`, `New-StorageCSV-Standalone.ps1`, `New-StoragePaths-Standalone.ps1`, `Set-StorageConfiguration.ps1` and `Set-StorageVolumesConfig.ps1`). They read `storage.volumes[]`, which does not exist in the master file. Move any such block to `storage.volumes` and `storage.paths` (see [Section 1](#section-1--volume-sizing--yaml-verification)).
 
 ## Section 1 — Volume Sizing & YAML Verification
@@ -218,6 +231,8 @@ $script = '.\scripts\deploy\04-cluster-deployment\phase-06-post-deployment\task-
 | `-LogPath` | Optional. Also append the progress lines to this file. Keep it out of the repository. |
 | `-WhatIf` | Read the cluster and change nothing. |
 
+With no `storage.volumes` and no pool or CSV cache setting in the file, the script says so and exits 0. The script also sets `storage.csv.read_cache_size_mib` and `storage.pool.thin_provisioning_alert_threshold_percent` when they are in the file (the threshold is a whole number from 1 to 100).
+
 **What you see.** One line per item with an action: `Created`, `AlreadyExists`, `Set`, `AlreadySet`, `WouldCreate`, `WouldSet`, `Verified` or `Failed`. After the creation the script checks the result and adds the rows `check storage pool ...` and `check volume ...` (they also appear under `-WhatIf` for volumes that exist): the pool is `Healthy` and `OK`, and each volume has a `Healthy` virtual disk of the size (within 1 GiB), the provisioning type and the resiliency of the file, and an `Online` cluster shared volume. A volume that exists with another size, type or resiliency is `Failed`: the script never changes it. Run it again: volumes that exist are reported as `AlreadyExists`. Exit code 1 means a step failed or the cluster could not be reached. Exit code 2 means a value in the file is missing or not usable.
 
 :::note Tiered volumes and provisioning
@@ -328,7 +343,7 @@ For each entry of `storage.paths` the script creates the storage path in `azure.
 
 An existing storage path is reported as `AlreadyExists` and left alone. If it points to a different folder than the file, the script warns. A storage path cannot be moved: create one with another name.
 
-Exit code 1 means an Azure call or a precondition failed (not signed in, wrong tenant, Az module missing, a creation failed). Exit code 2 means a value in the file is missing or not usable (for example a path on the infrastructure volume).
+Parameters: `-InfrastructureFile` (required), `-LogPath` and `-WhatIf`; there is no `-ComputerName` or `-Credential`, because it uses your Azure sign-in. After a creation it reads the storage path back, and it must read `Succeeded`; an existing one in the `Failed` or `Canceled` state fails the run. Under `-WhatIf` the rows are `WouldCreate`. With no `storage.paths` in the file it says so and exits 0. Exit code 1 means an Azure call or a precondition failed (not signed in, wrong tenant, Az module missing, a creation failed). Exit code 2 means a value in the file is missing or not usable (for example a path on the infrastructure volume).
 
 </TabItem>
 <TabItem value="cli" label="Azure CLI">
@@ -367,7 +382,7 @@ To create every path of `storage.paths` in one run from a host that has the Azur
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`. Needs the Azure CLI extension `stack-hci-vm` (`az extension add --name stack-hci-vm`); the script does not install it.
 
-Like the PowerShell script it creates each storage path in `azure.resource_group`, on the custom location `azure.custom_location`, in `azure.location`, with the file-level `tags`. It does not touch the cluster: create the volume first. A path on the infrastructure volume is refused. A storage path that exists is reported as `AlreadyExists` and left alone; a different folder is reported, since a storage path cannot be moved. Storage paths the deployment made (Express mode) are not touched.
+Like the PowerShell script it creates each storage path in `azure.resource_group`, on the custom location `azure.custom_location`, in `azure.location`, with the file-level `tags`. It does not touch the cluster: create the volume first. A path on the infrastructure volume is refused. The script has only `-InfrastructureFile` (required), `-LogPath` and `-WhatIf` and the same exit codes as the PowerShell script (it refuses a value with `& | < > ^ %` or a quote with exit code 2). It does not read the storage path back after creating it (the PowerShell script does). A storage path that exists is reported as `AlreadyExists` and left alone; a different folder is reported, since a storage path cannot be moved. Storage paths the deployment made (Express mode) are not touched.
 
 ```powershell
 ./New-StoragePath.azcli.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
@@ -572,7 +587,7 @@ storage:
 
 Portal alternative: the Azure Local resource, **Storage paths**, **+ Create storage path**, then enter the CSV folder (for example `C:\ClusterStorage\Volume1\vms`).
 
-`New-SanVolume.ps1` (in the same toolkit folder, `powershell/`) does Steps 1 to 3 from `storage.san.luns` of the file. It rescans every node, finds each LUN by `unique_id`, refuses a LUN a node does not see or a disk that is not empty, and creates the NTFS volume (64 KB units) and the CSV. It then checks the disk is `Healthy`, MPIO reports two or more paths, and the CSV is `Online` (`check LUN ...` rows). Run it with `-WhatIf` first. `Test-Cluster -Include Storage` stays manual.
+`New-SanVolume.ps1` (in the same toolkit folder, `powershell/`) does Steps 1 to 3 from `storage.san.luns` of the file (`name`, `unique_id`, `size_gib`, `lun_id`) and `storage.san.type`. It runs for `scenario.storage_architecture` `san` or `hybrid`; for anything else it does nothing. It rescans every node, finds each LUN by `unique_id`, refuses (`Refused`, exit code 1) a LUN a node does not see, a disk that is not RAW and empty, a disk of the wrong bus or size (more than 1 percent off `size_gib`), a disk MPIO does not report, or the infrastructure and performance history LUNs of the deployment, and creates the NTFS volume (64 KB units, GPT) and the CSV; it adds only the one disk it checked, not every available disk as Step 3 above does. It then checks the disk is `Healthy` and the CSV is `Online` (`check LUN ...` rows); fewer than two MPIO paths is a warning, not a failure. Parameters: `-InfrastructureFile` (required), `-ComputerName`, `-Credential`, `-LogPath` and `-WhatIf`. Exit codes: `0` done, already there, planned or nothing to do; `1` the cluster could not be reached, a step failed or a LUN was refused; `2` a value in the file is missing or not usable. Run it with `-WhatIf` first. `Test-Cluster -Include Storage` stays manual. The orchestrator does not run this script.
 
 ### SAN Storage Validation
 
