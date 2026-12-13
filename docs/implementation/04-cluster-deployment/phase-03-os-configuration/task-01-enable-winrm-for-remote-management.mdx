@@ -31,11 +31,11 @@ import TabItem from '@theme/TabItem';
 # Task 01: Enable WinRM for Remote Management
 
 :::note After simplified provisioning (ZTP): Not needed by hand
-The machine is already Arc-connected, and the toolkit opens WinRM through Azure Arc (`os_configuration.remoting.bootstrap_transport: arc`). Verify only. See the split below. See the [by-route table](./index.mdx#what-changes-by-route).
+The machine is already Arc-connected. The toolkit opens WinRM through Azure Arc only when `os_configuration.remoting.bootstrap_transport` is `arc` or `auto` (the default is `none`), and in `production` and `dmz` only with `-ApprovedBootstrap`. Verify only. See the split below and the [by-route table](./index.mdx#what-changes-by-route).
 :::
 
 :::tip The automated run does this task for you
-The [automated OS configuration run](../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx) covers this task in the **RemoteManagement** step (WinRM running and Automatic with a listener). Use the manual steps below when you can't use the run, or to understand or troubleshoot what it does. See [how the run works](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx).
+The [automated OS configuration run](../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx) covers this task in the **RemoteManagement** step (WinRM running and Automatic with a listener). Use the manual steps below when you can't use the run, or to understand or troubleshoot what it does. The step does not come first on a fresh node: the one-time bootstrap (when WinRM is closed to the host) and the first WinRM session come before it. See [First contact and WinRM](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx#first-contact-and-winrm-the-order-the-run-follows) and [how the run works](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx).
 :::
 
 [![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
@@ -55,12 +55,20 @@ Enable WinRM on each Azure Local node. How depends on the route:
 
 | Route | How WinRM is enabled | Account |
 |-------|----------------------|---------|
-| **OEM image or Microsoft ISO** | This task **must run directly on each node** via the iDRAC Virtual Console: WinRM cannot be enabled remotely because it does not exist yet on a fresh OS installation | The local administrator set during the OS install (`identity.local_admin`) |
-| **Simplified provisioning (ZTP)** | The machine is already Arc-connected, so the toolkit opens WinRM remotely through Azure Arc (`os_configuration.remoting.bootstrap_transport: arc`). No console is needed. After ZTP the WinRM firewall rule is limited to the node's own subnet, so a host on another subnet needs the rule widened (the automated run does this) | The built-in `Administrator`, with the password from `provisioning.simplified.admin`. `identity.local_admin` does not exist yet: the LocalAdmin step creates it later |
+| **OEM image or Microsoft ISO** | By hand, this task runs directly on each node via the iDRAC Virtual Console. The automated run can open WinRM itself with the one-time bootstrap (`os_configuration.remoting.bootstrap_transport`: `smb` or `auto`; `arc` only if the node is already Arc-connected), which needs your approval in `production` and `dmz` | The account the run signs in with is `-Credential`, else `identity.local_admin` with its vault password, so that account must exist on the node. The `smb` bootstrap uses the built-in `Administrator` with the same vault password |
+| **Simplified provisioning (ZTP)** | The machine is already Arc-connected, so the toolkit can open WinRM remotely through Azure Arc, with `bootstrap_transport: arc` or `auto` (the default `none` opens nothing; `production` and `dmz` need `-ApprovedBootstrap`). No console is needed. After ZTP the WinRM firewall rule is limited to the node's own subnet; the bootstrap widens it to the sources of the environment class | The `arc` route needs no sign-in. The WinRM session that follows uses `-Credential`, else `identity.local_admin`, which does not exist after ZTP yet (the LocalAdmin step creates it later): pass the built-in `Administrator` as `-Credential` (Known gap, issue #194, below). The run does not read `provisioning.simplified.admin` |
 
 The rest of this page is the **OEM image and Microsoft ISO** route.
 
 Once complete on all nodes, all subsequent Phase 03 tasks can be executed remotely from the management server.
+
+### What the manual task does and does not do
+
+The manual commands below create an **HTTP** listener (TCP 5985) only. `winrm quickconfig` and `Enable-PSRemoting` do not create an HTTPS listener (TCP 5986): that needs a certificate and a separate command ([Learn](https://learn.microsoft.com/windows/win32/winrm/installation-and-configuration-for-windows-remote-management#quick-default-configuration)). The automated run creates the HTTPS listener in its RemoteManagement step, in the classes that use HTTPS. See [When HTTPS exists, and who creates it](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx#when-https-tcp-5986-exists-and-who-creates-it).
+
+:::warning Known gap (issue #198): this task and the RemoteManagement step are not the same work
+The automated RemoteManagement step is not a scripted `winrm quickconfig`. It also sets the WinRM baseline (no unencrypted traffic, Basic and CredSSP off, CBT Strict), creates the HTTPS listener with a certificate, scopes the WinRM, RDP, ICMP and node-to-node SMB firewall rules to the sources of the environment class (and switches the built-in RDP and ICMP rules off outside `lab` and `test`), binds the listeners (below) and runs as a guarded change that reverts on a lost path. The manual commands do none of that beyond starting WinRM and opening the rule. On a fresh node the run does not start with this step: the bootstrap and the first WinRM session come first.
+:::
 
 ---
 
@@ -122,16 +130,27 @@ Using a wildcard per subnet (e.g., `192.0.2.*`) is more practical than listing i
 
 ## Execution
 
-### The listener must accept every address on the node
+### The listener address: what the manual task makes, and what the run makes
 
-The listener must be created for **all** addresses of the node (`Address=*`), not for one IP. `winrm quickconfig` creates it that way: Learn, *Installation and configuration for Windows Remote Management*, says the command configures a listener "on any IP address". The Remote Management check in the cluster deployment's Validate step connects to the node by its own name. If the listener is tied to the management IP only, and the node tries another address of its own (for example a link-local `169.254.x.x` address left on an unused port, see [Task 04](./task-04-disable-dhcp-on-management-adapter.mdx)), that step fails. Check the listener on each node:
+By hand, `winrm quickconfig` creates the HTTP listener for **all** addresses (`Address=*`): Learn, *Installation and configuration for Windows Remote Management*, says the command configures a listener "on any IP address". Check it on each node:
 
 ```powershell
 # Address = * means the listener accepts every address; an IP address means it does not
 winrm enumerate winrm/config/listener
 ```
 
-If a listener shows a single IP address as `Address`, delete it with `winrm delete winrm/config/Listener?Address=<address shown>+Transport=HTTP` and run `winrm quickconfig -q` again.
+The automated run does not always leave `Address=*`. The listener binding comes from the environment class (`scenario.environment_class`, `production` when it is missing):
+
+| Class | Listener address the RemoteManagement step sets |
+|---|---|
+| `lab`, `test`, `dev` | `*` (every address) |
+| `production`, `dmz` | `IP:<management address>`, once the node holds the management address of the master file and the session came in on it. Until then `*`; a later pass binds it |
+
+A listener bound to one IP answers only that address (Learn: a listener is defined by a transport and an address). With the binding on, WinRM does not answer on any other address of the node: another network, the cluster network, or a link-local `169.254.x.x` address left on an unused port ([Task 04](./task-04-disable-dhcp-on-management-adapter.mdx)). The earlier version of this page said the cluster Validate Remote Management check connects by the node's own name and fails when the listener is tied to the management IP; that is how it was reported, and it has not been re-tested for this page.
+
+:::warning Known gap (issue #197): production and dmz bind to the management IP, and the owner decision is pending
+The owner has not yet decided whether `production` and `dmz` keep the management-IP-only binding ("never `*`"), or allow a documented exception for the cases that need WinRM on another address. Until that is decided the run follows the table above. If a node must answer WinRM on another address, the run offers no setting for it: check the listener after the run, and do not edit the listener by hand without recording it, because the next Apply re-binds it. Full detail: [The listener binding](../../../automation/03-automation-guides/os-configuration/how-the-run-works.mdx#the-listener-binding).
+:::
 
 <Tabs groupId="deployment-method">
 <TabItem value="direct" label="Direct Script (On Node)" default>
@@ -175,9 +194,9 @@ Test-WSMan -ComputerName localhost
 |---|---|
 | `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/Invoke-AzureLocalOsConfiguration.ps1` | The one entry point of the OS configuration. It runs `Set-AzureLocalNodeConfiguration.ps1` for each node: it reads the node, changes only what differs from `infrastructure.yml`, and reports. `-Step` limits the run to one step. |
 
-A node that does not answer over WinRM yet is reached once through the bootstrap that `os_configuration.remoting.bootstrap_transport` names.
+A node that does not answer over WinRM yet is reached once through the bootstrap that `os_configuration.remoting.bootstrap_transport` names (`none`, `arc`, `smb` or `auto`; the default is `none`, which opens nothing). In `production` the bootstrap also needs `-ApprovedBootstrap`, and in `dmz` it needs it on every run and a certificate thumbprint (`os_configuration.remoting.certificate`) already on the node. The bootstrap runs in `-Mode Apply` only; the Plan lists it as one row and reads nothing else of that node (issue #196).
 
-The nodes' local administrator comes from `identity.local_admin` of `infrastructure.yml` (the password is a secret reference), or from `-Credential`. The script never prompts. Run settings go in a JSON file given with `-SettingsFile`.
+The WinRM session signs in as `-Credential` when you pass one, else as `identity.local_admin` from `infrastructure.yml` (user name from the file, the password a secret reference read from the vault). The `smb` bootstrap uses the built-in `Administrator` with the same vault password. The script never prompts. Run settings go in a JSON file given with `-SettingsFile`.
 
 #### Run
 
@@ -205,6 +224,7 @@ See [how the run works](../../../automation/03-automation-guides/os-configuratio
 - [ ] WinRM service `Running` and `StartType: Automatic` on all nodes
 - [ ] `Test-WSMan -ComputerName localhost` returns schema version without error on all nodes
 - [ ] PSRemoting session can be established from management server to each node
+- [ ] `winrm enumerate winrm/config/listener` shows the listeners the environment class expects (an HTTPS listener on 5986 where the class uses HTTPS; the address `*` or the management IP as in the table above)
 
 ---
 

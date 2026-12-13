@@ -43,7 +43,7 @@ Select the diagram to open it full screen and zoom. Source: [`os-configuration-f
 |-------|--------------|-----------------|
 | **Plan** | Each node is read, compared with the master file, and a table of what would change is printed. The report is written | No |
 | **Approval gate** | A person reads the plan. In a pipeline this is a manual approval in front of the apply job | No |
-| **Apply** | Only the items marked **Change** are applied, in step order, in one call per node. A restart follows if an action asked for one. The node is read again, and the loop repeats until it matches or the pass limit (three) is reached | Yes |
+| **Apply** | Only the items marked **Change** are applied, in step order, in one call per node. A restart follows if an action asked for one. The node is read again, and the loop repeats until it matches or the pass limit (`maxPasses`, default 6) is reached | Yes |
 | **Verify** | A final read and comparison of every node. The report and the exit code say whether every node matches and nothing is Blocked | No |
 
 ---
@@ -66,11 +66,120 @@ The comparison then turns the state into items, each with one action:
 
 ---
 
+## First contact and WinRM: the order the run follows
+
+Everything in the run after the first read goes over WinRM. This section says how the run gets a first session on a fresh node, which account it uses, when HTTPS (TCP 5986) exists, and what the RemoteManagement step then does. It states what the toolkit scripts do today (`Invoke-AzureLocalOsConfiguration.ps1` and the remoting modules it loads). Where the scripts do less than a reader would expect, a **Known gap** box says so.
+
+### What decides the behaviour
+
+| Setting (master file key, or parameter) | What it does | Default |
+|---|---|---|
+| `scenario.environment_class` | `lab`, `test`, `dev`, `production` or `dmz`. Picks the row of the remoting profile table (`config/remoting-profiles.json` in the toolkit) | `production` when the key is missing (fail closed) |
+| `os_configuration.remoting.bootstrap_transport` | The one-time bootstrap route: `none`, `arc`, `smb` or `auto` (`auto` tries `smb`, then `arc`) | `none`: no bootstrap |
+| `-ApprovedBootstrap` (run parameter) | The pipeline approval of the bootstrap. Needed in `production` (once per run) and `dmz` (on every run, and only the parameter counts there: an approval kept in a settings file is dropped) | Not set |
+| `os_configuration.remoting.use_https` | `auto`, `true` or `false`. `false` is refused in `production` and `dmz` | `auto`: the class decides |
+| `os_configuration.remoting.certificate` | A 40-digit thumbprint of a certificate already in `LocalMachine\My` on the node, or a secret reference (`keyvault://`, `env://`, `file://`, `command://`) to a base64 PFX | Not set: a self-signed per-node certificate where the class allows one |
+| `-Credential`, else `identity.local_admin` | The account of the WinRM session (see below) | `identity.local_admin`, password read from the vault |
+
+What each class does with WinRM (from the profile table):
+
+| Class | Default scheme | HTTP 5985 after the HTTPS listener is verified | The orchestrator may use HTTP | HTTP in the bootstrap window | Listener binding | Self-signed per-node certificate | Bootstrap approval |
+|---|---|---|---|---|---|---|---|
+| `lab`, `test` | HTTP (HTTPS only with `use_https: true`) | Stays (HTTPS policy `preferred`) | Yes | Yes | `*` (any) | Allowed | None |
+| `dev` | HTTPS | Removed | Yes | Yes | `*` (any) | Allowed | None |
+| `production` | HTTPS, required | Removed | No | Yes | Management IP, once the node holds it (see [the listener binding](#the-listener-binding)) | Allowed only before the domain join | `-ApprovedBootstrap` |
+| `dmz` | HTTPS, required | Never opened | No | No | Management IP, once the node holds it | Not allowed: an enterprise certificate | `-ApprovedBootstrap` on every run |
+
+### The order, per node
+
+1. **Resolve the address.** From `-NodeAddress`, the ZTP handoff, the Arc machine and the master file (`nodes[].management.ip_address`, `maintenance_address`). The run only connects to ports here; no credential is sent.
+2. **Probe the WinRM port.** In a class whose default scheme is HTTPS the run tries 5986. It falls back to 5985 only where the class lets the orchestrator use HTTP (`dev`) or inside the bootstrap window after this run opened the node (not in `dmz`). In `lab` and `test` it tries 5985, then 5986. A fresh node answers on neither, because its firewall lets WinRM in from its own subnet only, so a host on another subnet is shut out.
+3. **If no port answers, decide on the bootstrap.** It is allowed only when the class allows it, `bootstrap_transport` is not `none`, the approval is given where the class needs it, and a route is usable (`arc` needs the Arc machine `Connected`; `smb` needs a Windows host and TCP 445). If it is not allowed, the run stops before changing anything: "PowerShell remoting can't reach N node(s); nothing was changed", with the options named.
+4. **Plan.** A node that answers is read in full. A node that is waiting for the bootstrap gets exactly one row, `RemoteManagement`, item "remote management bootstrap", action Change, and nothing else is read. See [what the first Plan can read](#what-the-first-plan-can-and-cannot-read).
+5. **Apply: the bootstrap, once per node.** The bootstrap opens WinRM and nothing else (see below). Then the run goes on over WinRM.
+6. **Apply: sign in over WinRM.** With `-Credential`, else `identity.local_admin` with its password from the vault. See [which account signs in](#which-account-signs-in).
+7. **Apply: the RemoteManagement step**, first of the steps (step 1 in the table below). It is a guarded change: the node snapshots what it will touch, the step only adds, the host confirms it still reaches the node (and, when HTTPS is used, that the HTTPS path works), then the change is committed. A lost path or a failure reverts to the snapshot.
+8. The other steps follow over the same session.
+
+The orchestrator host also gets a TrustedHosts policy for the run, by class: `*` in `lab` and `test`, the exact node addresses in `dev` (and in `production` only while HTTP is in use), none in `dmz`; it is restored after the run.
+
+### The one-time bootstrap
+
+The bootstrap is a short Windows PowerShell 5.1 script that the run sends once, by a route that does not need WinRM:
+
+| Route | How | Needs |
+|---|---|---|
+| `smb` | `net use` to the node's `IPC$` as the built-in `Administrator`, a temporary service that runs the script, the result read back over `C$` | A Windows host, TCP 445, and the password of `identity.local_admin` in the vault (the run uses it as the `Administrator` password) |
+| `arc` | Azure Arc Run Command, wait capped at 3 minutes by default. No WinRM sign-in | The Arc machine `Connected`, outbound TCP 443 |
+
+The script starts WinRM and sets it to Automatic, runs `Enable-PSRemoting` when there is no listener, sets the rules that let WinRM in (found by port) to enabled, every profile, and the remote addresses of the class, optionally turns on RDP and ICMP echo per class, and writes one result line. That is all.
+
+It creates an **HTTPS listener only** when `os_configuration.remoting.certificate` is a thumbprint of a certificate that is **already on the node**. Otherwise it opens HTTP 5985 and the RemoteManagement step creates the HTTPS listener afterwards. In `dmz` HTTP is never opened, so without a thumbprint the bootstrap is refused ("open WinRM from the console or the BMC"). Nothing in the toolkit puts a certificate on a node before the bootstrap.
+
+### When HTTPS (TCP 5986) exists, and who creates it
+
+| Situation | Who creates the 5986 listener |
+|---|---|
+| A fresh node | Nobody. Windows creates the HTTP listener on 5985 (`Enable-PSRemoting`, `winrm quickconfig`); an HTTPS listener needs a certificate and a separate command ([Learn: Installation and configuration for Windows Remote Management](https://learn.microsoft.com/windows/win32/winrm/installation-and-configuration-for-windows-remote-management#quick-default-configuration)) |
+| The bootstrap | Only for a thumbprint certificate already on the node |
+| The RemoteManagement step | In every class whose profile uses HTTPS: the classes with an HTTPS default scheme (`dev`, `production`, `dmz`), or any class with `use_https: true` or `transport: winrm_https`. It runs over the session the run already has (HTTP 5985 in the bootstrap window, or HTTPS if the node already had it). The certificate is the thumbprint on the node, the PFX from Key Vault, or a self-signed per-node certificate |
+| A person at the console or the BMC | Always possible (`New-WSManInstance`, see [Learn](https://learn.microsoft.com/powershell/module/microsoft.wsman.management/new-wsmaninstance)); required in `dmz` when no thumbprint certificate is on the node |
+
+The self-signed certificate is named `AzlOsConfig WinRM bootstrap`, RSA 2048, SHA-256, non-exportable, valid 365 days, with the node's DNS names and management IP as subject alternative names only. It is reused while it has more than 30 days left and still names the same addresses.
+
+Once HTTPS is verified from the host with a full certificate check, the HTTP listener and the 5985 rules are removed in the classes that do not keep HTTP (`dev`, `production`, `dmz`). If the host does not trust the certificate, the HTTP listener stays and the item stays Change, and the report says what to do.
+
+:::warning Known gap (issue #193): no step creates 5986 before the first session
+On a fresh node nothing creates the HTTPS listener until a session exists. In `production` the run has no HTTP fallback outside the bootstrap window, so a fresh node can be reached only through the bootstrap (`bootstrap_transport` set, `-ApprovedBootstrap` given) or after someone opens WinRM at the console. In `dmz` the certificate must already be on the node, and no toolkit step puts it there. Plan the certificate and the approval before the run, or expect the run to stop at the pre-check.
+:::
+
+### Which account signs in
+
+| Moment | Account | Source |
+|---|---|---|
+| The `smb` bootstrap | The built-in `Administrator` (RID 500) | The password of `identity.local_admin` in the vault. The user name is fixed in the code |
+| The `arc` bootstrap | None: Run Command, no WinRM sign-in | n/a |
+| Every WinRM session of the run, the first included | `-Credential` when given, else the `identity.local_admin` user name with its password from the vault | `identity.local_admin.username`, `.password` |
+
+The run never reads `provisioning.simplified.admin`. `identity.local_admin` must not be `Administrator` or `Guest`: the LocalAdmin step reports it Blocked, because the deployment cannot use the built-in account.
+
+:::warning Known gap (issue #194): the first session signs in as identity.local_admin, which a fresh node does not have yet
+The LocalAdmin step creates `identity.local_admin`, but it runs over a WinRM session that already needed that account. On a fresh node (an ISO install where the account was not created at install, or a node provisioned by ZTP, which has the built-in `Administrator` only) the first session is refused ("the local administrator ... was refused"). Until the code signs in as `Administrator` for the first contact, pass `-Credential` with the built-in `Administrator` and its password for the first run (the run uses it for every session; the LocalAdmin step still creates `identity.local_admin` for the deployment). Using the same password for the built-in `Administrator` and for the `identity.local_admin` vault secret also makes the `smb` bootstrap work. This workaround follows from the code; it was not run on hardware for this page.
+:::
+
+### What the first Plan can and cannot read
+
+- **A node that already answers on WinRM** (a port from the order above) is read in full: every step, every item.
+- **A node that does not answer, with the bootstrap allowed**: the Plan has one row for it, "remote management bootstrap", action Change. Nothing else about the node is read, so there are no Network, Dns, Time or other rows for it. In Plan mode the bootstrap does not run ("Plan mode changes nothing"). The rest of that node's plan exists only after the Apply has run the bootstrap; run the Plan again after the Apply to see it.
+- **A node that does not answer, with no bootstrap allowed**: the run stops with exit code 2 and nothing is read or changed.
+- **A node on the Arc route** (`-Transport ArcRunCommand`) is read through Arc Run Command and does not need WinRM.
+
+:::warning Known gap (issue #196): the approval gate sees the bootstrap only
+For a fresh node the plan that a reviewer approves is the single bootstrap row. The changes that the Apply then makes to the node (address, DNS, time, host name, local administrator, and so on) are not in that plan. There is no read-only way to see them before the bootstrap. Review the master file for those values, and compare the verify pass after the Apply.
+:::
+
+### The listener binding
+
+The `Bind` of the class sets where the WinRM listeners and the local scope of the node's own firewall rules listen:
+
+- `lab`, `test`, `dev`: `any`. The listeners are on `Address=*`.
+- `production`, `dmz`: `managementIp`. The listeners are on `IP:<management address>`, and the own firewall rules carry that address as local address.
+
+The binding is applied only when the node **holds the management address of the file** and the session came in on it. Until then the listener stays on `*`, so the run does not cut itself off when the Network step changes the address; the Plan shows an Info row ("listener address") and a later pass binds the listener and the rules. In a first run on a fresh node, where the Network step sets the address after RemoteManagement, the binding therefore happens on a later Apply or pass, not in the first one. The `*` HTTP listener is removed after the HTTPS path is verified.
+
+**The consequence of binding to the management IP.** A listener whose address is an IP answers only that address (Learn: a listener is defined by a transport and an address). With the binding on, WinRM does not answer on any other address of the node: not on a storage or other-network address, not on a link-local address left on an unused port. Anything that connects to the node by its own name and lands on another address (the cluster Validate Remote Management check has been described this way; this page has not re-tested it) gets no answer. The own rules for SMB between the nodes (TCP 445) are scoped to the node addresses of the file, which is separate.
+
+:::warning Known gap (issue #197): `never *` is not what the code ends with, and the owner decision is open
+Two things are open. First, the baseline text says a listener is "never bound to `*` in production and dmz"; the code leaves `*` until the node holds the management address (above). Second, whether `production` and `dmz` keep the management-IP-only binding, or allow a documented exception (the all-address listener where cluster or other-network access needs it), is an **owner decision that is pending**. Until it is made: `lab`, `test` and `dev` listen on every address; `production` and `dmz` bind to the management IP. If a deployment needs WinRM on another network, that is a decision for the owner, not a setting the run offers. The toolkit's own `docs/os-configuration-and-arm-deployment.md` also contradicts the profile table (it says `dev` binds to the management IP, and that the step makes sure an `Address=*` listener exists); the profile table and the code are what this page follows.
+:::
+
+---
+
 ## The steps, in order
 
 | # | Step | What it reads and compares | Restart? |
 |---|------|----------------------------|----------|
-| 1 | **RemoteManagement** | WinRM running and Automatic with a listener; RDP allowed with its firewall group; ICMP echo rules on | No |
+| 1 | **RemoteManagement** | Over the first WinRM session (after the [bootstrap](#the-one-time-bootstrap) when the node needed one): WinRM running and Automatic; the WinRM baseline (no unencrypted traffic, no Basic or CredSSP, CBT Strict); the HTTP and HTTPS listeners of the class and their [binding](#the-listener-binding); the certificate; the WinRM, RDP (NLA on; off in `dmz`), ICMP echo and node-to-node SMB firewall rules with the sources of the class. Not the first thing that happens on a fresh node: see [First contact](#first-contact-and-winrm-the-order-the-run-follows) | No |
 | 2 | **Drivers** | Needs the SBE on the node with a matching hash. Each port is matched by PCI hardware ID to the OEM driver in the SBE: an older driver is replaced, a newer one is left alone, no match leaves the inbox driver | A driver can ask |
 | 3 | **Network** | The management port first, found by MAC, by mode (below). Then every port the file lists with `ip_assignment: none`: DHCP off, no address, no gateway. A second default gateway, or a management MAC that no port has, is Blocked | No |
 | 4 | **Dns** | The DNS servers on the management port (static modes). They cannot change after deployment | No |
