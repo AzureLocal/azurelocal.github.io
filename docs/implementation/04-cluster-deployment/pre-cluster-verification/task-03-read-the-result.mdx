@@ -1,0 +1,78 @@
+---
+title: "Task 03: Read the Result"
+sidebar_label: "Task 03: Read the Result"
+sidebar_position: 4
+description: "The six statuses, how the verdict is decided, the files and event feed the gate writes, and the conditions under which the cluster ARM run accepts the result."
+category: "Runbook"
+scope: "Pre-cluster verification"
+purpose: "The six statuses, how the verdict is decided, the files and event feed the gate writes, and the conditions under which the cluster ARM run accepts the result."
+author: "Azure Local Cloud"
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags: ["azure-local", "pre-cluster-verification", "gate"]
+status: "Active"
+---
+
+# Task 03: Read the Result
+
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: The output of a gate run
+> **PURPOSE**: Know what Pass means, where the evidence is, and what the ARM run will accept
+> **MASTER REFERENCE**: toolkit `docs/pre-cluster-verification.md`
+
+## Statuses and the verdict
+
+| Status | Meaning | Blocks the verdict |
+|---|---|---|
+| Passed | The requirement was read and is met | No |
+| Failed | The requirement is not met, or the check could not run (the exception text is the message) | Yes, for a blocking check |
+| Warning | A real finding that was verified and does not stop the deployment | No |
+| Skipped | The check could not verify it from here (no sign-in, no domain controller, a node read failed, a module is missing) | Yes, unless its id is accepted with `-AcceptSkipped` |
+| NotApplicable | The check does not apply to this design (for example, Active Directory checks for local identity) | No |
+| Fixed | `-Fix` repaired it | No |
+
+"Could not verify" is never a Warning and never a Pass. The verdict is **Pass** only when no result blocks. Every result carries the check id, the node (`*` when it is not about one node), the message (never truncated), the remedy with the exact command, and the source URL.
+
+## Files
+
+The report directory is `-ReportDirectory`, else `deployment.pre_cluster_verification_report_directory`, else `arm-report\verification\live` in the **environment data folder**: the folder that holds `provisioning.simplified.evidence_path`, else the one that holds `media_path`, else the folder of the infrastructure file.
+
+| File | Content |
+|---|---|
+| `summary.md` | For a person and a pipeline job summary: the verdict, a breakdown per category, what blocks with the fix, and every check |
+| `report.json` | The whole result: verdict, counts, `fileHash`, `completedUtc`, `expiresUtc`, `partial`, accepted skips, the Environment Checker statement, every check |
+| `precluster-verification-events.jsonl` | One JSON object per line, written as the run goes: `RunStarted`, one `Check` per result, `RunCompleted` (always, also when the run fails, with verdict `Error`) |
+| `plan.json`, `plan.md` | Mode Plan only; never counted by the ARM run |
+
+Rules the gate keeps:
+
+- The feed of a run replaces the feed of the run before. While a run is in progress, the previous `report.json` is moved to `report.previous.json`, so a half-finished run can never be read as a pass.
+- `summary.md` is written first and `report.json` last, each through a temporary file. If any output cannot be written, the run ends with exit code 1 and no `report.json`.
+- No secret is written to any file. Values read from Key Vault are replaced by `***`.
+
+To watch the feed live, follow `precluster-verification-events.jsonl` with [azurelocal-sonar](../../../automation/03-automation-guides/monitor-with-sonar.mdx). Sonar is read only.
+
+## What the ARM run does with it
+
+The precondition `PreClusterVerification` of Mode Validate and Deploy **fails** unless the latest `report.json` in the report directory:
+
+1. was made by `-Mode Verify`;
+2. covers all six categories (no `-Category`);
+3. has the verdict `Pass`, and its own checks agree (some checks, no Failed or blocking check, no Skipped check that was not accepted, `summary.md` next to it);
+4. has the `fileHash` of the infrastructure file as it is now, and as it was when the ARM run parsed it;
+5. is not older than `deployment.pre_cluster_verification_max_age_hours` and has not expired (`expiresUtc`, at most 168 hours after completion; a result dated in the future is refused).
+
+The failure names the reason, with the ids of the blocking checks, and the exact command. In Mode Plan it is a Warning and never blocks.
+
+The only way past it is the switch `-SkipPreClusterVerification` of `Invoke-AzureLocalArmDeployment.ps1`. It is warned loudly and recorded in `report.json` (`preClusterVerification.status` is `Bypassed`), in the summary and in the ARM event feed. There is no `infrastructure.yml` key for it, and a settings file that carries it is refused.
+
+:::warning Edit the file, run the gate again
+Any change to `infrastructure.yml` after the gate ran changes its hash. The ARM run then refuses the old result. Run the gate again.
+:::
+
+## Next
+
+[Task 04: The check catalog](./task-04-check-catalog.mdx)
