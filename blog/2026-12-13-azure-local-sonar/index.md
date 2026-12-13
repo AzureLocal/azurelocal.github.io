@@ -73,5 +73,5 @@ Sonar can record a run to a local file and play it back later through the same p
 - [Running Sonar, by purpose](https://azurelocal.cloud/azurelocal-sonar/run)
 - [Running Sonar, stage by stage](https://azurelocal.cloud/azurelocal-sonar/stages)
 - [Log access](https://azurelocal.cloud/azurelocal-sonar/log-access)
-- [Monitor the toolkit run with Sonar](../../docs/automation/03-automation-guides/monitor-with-sonar.mdx)
-- [The tool chain](../../docs/implementation/03-the-tool-chain.mdx)
+- [Monitor the toolkit run with Sonar](/docs/automation/03-automation-guides/monitor-with-sonar)
+- [The tool chain](/docs/implementation/03-the-tool-chain)

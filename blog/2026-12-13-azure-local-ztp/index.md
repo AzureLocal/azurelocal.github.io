@@ -41,7 +41,7 @@ ZTP is one step in a longer route:
 Planning -> Hardware discovery -> ZTP -> OS configuration -> Pre-cluster verification -> ARM Validate -> ARM Deploy -> day 2
 ```
 
-ZTP ends at a handoff, `ztp-handoff.json`. For each node it records the edge and Arc machine names, the `arcMachineResourceId`, and whether the management address was verified on the right port. The toolkit's OS configuration step reads that handoff and carries on: static addressing, DNS, time, domain join and storage preparation. ZTP does not do those, and it does not run Validate or Deploy. The [tool chain page](../../docs/implementation/03-the-tool-chain.mdx) shows which file passes between each pair of steps.
+ZTP ends at a handoff, `ztp-handoff.json`. For each node it records the edge and Arc machine names, the `arcMachineResourceId`, and whether the management address was verified on the right port. The toolkit's OS configuration step reads that handoff and carries on: static addressing, DNS, time, domain join and storage preparation. ZTP does not do those, and it does not run Validate or Deploy. The [tool chain page](/docs/implementation/03-the-tool-chain) shows which file passes between each pair of steps.
 
 ## What a run looks like
 
@@ -71,4 +71,4 @@ ZTP writes events, and [Azure Local Sonar](/blog/azure-local-sonar) reads them. 
 - [Operator guide](https://azurelocal.cloud/azurelocal-ztp/runbook/operator-guide)
 - [Monitoring a run](https://azurelocal.cloud/azurelocal-ztp/runbook/monitoring)
 - [The handoff reference](https://azurelocal.cloud/azurelocal-ztp/reference/handoff)
-- [Choose your deployment route](../../docs/implementation/04-cluster-deployment/choose-your-route.mdx)
+- [Choose your deployment route](/docs/implementation/04-cluster-deployment/choose-your-route)
