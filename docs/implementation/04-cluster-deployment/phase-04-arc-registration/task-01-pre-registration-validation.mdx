@@ -8,8 +8,8 @@ scope: "Validate identity, permissions, and connectivity before Arc registration
 purpose: "Validate identity, permissions, and connectivity before Arc registration"
 author: "Azure Local Cloud"
 created: 2025-03-25
-updated: 2026-11-15
-version: "1.1.0"
+updated: 2026-12-13
+version: "1.2.0"
 tags:
   - azure-local
   - cluster-deployment
@@ -83,11 +83,15 @@ Verify the service principal (or interactive user) has the required Azure permis
 Learn 2611 says the person who registers the machines must be the resource group owner or have both `Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator` on the resource group. The check below passes when it finds any one accepted role, so confirm both roles under **Access control (IAM)** on the Arc resource group. The deployment user (not the registering user) needs a separate set of roles on the resource group: Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor and Storage Account Contributor, and on the subscription both user access administrator and contributor.
 :::
 
-:::info What Gets Checked
+:::info What gets checked
+The **Direct** tab checks four things by hand:
+
 1. **SPN exists** in Entra ID with the configured App ID
 2. **RBAC roles** — SPN has required permissions on the Arc resource group
 3. **Credential** — the SPN has a federated credential or a certificate, and no client secret
-4. **Arc Gateway** — Gateway resource exists and is provisioned (only when the outbound path uses an Arc gateway)
+4. **Arc Gateway** — the gateway resource exists and is provisioned (only when the outbound path uses an Arc gateway; check it in the portal or with `az`)
+
+The **Orchestrated** and **Azure CLI** tabs check the Azure side that the pre-cluster verification covers: sign-in, subscription, resource group, resource providers, roles, Key Vault references, the Arc gateway and the Arc endpoints (checks AZ-001 to AZ-023 and ARM-001). They do not read the credential type of the service principal: check that with the Direct tab or in the portal.
 :::
 
 <Tabs groupId="deployment-method">
@@ -221,13 +225,18 @@ OS configuration is now complete on the cluster nodes. Running Environment Check
 
 ### PowerShell
 
-> **No script in this task folder.** The pre-cluster verification probes the endpoints from each node: check `AZ-023` (the Azure Arc endpoints on 443) and check `NW-005` (the documented outbound endpoints, directly or through the proxy).
+> **No script in this task folder.** The pre-cluster verification probes the endpoints from each node: check `AZ-023` (the Azure Arc endpoints on 443) and check `NW-005` (the documented outbound endpoints, directly or through the proxy). Both block when they fail. The Environment Checker connectivity validator is check `RD-002` of the `readiness` category: it runs only when the Environment Checker module is on the nodes (`-InstallEnvironmentChecker` installs it for the run and removes it again at the end), otherwise it is Skipped.
 
 #### Run
 
 ```powershell
 ./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -Mode Verify -Category azure,network
+
+# Optional: the Environment Checker connectivity validator (RD-002) on the nodes, installed for this run only
+./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -Mode Verify -Category readiness -InstallEnvironmentChecker
 ```
+
+A run with `-Category` is partial (exit code 3 when nothing blocks) and never passes the ARM precondition. [Pre-Cluster Verification](../pre-cluster-verification/index.mdx) after Phase 04 is the full run.
 
 </TabItem>
 </Tabs>
@@ -264,13 +273,13 @@ The Environment Checker ships with Azure Local. A copy you installed from the Po
 | SPN exists (Entra ID) | Found with correct App ID and Display Name |
 | RBAC role on Arc resource group | `Contributor` or `Azure Connected Machine Onboarding` |
 | Credential | A federated credential or a certificate, and no client secret |
-| Arc Gateway | Exists in Azure, provisioning state Succeeded (skip with `-NoArcGateway`) |
+| Arc Gateway | Exists in Azure, provisioning state Succeeded (only when the outbound path uses an Arc gateway) |
 | Current user context | Authenticated to correct tenant and subscription |
 | Required roles for the registering user | Resource group owner, or both Azure Connected Machine Onboarding and Azure Connected Machine Resource Administrator on the Arc resource group |
 
 ### Connectivity
 
-All Environment Checker tests should show `Succeeded`:
+All Environment Checker connectivity tests should show `Succeeded` (the service groups below are the ones Learn names for the validator; the exact list depends on your outbound path):
 
 | Validation | Expected |
 |---|---|
@@ -321,3 +330,4 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |
+| 1.2.0 | 2026-12-13 | Azure Local Cloud | Said which checks each tab runs; removed the `-NoArcGateway` reference of a removed script; added the readiness category for the connectivity validator |
