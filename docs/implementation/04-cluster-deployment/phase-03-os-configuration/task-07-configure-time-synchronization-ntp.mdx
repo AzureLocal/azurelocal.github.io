@@ -100,7 +100,7 @@ From [Install the Azure Local operating system](https://learn.microsoft.com/en-u
 w32tm /config /manualpeerlist:"ntpserver.contoso.com,0x8" /syncfromflags:manual /update
 ```
 
-The `0x8` flag tells Windows Time Service to send NTP requests as a client. Learn's command does not include `/reliable:YES`, which would mark every node as a reliable time source, so the commands on this page and the OS configuration do not set it. Learn gives the single-peer form only; for several peers the OS configuration puts `,0x8` on each peer in the space-separated list (standard `w32tm` syntax). "Once the machine is domain joined, it synchronizes its time from the PDC emulator." If you domain join the nodes before deployment (supported from 2604; see [Task 03: Manual OS installation](../phase-02-os-installation/manual-installation/task-03-manual-os-installation.mdx#optional-domain-join-before-deployment)), the node follows the domain hierarchy once joined; the manual peer still matters while the node is in a workgroup.
+The `0x8` flag tells Windows Time Service to send NTP requests as a client. Learn's command does not include `/reliable`. The manual commands on this page follow Learn and leave it out. The automated **Time** step adds `/reliable:no` (toolkit `AzlNodePayload.psm1`, action `ntp`: `w32tm /config /manualpeerlist:"<peers>" /syncfromflags:manual /reliable:no /update`). That option is documented (*Windows Time service tools and settings*: `/reliable:(YES|NO)`, "This setting is only meaningful on domain controllers"), so it does no harm on a node, but it is an addition to the Learn install page's command. For several peers the same tools page shows the space-delimited form with a flag per peer (`"ntpserver.contoso.com,0x8 clock.adatum.com,0x2"`, quotation marks required), and the OS configuration puts `,0x8` on each peer. "Once the machine is domain joined, it synchronizes its time from the PDC emulator." If you domain join the nodes before deployment (supported from 2604; see [Task 03: Manual OS installation](../phase-02-os-installation/manual-installation/task-03-manual-os-installation.mdx#optional-domain-join-before-deployment)), the node follows the domain hierarchy once joined; the manual peer still matters while the node is in a workgroup.
 :::
 
 ---
@@ -190,12 +190,21 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | `w32tm /resync` exits non-zero | Time service not yet fully started | Wait 10 seconds and re-run `w32tm /resync /force` manually |
 | OS configuration: the node is Blocked in the plan | `networking.ntp_servers` is missing | Add the list to `infrastructure.yml`, then run the plan again |
 | OS configuration: node unreachable | WinRM not enabled or firewall blocking | Verify WinRM configured (Task 01); check firewall allows port 5985/5986 |
-| Time keeps drifting back | VM host overriding guest time | Disable Hyper-V Time Synchronization integration service if applicable |
+| Time keeps drifting back | Another source overrides the manual peer (for example a Group Policy setting, or a domain hierarchy once the node is joined) | Check `w32tm /query /source` and `w32tm /query /configuration`; the `Type` and `NtpServer` values are under `HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Parameters`. A nested-virtualization lab can also have the Hyper-V Time Synchronization integration service (a guest setting; not applicable to physical nodes) |
+| No answer from the NTP server | UDP 123 blocked between the nodes and the NTP server | Learn (*Firewall requirements for Azure Local*, Network Time Protocol) requires UDP 123 inbound/outbound between Azure Local and the NTP server (a domain controller or an NTP appliance) |
 
 ---
 
+## Sources
 
----
+Official pages used for this page (checked 2026-12-13):
+
+- [Install the Azure Stack HCI operating system manually by using SConfig](https://learn.microsoft.com/azure/azure-local/deploy/deployment-install-os?view=azloc-2611): configure a valid time server, check it is not the local CMOS clock, the `w32tm` commands and the `0x8` flag, PDC emulator after the domain join.
+- [Windows Time service tools and settings](https://learn.microsoft.com/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings): `w32tm /config` options (`/manualpeerlist`, `/syncfromflags`, `/reliable`), the per-peer flags (`0x8` client), the multi-peer form.
+- [Firewall requirements for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements?view=azloc-2611): NTP, UDP 123.
+- [Kerberos protocol registry entries and KDC configuration keys](https://learn.microsoft.com/troubleshoot/windows-server/windows-security/kerberos-protocol-registry-kdc-configuration-keys): `SkewTime` default 5 minutes.
+
+Not verified against official documentation: the stratum 16 test as an "unsynchronized" signal (it is the W32Time convention, not stated in the pages above); the effect of the Time step's `/reliable:no` on a node (Learn says it only matters on domain controllers).
 
 ## Alternatives
 

@@ -79,10 +79,14 @@ In the RemoteManagement step the run manages its own rules `AzlOsConfig-ICMPv4-E
 | `dev`, `production` | The management networks and the nodes |
 | `dmz` | The nodes only |
 
-Outside `lab` and `test` the run also disables the built-in `FPS-ICMP4-ERQ-In` and `FPS-ICMP6-ERQ-In` rules (and their `-NoScope` variants), so the scoped rules are the only way in.
+What the run does with the built-in echo rules (toolkit `AzlRemoteManagement.psm1`, `New-AzlRemotingNodeSpec`): `FPS-ICMP4-ERQ-In` and `FPS-ICMP6-ERQ-In` are kept **on** and given the class scope in the table while the class allows ICMP (all five classes do). Their `-NoScope` variants (`FPS-ICMP4-ERQ-In-NoScope`, `FPS-ICMP6-ERQ-In-NoScope`) are switched off in every class except `lab` and `test`.
 
 :::warning Known gap (issue #198): the manual steps and the run differ
-The manual steps below enable the built-in File and Printer Sharing echo rules with no source scope. That is wider than the run leaves in `dev`, `production` and `dmz`, and the run would disable those rules at its next Apply. In those classes use the automated run, or scope the rules yourself.
+The manual steps below enable the built-in File and Printer Sharing echo rules with no source scope. That is wider than the run leaves in `dev`, `production` and `dmz`: the run narrows the same built-in rules to the class sources at its next Apply and switches the `-NoScope` variants off. In those classes use the automated run, or scope the rules yourself.
+:::
+
+:::info What Learn requires
+Learn (*Firewall requirements for Azure Local*, "Firewall requirements for internal rules and ports") says to allow ICMP, SMB (port 445, plus 5445 for SMB Direct with iWARP RDMA) and WS-MAN (port 5985) bi-directional traffic between all nodes of the cluster. For Failover Clustering it lists ICMPv4 and ICMPv6 from the management system to the nodes (cluster validation), and for the instance an ICMP rule to the default gateway of the infrastructure subnet. The run's node-to-node rules (`AzlOsConfig-Node-SMB-In` and the ICMP and WinRM scopes) follow that list.
 :::
 
 ---
@@ -107,15 +111,16 @@ On the node console, open SConfig if not already running:
 sconfig
 ```
 
-Navigate the menu (the menu numbers differ between releases and are not confirmed for 2611; follow the labels):
+Navigate the menu. Learn (*Configure a Server Core installation with SConfig*, "Configure server response to ICMP echo (ping) requests") gives these numbers for Windows Server and Azure Local; they are not confirmed for 2611, so follow the labels on the screen:
 
-1. Select **`4`** → Configure Remote Management
-2. Select **`3`** → Configure Windows Firewall to allow ICMPv4 responses (ping)
-3. Confirm the prompt — ICMP ping is now enabled
-4. Select **`4`** → Back to main menu
+1. From the main menu type **`4`** (Configure remote management)
+2. Type **`3`** to enable the server response to ping. **`4`** on that page *disables* it: do not use it as "back"
+3. Return to the main menu with the option the screen labels for it (Learn does not give its number)
+
+Learn says the response to ping is **disabled by default**.
 
 :::note IPv6
-SConfig only configures ICMPv4. If ICMPv6 is also required, enable the ICMPv6 rule by hand with `Enable-NetFirewallRule`, or use the Orchestrated tab.
+Learn describes this SConfig option as allowing remote ICMP echo requests and does not say whether it covers ICMPv6. Whether it enables the ICMPv6 rule is **not verified**: check with `Get-NetFirewallRule -Name FPS-ICMP6-ERQ-In`, and if the rule is off and you need it, enable it by hand with `Enable-NetFirewallRule -Name FPS-ICMP6-ERQ-In`, or use the Orchestrated tab.
 :::
 
 </TabItem>
@@ -174,11 +179,18 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | Rule found but still not enabled | Group Policy overriding local rule | Check GPO firewall policy; may need to configure via GPO |
 | OS configuration: node unreachable | WinRM not enabled or firewall blocking | Verify WinRM configured (Task 01); check firewall allows port 5985/5986 |
 | Ping still failing after enable | Layer-3 routing or switch ACL | Verify network path; check switch ACLs and VLAN routing |
+| Ping fails from one network only, in `dev`, `production` or `dmz` | The class scope does not include that source | Check the remote addresses of `AzlOsConfig-ICMPv4-Echo-In` and the scoped built-in rule; the class decides who may ping |
 
 ---
 
+## Sources
 
----
+Official pages used for this page (checked 2026-12-13):
+
+- [Configure a Server Core installation with SConfig, Configure remote management](https://learn.microsoft.com/windows-server/administration/server-core/server-core-sconfig#configure-remote-management): the ping option (`3` enable, `4` disable), disabled by default.
+- [Firewall requirements for Azure Local, internal rules and ports](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements?view=azloc-2611): ICMP, SMB 445 and WS-MAN 5985 between all nodes; ICMPv4 and ICMPv6 from the management system for cluster validation; ICMP to the default gateway.
+
+Not verified against official documentation: that SConfig's ping option also enables ICMPv6; the SConfig menu numbers on the 2611 build; the built-in rule names `FPS-ICMP4-ERQ-In` and `FPS-ICMP6-ERQ-In` (they are the Windows File and Printer Sharing rule names the toolkit uses; no page above lists them).
 
 ## Alternatives
 

@@ -75,20 +75,24 @@ this task. If DHCP is disabled before static IP is set, the node will lose conne
 5. Call `Set-NetIPInterface -Dhcp Disabled` on each remaining adapter
 6. Verify the change and log a final results table
 
-**Why exclude certain adapters?**
+**Why does Learn want DHCP off on the other adapters?** Learn (*Network considerations for cloud deployment*, "Static IP assignment") recommends **one** management IP for the default gateway and the DNS servers across all the physical adapters of a node, and says the portal validates that more than one default gateway is not configured; for DHCP it says the network validation fails "if it detects multiple physical network interfaces that have a default gateway". An adapter that keeps DHCP can lease a gateway and break that rule. That is the reason for this task. Learn does not say to disable DHCP on every adapter as such: the requirement is the single gateway.
+
+**Why exclude certain adapters?** The exclusion list below is this page's own choice. Only the first row is backed by a source (Dell); the others are not from Microsoft documentation, and no Learn page says these adapter types need DHCP.
 
 | Excluded pattern | Adapter type | Why DHCP is preserved |
 |-----------------|--------------|----------------------|
-| `NDIS` | Remote NDIS Compatible Device | USB/virtual management channel — may use DHCP for out-of-band access |
-| `Hyper-V Virtual` | Hyper-V Virtual Ethernet Adapter | Post-cluster vEthernet adapters require DHCP for vSwitch functionality |
-| `WAN Miniport` | VPN / routing tunnels | No meaningful physical IPv4 assignment |
-| `Bluetooth` | Bluetooth PAN adapter | Not used for cluster networking |
-| `Wi-Fi Direct` | Wi-Fi Direct virtual adapter | Not used for cluster networking |
-| `Microsoft Kernel Debug` | Kernel debug network adapter | Reserved for debug use |
-| `Multiplexor` | Microsoft Network Adapter Multiplexor | Used by NIC teaming — managed separately |
+| `NDIS` | Remote NDIS Compatible Device | The Dell iDRAC pass-through NIC (see the Dell warning below) |
+| `Hyper-V Virtual` | Hyper-V Virtual Ethernet Adapter | Not a physical adapter. Learn says that with DHCP node addressing the management virtual adapter, not a physical port, takes the DHCP address once the management intent exists |
+| `WAN Miniport` | VPN / routing tunnels | Not physical adapters (guide's choice) |
+| `Bluetooth` | Bluetooth PAN adapter | Not used for cluster networking (guide's choice) |
+| `Wi-Fi Direct` | Wi-Fi Direct virtual adapter | Not used for cluster networking (guide's choice) |
+| `Microsoft Kernel Debug` | Kernel debug network adapter | Not a physical adapter (guide's choice) |
+| `Multiplexor` | Microsoft Network Adapter Multiplexor | Not a physical adapter (guide's choice) |
+
+The script on the Direct tab also turns DHCP off on the **management** adapter. That is right in Modes B and C after [Task 03](./task-03-configure-static-ip-address.mdx), and wrong in Mode A, where the management port keeps its DHCP reservation: skip the management adapter there (add its description to `$ExcludePattern`).
 
 :::warning Dell: keep the iDRAC USB NIC on DHCP
-Dell requires the iDRAC pass-through NIC (`Remote NDIS Compatible Device`) to stay enabled with its `169.254.x` address, and says its DHCP client must not be disabled. The SBE firmware plug-in uses it, and SBE health checks fail without it. That's why `NDIS` is excluded here. See [Dell's SBE release notes](https://dell.github.io/azurestack-docs/docs/hci/supportmatrix/2606/sbereleasenotes/).
+Dell's SBE release notes (Prerequisites, iDRAC Access from Host OS) say the iDRAC pass-through NIC (`Remote NDIS Compatible Device`) must be enabled and have an IP address (an APIPA `169.254.x.x` address by default), that the SBE CAU plug-in uses it to update firmware, and that its "DHCP client should not be disabled on this NIC". The iDRAC access health checks (from the December 2024 SBE releases) must complete successfully for the SBE installation to proceed. That's why `NDIS` is excluded here. See [Dell's SBE release notes](https://dell.github.io/azurestack-docs/docs/hci/supportmatrix/2606/sbereleasenotes/). This applies to Dell hardware; for another vendor use that vendor's documentation.
 :::
 
 :::note Phase 03 adapter state
@@ -387,13 +391,19 @@ See [how the run works](../../../automation/03-automation-guides/os-configuratio
 
 ## Unused ports: DHCP off and no link-local address
 
-Turning DHCP off on a port does not stop Windows from giving it an automatic private (link-local, `169.254.x.x`) address when nothing answers; that autoconfiguration is separate and is on by default (Learn, *How to use automatic TCP/IP addressing without a DHCP server*). A node that holds such an address on an unused port can pick it when it connects to its own name, and the Remote Management check of the cluster deployment then fails.
+Turning DHCP off on a port does not stop Windows from giving it an automatic private (link-local, `169.254.x.x`) address when nothing answers. Learn (*How to use automatic TCP/IP addressing without a DHCP server*) says APIPA is enabled by default, that configuring TCP/IP manually disables DHCP altogether, and that APIPA alone (not DHCP) can be disabled with the `IPAutoconfigurationEnabled` DWORD set to `0x0`. A node that holds such an address on an unused port can pick it when it connects to its own name, and the Remote Management check of the cluster deployment then fails (reported on live runs; Learn does not document that check).
 
 - Disable DHCP on every physical adapter except the **BMC USB adapter** (the Remote NDIS adapter with a `169.254.x.x` address). That adapter keeps DHCP on and stays enabled: the SBE health checks need it. The hidden Failover Cluster virtual adapter is normal.
-- To stop the link-local address, set the `IPAutoconfigurationEnabled` DWORD to `0` under `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\<adapter GUID>` for each of those adapters (the registry value Learn describes), or leave the port disabled as [Task 09](./task-09-disable-unused-network-adapters.mdx) does.
+- To stop the link-local address, set the `IPAutoconfigurationEnabled` DWORD to `0` under `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\<adapter GUID>` for each of those adapters, or leave the port disabled as [Task 09](./task-09-disable-unused-network-adapters.mdx) does. Learn gives this key for Windows 2000, Windows XP and Windows Server 2003 and does not restate it for current releases; the toolkit uses it on the node (`nic-clean` action), and it is **not verified** for the Azure Local OS in Learn.
 - Check which address the WinRM listener answers on: `*` (every address) by hand and in `lab`, `test` and `dev`; the management IP only in `production` and `dmz` (issue #197). See [Task 01](./task-01-enable-winrm-for-remote-management.mdx#the-listener-address-what-the-manual-task-makes-and-what-the-run-makes).
 
-The toolkit OS configuration does not yet set these two for you; do them by hand or confirm them with the check below until it does.
+The automated run's **Network** step does both on every port the file lists with `ip_assignment: none`: it sets DHCP off, removes the IPv4 addresses and the default route, and sets `IPAutoconfigurationEnabled` to `0` (toolkit `AzlNodePayload.psm1`, action `nic-clean`). The manual script on the Direct tab does not remove the leased address or the default route and does not set `IPAutoconfigurationEnabled`: do those by hand, and confirm the result with the checks below. Learn requires that only one adapter has a default gateway.
+
+```powershell
+# Only the management adapter should have a default route
+Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' |
+    ForEach-Object { [pscustomobject]@{ Adapter = (Get-NetAdapter -InterfaceIndex $_.InterfaceIndex).Name; NextHop = $_.NextHop } }
+```
 
 ```powershell
 # Adapters that still hold a link-local address, other than the BMC USB adapter
@@ -455,12 +465,19 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | `Set-NetIPInterface` access denied | Script not run as local admin | Relaunch PowerShell as Administrator |
 | OS configuration: exit code 2 | The file was not given or cannot be read | Pass `-InfrastructureFile` (mandatory) with the path of `infrastructure.yml` |
 | OS configuration: the node is Blocked in the plan | The management address or a port is missing in the file | Check `nodes[].management.ip_address` and `nodes[].network_adapters[]` in `infrastructure.yml` |
-| Node cannot be reached via PSRemoting | WinRM not configured | Run `Enable-PSRemoting -Force` on the node (Task 02 enables RDP — verify WinRM separately) |
+| Node cannot be reached via PSRemoting | WinRM not configured | Run `Enable-PSRemoting -Force` on the node in Windows PowerShell (see [Task 01](./task-01-enable-winrm-for-remote-management.mdx); Task 02 only enables RDP) |
 
 ---
 
+## Sources
 
----
+Official pages used for this page (checked 2026-12-13):
+
+- [Network considerations for cloud deployment](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations?view=azloc-2611): one management IP for the default gateway and DNS across the physical adapters, the portal validation of more than one default gateway, DHCP node addressing and the management virtual adapter.
+- [How to use automatic TCP/IP addressing without a DHCP server](https://learn.microsoft.com/windows-server/troubleshoot/how-to-use-automatic-tcpip-addressing-without-a-dh): APIPA is on by default, and the `IPAutoconfigurationEnabled` value (documented for Windows 2000, XP and Server 2003).
+- [Dell Azure Local SBE release notes (2606)](https://dell.github.io/azurestack-docs/docs/hci/supportmatrix/2606/sbereleasenotes/): the iDRAC pass-through NIC must stay enabled with its DHCP client.
+
+Not verified against official documentation: that `IPAutoconfigurationEnabled` applies on the Azure Local OS; the reason for each exclusion pattern other than the Dell NIC; the failure of the Remote Management check on a link-local address (reported, not in Learn).
 
 ## Alternatives
 
