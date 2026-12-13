@@ -118,13 +118,18 @@ Approvals are a pipeline-platform feature. See [Define approvals and checks](htt
 
 ### Sketch
 
-The following GitHub Actions sketch shows the shape only. It is **illustrative**. Take the working example pipelines from the [azurelocal-ztp repository](https://github.com/AzureLocal/azurelocal-ztp), and check script paths and parameters against the repository.
+The following GitHub Actions sketch shows the shape only. It is **illustrative**. The working example pipelines are in the `examples/pipelines` folder of the [azurelocal-ztp repository](https://github.com/AzureLocal/azurelocal-ztp) (`github-actions.yml`, `azure-pipelines.yml` and `gitlab-ci.yml`), and the script `scripts/simplified-provisioning/Invoke-ZtpEnvironment.ps1` is in that repository, not in the azurelocal-toolkit. The sketch checks out the azurelocal-ztp repository, so the relative script path below is relative to that checkout. Check script paths and parameters against the repository.
+
+Inputs reach the script through environment variables, never pasted into the script text: a workflow input written as `${{ inputs.x }}` inside a `run:` block is expanded before the shell runs and can inject commands. The ZTP example pipeline does the same.
 
 ```yaml title=".github/workflows/ztp.yml (sketch)"
 name: ztp-provision
 on:
   workflow_dispatch:
     inputs:
+      infrastructure_file:
+        description: "Path of the infrastructure file on the runner"
+        required: true
       nodes:
         description: "Comma-separated node names. Leave empty for every node in the environment file."
         required: false
@@ -134,16 +139,22 @@ on:
         type: choice
         options: ["", Resolve, Media, Boot, Bootstrap, Vouchers, Device, Azure, Ready, Network, Restore, Handoff, Sbe]
 
+env:
+  INFRASTRUCTURE_FILE: ${{ inputs.infrastructure_file }}
+  ZTP_NODES: ${{ inputs.nodes }}
+  ZTP_FROM: ${{ inputs.from }}
+
 jobs:
   plan:
     runs-on: [self-hosted, windows, ztp]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4   # the azurelocal-ztp repository
       - name: Plan (no changes)
         shell: pwsh
         run: |
-          ./scripts/simplified-provisioning/Invoke-ZtpEnvironment.ps1 `
-            -InfrastructureFile ./infrastructure.yml -UseManagedIdentity
+          $p = @{ InfrastructureFile = $env:INFRASTRUCTURE_FILE; UseManagedIdentity = $true }
+          if ($env:ZTP_NODES) { $p.Node = @($env:ZTP_NODES -split ',' | ForEach-Object Trim | Where-Object { $_ }) }
+          ./scripts/simplified-provisioning/Invoke-ZtpEnvironment.ps1 @p
 
   run:
     needs: plan
@@ -151,16 +162,17 @@ jobs:
     timeout-minutes: 480
     environment: ztp-reinstall   # configured with required reviewers
     steps:
+      - uses: actions/checkout@v4   # the azurelocal-ztp repository
       - name: Provision (reinstalls the named machines)
         shell: pwsh
         run: |
-          $params = @{ InfrastructureFile = './infrastructure.yml'; UseManagedIdentity = $true; Execute = $true }
-          if ('${{ inputs.nodes }}') { $params.Node = '${{ inputs.nodes }}' -split ',' }
-          if ('${{ inputs.from }}')  { $params.From = '${{ inputs.from }}' }
-          ./scripts/simplified-provisioning/Invoke-ZtpEnvironment.ps1 @params
+          $p = @{ InfrastructureFile = $env:INFRASTRUCTURE_FILE; UseManagedIdentity = $true; Execute = $true }
+          if ($env:ZTP_NODES) { $p.Node = @($env:ZTP_NODES -split ',' | ForEach-Object Trim | Where-Object { $_ }) }
+          if ($env:ZTP_FROM)  { $p.From = $env:ZTP_FROM }
+          ./scripts/simplified-provisioning/Invoke-ZtpEnvironment.ps1 @p
 ```
 
-The sketch assumes the clone sits in a persistent workspace on the runner and that the environment file is available to the job. Keep the environment file in the repository only if it holds no secret values and no data you treat as sensitive. Otherwise place it on the runner or fetch it at run time.
+The sketch assumes the environment file is available to the job at the path given in the input (the ZTP example keeps it on the runner, outside the repository). The example pipeline in the repository also sets `concurrency` so that only one run per environment file happens at a time, because the share, the BMCs and the state file serve one run. Keep the environment file in the repository only if it holds no secret values and no data you treat as sensitive. Otherwise place it on the runner or fetch it at run time.
 
 ---
 

@@ -73,7 +73,7 @@ The run writes its state and outputs to the `ztp-state` folder under `provisioni
 | File | What it holds |
 |------|---------------|
 | `<run>.ztp-handoff.json` | The handoff (schema 2), only what Azure generated: for each machine, its name, serial, provisioned machine name and resource ID, Arc machine name, **`arcMachineResourceId`**, the management mode, `managementAddressVerified` with its reason, `biosRestored`, and every port as Azure reports it. It also records the site and the installed OS build (`solution.vsrVersion`). It no longer carries SBE, bootstrap or timestamp blocks. |
-| `<run>.ztp-cluster-inputs.yaml` | The cluster inputs: an `arc_machine_names` block that maps each node name to its Arc machine name, plus `release.azure_local_version`, the build installed. The SBE values for deployment come from OS configuration. |
+| `<run>.ztp-cluster-inputs.yaml` | The cluster inputs the orchestrator passes on: a block that maps each node name to its Arc machine name, plus the build installed. The format is the ZTP script's; read it with `Convert-ZtpHandoffToClusterInputs.ps1`, which works from the handoff file. The SBE values for deployment come from OS configuration. |
 | `<run>.arc-machine-names.json` | The map from node to Arc machine name. |
 | `<run>.ztp-provisioning.state.json` | The state file that makes the run resumable. |
 
@@ -85,22 +85,20 @@ The handoff and cluster inputs hold environment-specific names and resource IDs.
 
 ## What to hand to OS configuration and cluster deployment
 
-OS configuration reads the **handoff file** (`Invoke-AzureLocalOsConfiguration.ps1 -HandoffPath`; it also finds every `*.ztp-handoff.json` in the folders it is given, and the per-machine script `Set-AzureLocalNodeConfiguration.ps1` takes `-HandoffFile`) for each machine's `arcMachineResourceId`, the installed build and the management address result, and the master `infrastructure.yml` for everything else. Cluster deployment needs **each machine's `arcMachineResourceId`**. The ARM run reads the Arc machine name from `nodes[].arc_machine_name` of the infrastructure file (the node name when the key is not set), so copy the names from the handoff into that key.
+OS configuration reads the **handoff file** (`Invoke-AzureLocalOsConfiguration.ps1 -HandoffPath`; it also finds every `*.ztp-handoff.json` in the folders it is given, and the per-machine script `Set-AzureLocalNodeConfiguration.ps1` takes `-HandoffFile`) for each machine's `arcMachineResourceId`, the installed build and the management address result, and the master `infrastructure.yml` for everything else. Cluster deployment needs **each machine's `arcMachineResourceId`**. The ARM run reads the Arc machine name from `nodes[].arc_machine_name` of the infrastructure file (the node name when the key is not set), so copy the names from the handoff into that key (or let `Convert-ZtpHandoffToClusterInputs.ps1 -InfrastructureFile` do it, below).
 
 :::caution Use the Arc names from the handoff, not the node names
 Simplified machine provisioning creates two resources for each machine:
 
 - the **provisioned machine** (`edgeMachines`), which is named in the Azure Local site after the name you gave it, and
-- the **Azure Arc for Servers machine**, which the service names `<device-id>-1`.
+- the **Azure Arc for Servers machine**, which the service named `<device-id>-1` on the ZTP live runs (observed behaviour). Microsoft Learn's simplified provisioning article says to "provide the machine name as the Azure Arc resource name", so Learn and the observed names disagree; this guide and ZTP read the real name from the handoff and do not assume either.
 
 The `arcMachineResourceId` that the claim sets is overwritten by the service. The handoff reads each `arcMachineResourceId` after the Ready stage, so it points at the service-created `<device-id>-1` machine. The Arc machine name is therefore **not** the node name. If cluster deployment builds the Arc resource ID from the node name, it points at a resource that doesn't exist.
 
 On build 12.2690.1003.15 (an observed build string, not a Microsoft Learn release), an earlier Deploy failed at "Deploy Arc infrastructure components" with `ParentResourceNotFound` because the Arc machine names are device IDs. Check the names before Deploy.
 :::
 
-To print the Arc machine names of a handoff file as a block, the repository has `Convert-ZtpHandoffToClusterInputs.ps1`. It takes `-HandoffPath`, an optional `-Only` of `arc_machine_names` or `release`, and `-Format` of `Yaml` or `Json`. See the script's help for the full parameters.
-
-No toolkit script reads that block, and the environment file it was written for is retired. Use it only as a list to copy each Arc machine name into `nodes[].arc_machine_name` of `infrastructure.yml`.
+The azurelocal-ztp repository has `scripts/simplified-provisioning/Convert-ZtpHandoffToClusterInputs.ps1` for this step. It turns the handoff into the two values cluster deployment reads from `infrastructure.yml`: `nodes[].arc_machine_name` and `deployment.solution_version`. Its parameters are `-HandoffPath` (required), `-Format` (`Yaml` or `Json`, the printed patch), `-Only` (`nodes` or `deployment`; default both), `-OutputPath` and `-InfrastructureFile`. Without `-InfrastructureFile` it only prints the patch. With it, the script writes the values into that file through the toolkit's `AzlInfrastructureEdit` module (a backup `<file>.bak.<time>` is written first, only those values change, and nothing is written if a node of the handoff is not in the file); `-WhatIf` previews it. Run it with `-WhatIf` first, review the change, then apply it. See the script's help for the full parameters.
 
 ---
 
@@ -109,7 +107,7 @@ No toolkit script reads that block, and the environment file it was written for 
 | Check | Why |
 |-------|-----|
 | Active Directory is prepared | Learn lists it as an on-site prerequisite. The automation doesn't do it. |
-| The Arc machine names in your cluster inputs are the ones in the handoff | See the caution above. |
+| The Arc machine names in `infrastructure.yml` are the ones in the handoff | See the caution above. |
 | OS configuration has run and every machine matches the file | Learn says [inbox drivers aren't supported](https://learn.microsoft.com/en-us/azure/azure-local/concepts/host-network-requirements?view=azloc-2611#driver-requirements), and validation fails with more than one physical adapter that has a default gateway. A ZTP-built machine has inbox drivers, DHCP and often a gateway on more than one port, and no static address in Modes B and C. [OS configuration](../../../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx) fixes all of it. |
 | The iDRAC USB link adapter is not in any network intent | It appears as a network adapter (Remote NDIS, `169.254.0.x`). It isn't a cluster port. |
 | `C:\SBE` holds the SBE files | Side-loaded in a ZTP stage and checked again by OS configuration, which copies only the files that are missing (`hardware.sbe.delivery`: `winrm_copy` by default, or `node_pull`) and checks the hashes. See [Task 10a](../../../phase-03-os-configuration/task-10a-stage-the-sbe-and-oem-drivers.mdx) |

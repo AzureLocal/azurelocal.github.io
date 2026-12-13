@@ -89,90 +89,95 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 
 ## Azure Public Endpoints
 
-The following Azure endpoints must be accessible from Azure Local cluster nodes:
+:::warning The tables below are a subset, not the list
+The authoritative list is the consolidated list for your Azure region that Learn links from [Firewall requirements for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements?view=azloc-2611) (a page per region in the AzureStack-Tools repository: East US, West Europe, Australia East, Canada Central, India Central, Southeast Asia, Japan East, South Central US, and two Azure Government regions). Each consolidated list already includes Azure Local, Azure Arc-enabled servers, Azure Resource Bridge and AKS endpoints. Learn also says to add the endpoints of the [Azure Resource Bridge](https://learn.microsoft.com/azure/azure-arc/resource-bridge/network-requirements) and [Azure Arc-enabled servers](https://learn.microsoft.com/azure/azure-arc/servers/network-requirements) network requirements pages, and those of any additional Azure service you enable (Azure Monitor Agent, Microsoft Defender, Azure Virtual Desktop and others, listed on the same Learn page).
 
-### Authentication & Core Services
+The tables here are the East US list ([Required endpoints in East US for Azure Local](https://github.com/Azure/AzureStack-Tools/blob/master/HCI/EastUSendpoints/eastus-hci-endpoints.md), "last updated November 27th, 2025" on that page when this page was checked), reduced to the endpoints that matter for this task. They omit the AKS infrastructure, resource bridge, monitoring and telemetry rows that the full list has. Replace `eastus` and `eus` with your region's values from your region's list. Give the network team the full regional list, not these tables.
+:::
 
-| Endpoint | Port | Component | Arc GW | Notes |
-|----------|------|-----------|--------|-------|
-| `login.microsoftonline.com` | 443 | Authentication | ✅ | Microsoft Entra ID |
-| `<region>.login.microsoft.com` | 443 | Authentication | ✅ | Regional auth |
-| `pas.windows.net` | 443 | Authentication | ✅ | Azure AD auth |
-| `management.azure.com` | 443 | Azure Arc, Deployment | ✅ | Azure Resource Manager |
-| `graph.microsoft.com` | 443 | Deployment | ✅ | Microsoft Graph API |
+The Arc gateway column is what the East US list says ("Yes" means that, with the Arc gateway on a new deployment, the endpoint is reached through the gateway; "No" means the firewall must still allow it). Learn's [Azure Local endpoints not redirected](https://learn.microsoft.com/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611#azure-local-endpoints-not-redirected) list is the other source for that column; where the two disagree, the difference is marked in the Notes.
 
-### Azure Arc Services
+:::caution Learn is not consistent about `*.blob.core.windows.net`
+The East US list marks `*.blob.core.windows.net` as supported by the Arc gateway. Learn's Arc gateway page lists the cloud witness storage account (`<name>.blob.core.windows.net`) as an endpoint that is **not** redirected. This guide follows the stricter statement: allow the cloud witness storage account on the firewall even with the gateway. The two official pages disagree; ask Microsoft support if the difference matters for your design.
+:::
 
-| Endpoint | Port | Component | Arc GW | Notes |
-|----------|------|-----------|--------|-------|
-| `<yourarcgatewayendpointid>.gw.arc.azure.com` | 443 | Azure Arc | ✅ | Arc Gateway (unique per deployment) |
-| `his.arc.azure.com` | 443 | Azure Arc | ✅ | Arc Hybrid Identity Service |
-| `<region>.his.arc.azure.com` | 443 | Azure Arc | ✅ | Regional Arc HIS |
-| `guestconfiguration.azure.com` | 443 | Azure Arc | ✅ | Arc Guest Configuration |
-| `<region>.guestconfiguration.azure.com` | 443 | Azure Arc | ✅ | Regional Guest Config |
-| `guestnotificationservice.azure.com` | 443 | Azure Arc | ✅ | Arc Guest Notifications |
-| `dp.stackhci.azure.com` | 443 | Azure Arc | ✅ | Arc Data Plane |
+### Authentication and core services
 
-### Azure Local Services
+| Endpoint | Port | Arc gateway (East US list) | Notes |
+|----------|------|----------------------------|-------|
+| `login.microsoftonline.com` | 443 | No. Not redirected | Authentication, token fetch and validation |
+| `eastus.login.microsoft.com` (`<region>.login.microsoft.com`) | 443 | East US list: No (deployment only). Arc gateway page: not redirected | Fetch and update ARM tokens |
+| `login.microsoft.com` | 443 | Yes | Azure Resource Manager tokens |
+| `login.windows.net`, `graph.windows.net`, `sts.windows.net` | 443 | Yes | Microsoft Entra ID, Graph authentication, Cluster Connect and Custom Location scenarios |
+| `pas.windows.net` | 443 | Yes | Microsoft Entra ID |
+| `graph.microsoft.com` | 443 | Yes | Graph authentication and Azure Resource Bridge RBAC |
+| `management.azure.com` | 443 | No. Not redirected | Cluster registration, bootstrapping and management |
+| `portal.azure.com` | 443 | Yes | Azure Local deployment |
+| `aka.ms` | 443 | No. Not redirected | Resolves addresses to discover Azure Local |
+| `azurestackreleases.download.prss.microsoft.com` | 443 | No. Not redirected | Azure Local Arc extensions deployment |
+| `www.powershellgallery.com` | 443 | Yes (2411 or later new deployment) | PowerShell Gallery modules for Arc registration |
+| `download.microsoft.com` | 443 | Yes (2503 or later new deployment) | Windows installation package |
+| `go.microsoft.com` | 443 | Yes (2411 or later new deployment) | Microsoft Update |
 
-| Endpoint | Port | Component | Arc GW | Notes |
-|----------|------|-----------|--------|-------|
-| `azurestackhci.azurefd.net` | 443 | Deployment | ✅ | Azure Local cloud services |
-| `<yourhcikeyvaultname>.vault.azure.net` | 443 | Deployment | ✅ | Azure Key Vault (unique) |
-| `<region>.obo.arc.azure.com` | 443 | Deployment | ✅ | Arc OBO services |
-| `servicebus.windows.net` | 443 | Deployment | ✅ | Azure Service Bus |
-| `edgesupprd.trafficmanager.net` | 443 | Deployment | ✅ | Edge support services |
+### Azure Arc services
 
-### Monitoring & Diagnostics
+| Endpoint | Port | Arc gateway (East US list) | Notes |
+|----------|------|----------------------------|-------|
+| `<yourarcgatewayendpointid>.gw.arc.azure.com` | 443 | No. Arc registration required | Only with the Arc gateway; unique per gateway; no TLS inspection |
+| `gbl.his.arc.azure.com` | 443 | No. Not redirected | Global metadata and hybrid identity services |
+| `eus.his.arc.azure.com` (`<region>.his.arc.azure.com`) | 443 | No. Not redirected | Regional metadata and hybrid identity services |
+| `eastus-gas.guestconfiguration.azure.com` | 443 | Yes | Extension management and guest configuration |
+| `agentserviceapi.guestconfiguration.azure.com` | 443 | Yes | Notification service for extensions and connectivity |
+| `guestnotificationservice.azure.com` | 443 | Yes | Notification service for extensions |
+| `*.servicebus.windows.net` | 443 | Yes | Multiple Azure Local components |
+| `eastus.dp.kubernetesconfiguration.azure.com` | 443 | Yes | Initial validation (deployment) |
+| `eastus.obo.arc.azure.com` (`<region>.obo.arc.azure.com`) | **8084** | No | Learn's Arc gateway page: only required for certain AKS workload extensions. The East US list says "required for initial validation", post deployment |
 
-| Endpoint | Port | Component | Arc GW | Notes |
-|----------|------|-----------|--------|-------|
-| `dc.services.visualstudio.com` | 443 | Monitoring | ✅ | Application Insights |
-| `*.ingest.monitor.azure.com` | 443 | Monitoring | ✅ | Azure Monitor ingestion |
-| `*.handler.control.monitor.azure.com` | 443 | Monitoring | ✅ | Azure Monitor control |
-| `gcs.prod.monitoring.core.windows.net` | 443 | Monitoring | ✅ | Geneva monitoring |
-| `*.ods.opinsights.azure.com` | 443 | Monitoring | ✅ | Log Analytics ODS |
-| `*.oms.opinsights.azure.com` | 443 | Monitoring | ✅ | Log Analytics OMS |
+### Azure Local services, billing and Key Vault
 
-### Storage & Updates (Cannot use Arc Gateway, except as noted)
+| Endpoint | Port | Arc gateway (East US list) | Notes |
+|----------|------|----------------------------|-------|
+| `dp.stackhci.azure.com` | 443 | Yes | Data plane diagnostics and billing |
+| `licensing.platform.edge.azure.com` | 443 | Yes | Licensing billing data (Azure Local only) |
+| `billing.platform.edge.azure.com` | 443 | Yes | Billing data (Azure Local only) |
+| `azurestackhci.azurefd.net` | 443 | Yes | Previous data plane URL, kept for backwards compatibility |
+| `<yourhcikeyvaultname>.vault.azure.net` | 443 | No. Not redirected | Deployment secrets; unique per deployment |
+| `<yourblobstorageforcloudwitnessname>.blob.core.windows.net` | 443 | Not redirected (Arc gateway page) | Cloud witness storage account |
+| `*.blob.core.windows.net` | 443 | Yes (East US list), see the caution above | Multiple Azure Local components |
+| `hciarcvmscontainerregistry.azurecr.io` | 443 | Yes | Arc VM container registry |
+| `edgesupprd.trafficmanager.net` | 443 | Yes | Remote Support extension |
+| `*.waconazure.com` | 443 | Yes | Windows Admin Center after deployment |
+| `settings-win.data.microsoft.com` | 443 | Yes | Azure Local deployment |
+| `www.msftconnecttest.com/connecttest.txt` | 80 | No | Bootstrap outbound connectivity validation (deployment) |
 
-| Endpoint | Port | Component | Arc GW | Notes |
-|----------|------|-----------|--------|-------|
-| `*.blob.core.windows.net` | 443 | Storage | ❌ Never | Azure Blob Storage. The cloud witness storage account name is one of the endpoints the gateway does not redirect; allow it on the firewall |
-| `dl.delivery.mp.microsoft.com` | 443, 80 | Updates | ❌ Never | Windows Update delivery |
-| `*.windowsupdate.com` | 443, 80 | Updates | ❌ Never | Windows Update |
-| `*.update.microsoft.com` | 443, 80 | Updates | ❌ Never | Microsoft Update |
-| `download.microsoft.com` | 443 | Updates | ❌ Never | Microsoft downloads |
-| `mcr.microsoft.com` | 443 | ARB, AKS | ❌ Never | Microsoft Container Registry |
-| `*.azurecr.io` | 443 | ARB, AKS | ❌ Never | Azure Container Registry |
+### Monitoring (summary)
 
-### AKS & Resource Bridge (Cannot use Arc Gateway)
+The East US list has about ten monitoring and diagnostics rows (for example `global.prod.microsoftmetrics.com`, `prod5.prod.microsoftmetrics.com`, `gcs.prod.monitoring.core.windows.net`, `dc.services.visualstudio.com` (not redirected), `adhs.events.data.microsoft.com`, `v20.events.data.microsoft.com`, `qos.prod.warm.ingest.monitor.core.windows.net`, the regional `*.warm.ingest.monitor.core.windows.net` hosts and `azurewatsonanalysis-prod.core.windows.net`). Take them from your region's list. The hosts `*.ods.opinsights.azure.com`, `*.oms.opinsights.azure.com`, `*.ingest.monitor.azure.com` and `*.handler.control.monitor.azure.com` are not in the East US list: they belong to the Azure Monitor Agent and Log Analytics requirements that Learn links under additional Azure services, and are needed only if you use those services.
 
-| Endpoint | Port | Component | Notes |
-|----------|------|-----------|-------|
-| `k8connecthelm.azureedge.net` | 443 | AKS Infrastructure | Kubernetes Helm charts |
-| `hybridaks.azurecr.io` | 443 | AKS Infrastructure | Hybrid AKS images |
-| `msk8s.api.cdp.microsoft.com` | 443 | AKS Infrastructure | AKS hybrid core API |
-| `kvamanagementoperator.azurecr.io` | 443 | Resource Bridge | ARB container images |
-| `arcbridge.blob.core.windows.net` | 443 | Resource Bridge | ARB blob storage |
-| `gcr.io` | 443 | Resource Bridge | Google Container Registry |
+### AKS and Azure Resource Bridge (summary)
 
-### Certificate Revocation
+The East US list has the AKS infrastructure and resource bridge rows (for example `mcr.microsoft.com`, the `*.data.mcr.microsoft.com` hosts, `hybridaks.azurecr.io`, `kvamanagementoperator.azurecr.io`, `k8connecthelm.azureedge.net`, `msk8s.api.cdp.microsoft.com`, `msk8s.sb.tlu.dl.delivery.mp.microsoft.com`, `packages.microsoft.com`, `eastus.dp.prod.appliances.azure.com`, `*.blob.storage.azure.net`, `*.do.dsp.mp.microsoft.com`). Take the full set from your region's list. Earlier versions of this page listed `gcr.io`, `arcbridge.blob.core.windows.net`, `dl.delivery.mp.microsoft.com`, `*.windowsupdate.com`, `*.update.microsoft.com` and `mscrl.microsoft.com`: none of them is in the East US list, so they are no longer shown as requirements. For Microsoft Update, Learn says opening outbound ports 80 and 443 meets the connectivity requirement for the operating system to reach Azure and Microsoft Update.
+
+### Certificate revocation (plain HTTP, port 80)
+
+The Arc gateway carries HTTPS only, so these stay on the firewall with or without the gateway.
 
 | Endpoint | Port | Notes |
 |----------|------|-------|
-| `crl.microsoft.com` | 80 | Certificate Revocation List |
-| `mscrl.microsoft.com` | 80 | Microsoft CRL |
-| `crl3.digicert.com` | 80 | DigiCert CRL |
-| `crl4.digicert.com` | 80 | DigiCert CRL |
-| `ocsp.digicert.com` | 80 | DigiCert OCSP |
-| `oneocsp.microsoft.com` | 80 | Microsoft OCSP |
+| `crl.microsoft.com/pkiinfra` | 80 | Revocation list for mandatory Arc extensions |
+| `www.microsoft.com/pkiops` | 80 | Microsoft Code Signing PCA 2011 |
+| `ctldl.windowsupdate.com` | 80 | Windows certificate trust and untrusted-certificate lists |
+| `crl3.digicert.com`, `crl4.digicert.com` | 80 | Platform attestation (Azure Local benefits) |
+| `oneocsp.microsoft.com`, `ocsp.digicert.com`, `ocsp.globalsign.com`, `ocsp2.globalsign.com` | 80 | Public authorities' revocation checks |
+| `ts-crl.ws.symantec.com`, `ts-ocsp.ws.symantec.com`, `s.symcd.com` | 80 | Public authorities' revocation checks |
 
-### Time Synchronization
+### Time synchronization
 
 | Endpoint | Port | Protocol | Notes |
 |----------|------|----------|-------|
-| `time.windows.com` | 123 | UDP | Windows NTP |
+| `time.windows.com` | 123 | UDP | OS time sync of the resource bridge appliance VM and the management machine (Windows NTP). Use your domain controllers or an NTP appliance if the site does not allow this one (Learn's NTP rule allows either) |
+
+Sources: [Firewall requirements for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements?view=azloc-2611), [About Azure Arc gateway for Azure Local](https://learn.microsoft.com/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611) and the [East US endpoint list](https://github.com/Azure/AzureStack-Tools/blob/master/HCI/EastUSendpoints/eastus-hci-endpoints.md).
 
 ---
 
@@ -187,22 +192,16 @@ The Dell tab holds the endpoints that were checked here. For HPE, Lenovo and any
 <Tabs groupId="hardware-vendor">
 <TabItem value="dell" label="Dell" default>
 
-#### Dell Firmware and SBE
+The list below is the one Learn links for Dell ([Dell required endpoints](https://github.com/Azure/AzureStack-Tools/blob/master/HCI/OEMEndpoints/Dell/DellAzureLocalEndpoints.md), "last updated on March 19, 2025" on that page when this page was checked). Dell says its URLs are maintained by the vendor, so confirm them with Dell.
 
-| Endpoint | Port | Protocol | Purpose |
-|----------|------|----------|---------|
-| `downloads.dell.com` | 443 | HTTPS | Dell firmware and driver downloads |
-| `dl.dell.com` | 443 | HTTPS | Driver downloads |
-| `*.dell.com` | 443 | HTTPS | Dell general services |
-| `auabormmzpd.blob.core.windows.net` | 443 | HTTPS | Dell SBE package storage |
-| `auabormmzp.blob.core.windows.net` | 443 | HTTPS | Dell SBE package storage |
+| Endpoint | Port | Arc gateway | Purpose |
+|----------|------|-------------|---------|
+| `downloads.dell.com/folderdatastore/apex-cp-azure/prod01/SBE_Discovery_Dell.xml` | 443 | No | Solution Builder Extension (SBE) manifest: discovery and validity of SBE updates |
+| `aka.ms/AzureStackSBEUpdate/DellEmc` | 443 | No | Microsoft redirection to the Dell SBE manifest |
+| `http://crl3.digicert.com/*` | 80 | No | Certificate revocation status for the Dell SBE download catalog signer |
+| `http://crl4.digicert.com/*` | 80 | No | Certificate revocation status for the Dell SBE download catalog signer |
 
-#### Dell SupportAssist
-
-| Endpoint | Port | Protocol | Purpose |
-|----------|------|----------|---------|
-| `apidp.dell.com` | 443 | HTTPS | SupportAssist API gateway |
-| `supportassist.dell.com` | 443 | HTTPS | SupportAssist portal |
+Earlier versions of this page also listed `dl.dell.com`, `*.dell.com`, `apidp.dell.com`, `supportassist.dell.com` and two `*.blob.core.windows.net` SBE storage hosts. Dell's page that Learn links does not list them, so they are not shown as requirements. If the site uses Dell SupportAssist or other Dell services, take those endpoints from Dell's own documentation.
 
 </TabItem>
 <TabItem value="hpe" label="HPE">
@@ -238,7 +237,8 @@ Azure Arc Private Link Scopes are **NOT** supported for Azure Local deployments.
 The following endpoints are unique to each deployment:
 - `<yourarcgatewayendpointid>.gw.arc.azure.com` - Your Arc Gateway endpoint ID
 - `<yourhcikeyvaultname>.vault.azure.net` - Your Azure Key Vault name
-- `<region>` placeholders - Replace with your Azure region (e.g., `eastus`, `westeurope`)
+- `<yourblobstorageforcloudwitnessname>.blob.core.windows.net` - Your cloud witness storage account
+- `<region>` placeholders - Replace with your Azure region; the Arc and login hosts use region short names that differ from the region name (East US uses `eastus` for most hosts and `eus` for the his host), so copy them from your region's list
 :::
 
 ---
@@ -247,7 +247,7 @@ The following endpoints are unique to each deployment:
 
 The nodes have no operating system before Part 4, so nothing runs on them yet. Run the test **either** with [Beacon](https://azurelocal.cloud/azurelocal-beacon/) booted on a node (its category 4 sweeps the per-region endpoint list from Learn and is Arc gateway and proxy aware), **or** from a host on the management VLAN with PowerShell 7:
 
-The endpoint list is kept by hand on this page and changes by release and region. The tables above were not re-checked line by line against Learn for 2611 (not confirmed for 2611). For the current list, use Learn's per-region endpoint list for your release (linked from [Firewall requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611)) and treat the tables here as a summary.
+The endpoint list changes by release and region. The script below tests a small sample taken from the East US list (and the Dell list). For a real verification, add every endpoint of your region's list to `$AzureEndpoints`. The script treats any HTTP answer (including 400, 403 and 404) as "reachable", because many of these hosts answer a plain request with an error status; only a timeout, a DNS failure or a TLS or connection error is a failure. It does not test the port 80 endpoints with HTTPS.
 
 
 ```powershell
@@ -255,44 +255,43 @@ The endpoint list is kept by hand on this page and changes by release and region
 
 $AzureEndpoints = @(
  @{ Name = "Azure Resource Manager"; Url = "https://management.azure.com" },
- @{ Name = "Azure AD"; Url = "https://login.microsoftonline.com" },
+ @{ Name = "Microsoft Entra ID"; Url = "https://login.microsoftonline.com" },
  @{ Name = "Microsoft Graph"; Url = "https://graph.microsoft.com" },
- @{ Name = "Azure Local Services"; Url = "https://azurestackhci.azurefd.net" },
- @{ Name = "Microsoft Downloads"; Url = "https://download.microsoft.com" },
- @{ Name = "Windows Update"; Url = "https://windowsupdate.microsoft.com" },
- @{ Name = "Azure Monitor"; Url = "https://global.handler.control.monitor.azure.com" }
+ @{ Name = "Arc hybrid identity (global)"; Url = "https://gbl.his.arc.azure.com" },
+ @{ Name = "Azure Local diagnostics and billing"; Url = "https://dp.stackhci.azure.com" },
+ @{ Name = "Azure Local licensing"; Url = "https://licensing.platform.edge.azure.com" },
+ @{ Name = "Azure Local billing"; Url = "https://billing.platform.edge.azure.com" },
+ @{ Name = "Azure Local previous data plane"; Url = "https://azurestackhci.azurefd.net" },
+ @{ Name = "Microsoft downloads"; Url = "https://download.microsoft.com" },
+ @{ Name = "Azure Local Arc extensions"; Url = "https://azurestackreleases.download.prss.microsoft.com" },
+ @{ Name = "Metrics"; Url = "https://global.prod.microsoftmetrics.com" },
+ @{ Name = "Certificate trust list (HTTP)"; Url = "http://ctldl.windowsupdate.com" }
 )
 
 $DellEndpoints = @(
- @{ Name = "Dell Downloads"; Url = "https://downloads.dell.com" },
- @{ Name = "Dell API"; Url = "https://apidp.dell.com" },
- @{ Name = "Dell SupportAssist"; Url = "https://supportassist.dell.com" }
+ @{ Name = "Dell SBE manifest"; Url = "https://downloads.dell.com" },
+ @{ Name = "SBE manifest redirect"; Url = "https://aka.ms/AzureStackSBEUpdate/DellEmc" }
 )
 
-Write-Host "`n=== Azure Endpoint Validation ===" -ForegroundColor Cyan
-foreach ($endpoint in $AzureEndpoints) {
+function Test-Endpoint {
+ param([string]$Name, [string]$Url)
  try {
- $response = Invoke-WebRequest -Uri $endpoint.Url -Method Head -TimeoutSec 10 -UseBasicParsing -ErrorAction Stop
- Write-Host "[PASS] $($endpoint.Name): $($endpoint.Url)" -ForegroundColor Green
+ $r = Invoke-WebRequest -Uri $Url -Method Head -TimeoutSec 10 -UseBasicParsing -SkipHttpErrorCheck -ErrorAction Stop
+ Write-Host "[PASS] ${Name}: $Url (HTTP $([int]$r.StatusCode))" -ForegroundColor Green
  }
  catch {
- Write-Host "[FAIL] $($endpoint.Name): $($endpoint.Url) - $($_.Exception.Message)" -ForegroundColor Red
+ Write-Host "[FAIL] ${Name}: $Url - $($_.Exception.Message)" -ForegroundColor Red
  }
 }
+
+Write-Host "`n=== Azure Endpoint Validation ===" -ForegroundColor Cyan
+foreach ($endpoint in $AzureEndpoints) { Test-Endpoint -Name $endpoint.Name -Url $endpoint.Url }
 
 Write-Host "`n=== Dell Endpoint Validation ===" -ForegroundColor Cyan
-foreach ($endpoint in $DellEndpoints) {
- try {
- $response = Invoke-WebRequest -Uri $endpoint.Url -Method Head -TimeoutSec 10 -UseBasicParsing -ErrorAction Stop
- Write-Host "[PASS] $($endpoint.Name): $($endpoint.Url)" -ForegroundColor Green
- }
- catch {
- Write-Host "[FAIL] $($endpoint.Name): $($endpoint.Url) - $($_.Exception.Message)" -ForegroundColor Red
- }
-}
+foreach ($endpoint in $DellEndpoints) { Test-Endpoint -Name $endpoint.Name -Url $endpoint.Url }
 
 Write-Host "`n=== DNS Resolution Test ===" -ForegroundColor Cyan
-$DnsTests = @("management.azure.com", "login.microsoftonline.com", "downloads.dell.com", "time.windows.com")
+$DnsTests = @("management.azure.com", "login.microsoftonline.com", "gbl.his.arc.azure.com", "downloads.dell.com", "time.windows.com")
 foreach ($fqdn in $DnsTests) {
  try {
  $result = Resolve-DnsName -Name $fqdn -Type A -ErrorAction Stop
@@ -326,8 +325,8 @@ Write-Host "`n=== Validation Complete ===" -ForegroundColor Cyan
 - [ ] Microsoft Graph accessible (`graph.microsoft.com`)
 - [ ] Azure Local services accessible (`azurestackhci.azurefd.net`)
 - [ ] Microsoft downloads accessible (`download.microsoft.com`)
-- [ ] Windows Update accessible (`windowsupdate.microsoft.com`)
-- [ ] Azure Monitor endpoints accessible
+- [ ] Azure Local billing and diagnostics accessible (`dp.stackhci.azure.com`, `licensing.platform.edge.azure.com`, `billing.platform.edge.azure.com`)
+- [ ] The full list for the region (not only this page's subset) is allowed, plus the Arc-enabled servers and Resource Bridge lists
 
 ### Firewall checklist
 - [ ] Policies allow the endpoint list above for the chosen path (direct, or gateway plus not-redirected)
@@ -337,9 +336,8 @@ Write-Host "`n=== Validation Complete ===" -ForegroundColor Cyan
 - [ ] Simplified provisioning: a DHCP scope or a reservation per management MAC on the management VLAN
 
 ### OEM Endpoints (Dell shown; for HPE, Lenovo or others use the vendor's list from Learn)
-- [ ] Dell downloads accessible (`downloads.dell.com`)
-- [ ] Dell SupportAssist accessible (`supportassist.dell.com`)
-- [ ] Dell SBE storage accessible (`auabormmzpd.blob.core.windows.net`)
+- [ ] Dell SBE manifest accessible (`downloads.dell.com`) and the SBE redirect (`aka.ms/AzureStackSBEUpdate/DellEmc`)
+- [ ] Dell SBE signer revocation lists (`crl3.digicert.com`, `crl4.digicert.com`, port 80)
 
 ### Infrastructure
 - [ ] DNS resolution working for all endpoints
@@ -354,7 +352,7 @@ Write-Host "`n=== Validation Complete ===" -ForegroundColor Cyan
 | Issue | Possible Cause | Resolution |
 |---|---|---|
 | Endpoint test times out | Firewall rule not applied or wrong source subnet | Confirm rule source matches management VLAN CIDR, verify rule is enabled and committed |
-| HTTPS inspection blocking traffic | SSL/TLS deep inspection active for Azure endpoints | Add Azure and Dell endpoints to HTTPS inspection bypass list |
+| HTTPS inspection blocking traffic | SSL/TLS deep inspection active for Azure endpoints | Add Azure and Dell endpoints to HTTPS inspection bypass list (Learn: Azure Local does not support HTTPS inspection, and Entra ID tenant restrictions v1 is not supported either) |
 | DNS resolution fails for endpoints | DNS forwarder not configured or upstream DNS blocked | Verify DNS server can resolve public names, check firewall allows DNS (UDP/TCP 53) outbound |
 | Partial endpoint failures | Geo-specific endpoint variants or CDN issues | Test from multiple nodes, verify all FQDN wildcards are included in allow rules |
 
