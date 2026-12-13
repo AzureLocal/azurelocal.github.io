@@ -8,8 +8,8 @@ scope: Automated simplified machine provisioning with azurelocal-ztp
 purpose: Explain the design of the zero-touch provisioning automation, where it ends (the Handoff), and how to choose it over the portal route
 author: Azure Local Cloud
 created: 2026-11-05
-updated: 2026-11-07
-version: "1.1.0"
+updated: 2026-12-13
+version: "1.2.0"
 tags: ["azure-local", "simplified-provisioning", "zero-touch", "automation", "redfish", "bmc", "preview"]
 keywords: ["azurelocal-ztp", "zero touch provisioning", "Redfish virtual USB", "iDRAC", "ownership voucher", "Handoff", "Invoke-ZtpEnvironment", "management address modes", "BIOS isolation"]
 status: Active
@@ -33,7 +33,7 @@ Simplified machine provisioning is **in preview**. Review the [Supplemental Term
 
 - **Region**: East US only (Learn).
 - **Arc gateway**: Supported by simplified machine provisioning (the site carries an Arc gateway configuration). Microsoft Learn's page may still say it is not; treat that as stale.
-- **Hardware**: Learn lists Dell AX-750 and AX-650, Lenovo ThinkAgile MX650 V3 and V4, and HPE ProLiant DL360 Gen11 as validated hardware. The automation was **proven on Dell AX-760 with iDRAC 7.30**. That model is not on Learn's validated list for this flow, so the result is a proof, not Microsoft support.
+- **Hardware**: Learn lists Dell AX-750 and AX-650, Lenovo ThinkAgile MX650 V3 and V4, and HPE ProLiant DL360 Gen11 as validated hardware. The automation was **proven on Dell AX-760 with iDRAC 7.30** only (Dell is the only complete BMC definition; nothing was run on HPE iLO or Lenovo XCC). That model is not on Learn's validated list for this flow, so the result is a proof, not Microsoft support.
 - **Scope**: The automation ends at the **Handoff**: the machines are Provisioned and Arc-connected. Its last stage side-loads the SBE and installs the OEM drivers through the toolkit (an option: `hardware.sbe.delivery` of `skip` turns it off). It does not configure the rest of the OS (DHCP and gateways on the other ports, DNS, time, the deployment administrator, and the static management address in Modes B and C), prepare Active Directory, run Validate, or deploy the cluster. [OS configuration](../../../phase-03-os-configuration/index.mdx) comes next.
 :::
 
@@ -78,7 +78,7 @@ The chart has four lanes. The operator fills in one file and runs one command. T
 
 ## Stages and gates
 
-You start the whole run with `Invoke-ZtpEnvironment.ps1`. It validates the environment file, writes the settings that the stage scripts need, and calls `Invoke-ZtpProvisioning.ps1`, which runs the eleven stages from Resolve to Handoff.
+You start the whole run with `Invoke-ZtpEnvironment.ps1`. It validates the environment file, writes the settings that the stage scripts need, and calls `Invoke-ZtpProvisioning.ps1`, which runs the stages from Resolve to Handoff, and then the Sbe stage (twelve stages in all).
 
 Each stage runs only after the previous stage's gate passes. A gate that fails or times out stops the run with the reason.
 
@@ -95,12 +95,15 @@ Each stage runs only after the previous stage's gate passes. A gate that fails o
 | **Network** | **Verify-only.** Reads each machine's per-NIC report from Azure, finds the management port by its MAC and compares it with the file, by mode (see [Management address modes](#management-address-modes)). It sends and waits on no Azure job. | Every machine has a result. Only a management MAC that no adapter reports stops the stage. |
 | **Restore** | Sets each `bios_during_provisioning` setting back to its final `hardware.bios` value (or the saved original), restarts the machine through Redfish, waits until the BIOS reports the values, then waits until Arc is Connected and the machine is ready to cluster again. Does nothing without `bios_during_provisioning`. | Each restarted machine is Connected and ready to cluster. |
 | **Handoff** | Writes the handoff file (schema 2) and the cluster inputs. | Files written. |
+| **Sbe** | The last stage, after the Handoff. Calls the toolkit's OS configuration steps `Sbe` and `Drivers` (with the handoff) to side-load the OEM SBE into `C:\SBE` and install the network drivers. The route is `hardware.sbe.delivery` (`winrm_copy`, `node_pull` or `skip`). | A result per machine. |
 
 The **Azure** stage prerequisite gate checks that:
 
 - the maintenance environment is running on every machine,
 - the `Microsoft.DeviceOnboarding/AzureLocalZTP` feature and the resource providers are registered, and
-- the operator holds Contributor and Role Based Access Control Administrator on the resource group.
+- the tools are present (`az` with Bicep, `Az.Resources`, `Az.KeyVault`).
+
+The scripts do not check the operator's roles (Contributor and Role Based Access Control Administrator, or Owner, on the resource group); missing roles make the template validation fail.
 
 The plan refuses to submit if a voucher is missing or invalid.
 
@@ -177,7 +180,7 @@ With `-Execute`, the run **reinstalls the named machines**. The Boot stage needs
 
 The orchestrator records each completed stage in a state file. If a run stops, fix the cause and run the same command again. Completed stages aren't repeated.
 
-To force a restart from a stage, pass `-From <Stage>`. That stage and every later stage run again, whatever the state file says. The valid stage names are `Resolve`, `Media`, `Boot`, `Bootstrap`, `Vouchers`, `Device`, `Azure`, `Ready`, `Network`, `Restore` and `Handoff`.
+To force a restart from a stage, pass `-From <Stage>`. That stage and every later stage run again, whatever the state file says. The valid stage names are `Resolve`, `Media`, `Boot`, `Bootstrap`, `Vouchers`, `Device`, `Azure`, `Ready`, `Network`, `Restore`, `Handoff` and `Sbe`.
 
 :::caution Don't rebuild media after Boot
 After the Boot stage, each image holds that machine's voucher. A run that starts from `Resolve` or `Media` rebuilds the images, so once vouchers exist use `-From Device`, `-From Azure`, `-From Ready` or a later stage.
@@ -239,3 +242,4 @@ The scripts, the full parameter reference, the JSON schemas and the example pipe
 |---------|------|--------|---------|
 | 1.0 | 2026-11-05 | Azure Local Cloud | Initial release — zero-touch provisioning automation |
 | 1.1 | 2026-11-07 | Azure Local Cloud | ZTP ends at the Handoff: Device, verify-only Network and Restore stages, management address modes, BIOS isolation; Prepare and the SBE moved to OS configuration |
+| 1.2 | 2026-12-13 | Azure Local Cloud | The Sbe stage after the Handoff (twelve stages), the role check corrected |
