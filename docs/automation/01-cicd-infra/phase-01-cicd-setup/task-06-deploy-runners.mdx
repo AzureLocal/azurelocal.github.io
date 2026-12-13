@@ -50,7 +50,7 @@ Azure Local automation has unique requirements that platform-hosted runners (Git
 
 - **On-premises access** — Pipelines must reach Azure Local cluster endpoints, iDRACs, switches, and management networks that are not internet-routable.
 - **Hybrid targeting** — A single pipeline may provision Azure cloud resources (landing zones, VPN gateways) *and* configure on-premises hardware (cluster registration, storage, networking).
-- **Long-running jobs** — Terraform applies for VPN gateways, Arc registration, and cluster deployment can run 30–60+ minutes, exceeding hosted-runner timeouts.
+- **Long-running jobs** — Terraform applies for VPN gateways, Arc registration, and cluster deployment can run an hour or more. This is not the main reason for a self-hosted runner: GitHub-hosted runners allow a job up to 6 hours, and self-hosted runners up to 5 days (GitHub Actions limits). Limits of GitLab and Azure DevOps hosted runners depend on plan and settings: check them for your plan. The reason to self-host is the network, not the time limit.
 - **Persistent tooling** — Runners need pre-installed tools (Terraform, Azure CLI, Ansible, PowerShell modules) to avoid downloading them on every run.
 - **Network security** — Sensitive credentials and on-premises management traffic should not traverse shared, multi-tenant hosted-runner infrastructure.
 
@@ -93,15 +93,16 @@ If you choose this option, the runner will only be able to target Azure cloud re
 
 **Connectivity patterns for Azure-hosted runners:**
 
+Azure Arc gateway is not a path for a runner to reach on-premises machines. Per Microsoft Learn it is a common front end in Azure for the outbound traffic of the Azure Arc agents (agents, Arc proxy, enterprise proxy, gateway, target service), so that fewer endpoints must be opened. It does not carry traffic from a runner to on-premises machines. If a runner in Azure cannot reach the on-premises network, use a self-hosted runner inside that network (Option 2 or 3), or a VPN or ExpressRoute connection.
+
 | Connection | Protocol | Purpose |
 |:---|:---|:---|
 | S2S VPN (IKEv2/IPsec) | Encrypted tunnel over internet | Management traffic, Ansible/SSH to cluster nodes |
 | ExpressRoute | Private peering | Production workloads, high-bandwidth operations |
-| Azure Arc Gateway | HTTPS outbound from on-prem | Alternative when direct inbound to on-prem is blocked |
 
 **Sizing.** `devops.runners[].size` sets the VM size; the registry default is `Standard_D2s_v5` for the Linux runner and `Standard_D4s_v5` for the Windows ZTP runner. Decide the sizes, the number of concurrent jobs and the region in the [Discovery Checklist](../../../planning/02-discovery-checklist.mdx) (the `devops.runners` item), then set `devops.runners[].size` and `.count`. A size that Azure no longer offers in your region fails at plan time: pick another from the same family.
 
-**Two kinds of runner.** The toolkit builds two pools: a Linux `general` runner for ARM, Arc, Terraform, Ansible and OS configuration jobs, and a Windows `ztp` runner for the azurelocal-ztp Boot, Bootstrap and Vouchers stages. The ZTP runner must be a single VM (ZTP keeps its state on its disk), and the BMCs must reach it on TCP 445. See [Zero-touch provisioning](../../03-automation-guides/ztp-provisioning.mdx).
+**Two kinds of runner.** The toolkit builds two pools: a Linux `general` runner for ARM, Arc, Terraform, Ansible and OS configuration jobs, and a Windows `ztp` runner for the azurelocal-ztp Boot, Bootstrap and Vouchers stages. The ZTP runner must be a single VM (ZTP keeps its state on its disk), and, per the azurelocal-ztp architecture document, each BMC connects to the host on TCP 445 (SMB) to read the image, so the host needs inbound TCP 445 from the BMC addresses only. See [Zero-touch provisioning](../../03-automation-guides/ztp-provisioning.mdx).
 
 ### Option 2: On-Premises VM
 
@@ -125,7 +126,7 @@ Deploy a Linux or Windows VM directly on a Hyper-V host, an existing Azure Local
 
 | Resource | Specification |
 |:---|:---|
-| OS | Ubuntu 22.04 LTS (recommended) or Windows Server 2022 |
+| OS | Ubuntu 24.04 LTS (recommended; the default image of the toolkit Terraform runner module) or Windows Server 2022 |
 | vCPUs | 2+ |
 | RAM | 4 GB+ |
 | Disk | 50 GB+ |
@@ -154,12 +155,12 @@ If you use an existing server, consider running the runner agent inside a **cont
 
 ### Option 4: OpenGear Console Server
 
-Use an [OpenGear](https://opengear.com/) console server (e.g., OM1208-8E) as a lightweight runner for out-of-band (OOB) automation tasks.
+Use an [OpenGear](https://opengear.com/) console server (for example the OM1208-8E-L, the cellular variant) as a lightweight runner for out-of-band (OOB) automation tasks.
 
 **Advantages:**
 - Always-on, independent of the cluster and primary network
 - Direct serial and network access to iDRACs, switches, and PDUs
-- Cellular backhaul provides connectivity even during network outages
+- A cellular model (the OM1208-8E-L has a global 4G LTE module; the OM1208-8E has none) can provide connectivity even during network outages
 - Ideal for break-glass recovery scenarios and hardware lifecycle tasks
 
 **Disadvantages:**
@@ -309,12 +310,12 @@ gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq '.ex
 </TabItem>
 <TabItem value="gitlab" label="GitLab">
 
-Create a runner in the project or group (**Settings** > **CI/CD** > **Runners** > **New project runner**, or the API). GitLab fixes a runner's tags when it is created, so set the tags here and choose the label that matches `devops.pipelines.runner_label`. Store the runner authentication token (`glrt-...`) as the secret.
+Create a runner in the project or group (**Settings** > **CI/CD** > **Runners** > **New project runner**, or the API; the API needs an access token with the `create_runner` scope and the Owner role on the project or group). GitLab fixes a runner's tags when it is created, so set the tags here and choose the label that matches `devops.pipelines.runner_label`. Store the runner authentication token (`glrt-...`) as the secret.
 
 ```bash
 # Create a runner authentication token (GitLab 16.0 and later). The response holds the token once.
 curl --request POST "https://<gitlab-host>/api/v4/user/runners" \
-  --header "PRIVATE-TOKEN: <your-token>" \
+  --header "PRIVATE-TOKEN: <token-with-create_runner-scope>" \
   --form "runner_type=project_type" \
   --form "project_id=<project-id>" \
   --form "tag_list=<runner-label>"
@@ -450,13 +451,26 @@ sudo apt-get update && sudo apt-get install terraform
 # Azure CLI
 curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash
 
-# Ansible (for cluster configuration)
-sudo apt-get install -y python3-pip
-pip3 install ansible
-
-# PowerShell (for Azure Local modules)
+# PowerShell (for Azure Local modules). PowerShell is not in the default Ubuntu repositories:
+# register the Microsoft package repository first (Microsoft Learn: Install PowerShell 7 on Ubuntu)
+sudo apt-get install -y wget apt-transport-https software-properties-common
+source /etc/os-release
+wget -q "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb"
+sudo dpkg -i packages-microsoft-prod.deb
+rm packages-microsoft-prod.deb
+sudo apt-get update
 sudo apt-get install -y powershell
+
+# Ansible (for cluster configuration), in a virtual environment. Do not run
+# "pip3 install" against the system Python: see the note below.
+sudo apt-get install -y python3-venv
+python3 -m venv ~/azl-ansible
+~/azl-ansible/bin/pip install ansible-core==<ansible-core-version-from-devops.pipelines.tool_versions>
 ```
+
+:::note Why a virtual environment, and a statement not checked on an official page
+Python packaging specification PEP 668 lets a Linux distribution mark its system Python as externally managed. pip then refuses to install into it outside a virtual environment, and the specification recommends a virtual environment (or pipx for an application). The Ansible installation guide also names pipx as the alternative when pip cannot be used because of operating system decisions. Debian 12 and Ubuntu 24.04 behave this way according to community reports; this was not found on an official Ubuntu or Debian page, so check whether `EXTERNALLY-MANAGED` exists in your Python's standard library directory. The toolkit's own runner role installs ansible-core in a `python3 -m venv` environment too. Use the ansible-core version from `devops.pipelines.tool_versions`, and for the Python version needed see the [Ansible guide](../../03-automation-guides/ansible.mdx#prerequisites).
+:::
 
 ---
 
@@ -633,6 +647,14 @@ After completing runner deployment, continue to [Part 2: CI/CD Pipelines](../../
 - [Azure VPN Gateway Overview](https://learn.microsoft.com/en-us/azure/vpn-gateway/vpn-gateway-about-vpngateways)
 - [Azure ExpressRoute Overview](https://learn.microsoft.com/en-us/azure/expressroute/expressroute-introduction)
 - [OpenGear Documentation](https://opengear.com/support/documentation/)
+- [Install PowerShell 7 on Ubuntu (Microsoft Learn)](https://learn.microsoft.com/en-us/powershell/scripting/install/install-ubuntu)
+- [Azure Arc gateway (Microsoft Learn)](https://learn.microsoft.com/en-us/azure/azure-arc/servers/arc-gateway)
+- [GitHub Actions limits](https://docs.github.com/en/actions/reference/limits)
+- [GitLab API: create a runner linked to a user](https://docs.gitlab.com/api/users/#create-a-runner-linked-to-a-user)
+- [Ansible installation guide (pip and pipx)](https://docs.ansible.com/ansible/latest/installation_guide/intro_installation.html)
+- [Python packaging: externally managed environments (PEP 668)](https://packaging.python.org/en/latest/specifications/externally-managed-environments/)
+- [Opengear OM1200 datasheets (cellular models)](https://resources.opengear.com/om/datasheets/om1200/)
+- [azurelocal-ztp architecture (BMC to host TCP 445)](https://github.com/AzureLocal/azurelocal-ztp/blob/main/docs/concepts/architecture.md)
 
 ---
 
