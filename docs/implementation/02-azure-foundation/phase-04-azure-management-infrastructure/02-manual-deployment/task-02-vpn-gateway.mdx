@@ -8,7 +8,7 @@ scope: VPN Gateway deployment
 purpose: Create VPN Gateway for hybrid connectivity
 author: Hybrid Cloud Solutions
 created: 2025-09-15
-updated: 2026-11-15
+updated: 2026-12-13
 version: 4.0.0
 tags:
   - azure-local
@@ -60,24 +60,24 @@ The Terraform route builds this from the `networking` module of the toolkit, `sr
 
 | Resource | Name Pattern | Purpose |
 |----------|-------------|---------|
-| Public IP | `pip-azrlvpng-{env}-{region}-01` | VPN Gateway public IP |
+| Public IP | `<gateway name>-pip` | VPN Gateway public IP |
 | VPN Gateway | `vpng-azrl-{env}-{region}-01` | Site-to-site VPN termination |
 
 ### Gateway Configuration
 
 | Setting | Value | Source |
 |---------|-------|--------|
-| SKU | `VpnGw2AZ` | `landing_zone.connectivity.vpn_gateway.sku` |
-| Generation | Generation2 | no key (the script or Azure decides it) |
+| SKU | Per config: `VpnGw1AZ` to `VpnGw5AZ` (the example file uses `VpnGw1AZ`). Non-AZ `VpnGw1` to `VpnGw5` gateways cannot be created since 1 November 2025 and the non-AZ SKUs retire on 30 September 2026 (Learn: VPN Gateway SKU consolidation and migration) | `landing_zone.connectivity.vpn_gateway.sku` |
+| Generation | Follows the SKU: `VpnGw1AZ` is Generation1, `VpnGw2AZ` and above are Generation2 | no key (the script decides it) |
 | Type | Route-based | Standard for Azure Local |
 | Active-Active | Per config | The script or Azure decides it (Terraform route: `landing_zone.connectivity.vpn_gateway.active_active`, default `false`) |
-| BGP Enabled | Per config | no key (the script or Azure decides it) |
+| BGP Enabled | Yes: the script always enables BGP, with the ASN of `bgp_asn` | no key (the script decides it) |
 | BGP ASN | Per config | `landing_zone.connectivity.vpn_gateway.bgp_asn` |
 
 ## Prerequisites
 
 - [ ] [Task 01: Virtual Network](./task-01-virtual-network.mdx) completed — GatewaySubnet exists
-- [ ] Public IP address not already in use
+- [ ] The identity that runs the task has Network Contributor (or Contributor) on the resource group, and read access to the network (not given by Phase 03)
 - [ ] BGP ASN confirmed by on-premises network team (must not conflict)
 
 ## Values from infrastructure.yml
@@ -116,7 +116,7 @@ The Terraform route (`src/terraform/modules/networking`) also reads three keys a
 | Subscription | Customer subscription | `landing_zone.subscriptions[].id` |
 | Resource Group | `rg-azrlmgmt-{env}-{region}-01` | `landing_zone.connectivity.vpn_gateway.resource_group` |
 | VPN Gateway Name | `vpng-azrl-{env}-{region}-01` | `landing_zone.connectivity.vpn_gateway.name` |
-| Public IP Name | `pip-azrlvpng-{env}-{region}-01` | The script or Azure decides it (Terraform route: `landing_zone.connectivity.vpn_gateway.public_ip_name`) |
+| Public IP Name | `<gateway name>-pip` | The script names it `<gateway name>-pip` (Terraform route: `landing_zone.connectivity.vpn_gateway.public_ip_name`) |
 
 ### Execution Options
 
@@ -133,7 +133,7 @@ The Terraform route (`src/terraform/modules/networking`) also reads three keys a
  - Search for **Public IP addresses** → **+ Create**
  | Field | Value | Source |
  |-------|-------|--------|
- | Name | `pip-azrlvpng-{env}-{region}-01` | no key (the script or Azure decides it) |
+ | Name | `<gateway name>-pip` | no key (the script or Azure decides it) |
  | SKU | Standard | Required for AZ gateway |
  | Assignment | Static | Required for VPN Gateway |
  | Availability Zone | Zone-redundant | Best practice |
@@ -145,8 +145,8 @@ The Terraform route (`src/terraform/modules/networking`) also reads three keys a
  | Name | `vpng-azrl-{env}-{region}-01` | `landing_zone.connectivity.vpn_gateway.name` |
  | Region | Your region | `landing_zone.connectivity.vpn_gateway.resource_group` |
  | Gateway type | VPN | — |
- | SKU | VpnGw2AZ | `landing_zone.connectivity.vpn_gateway.sku` |
- | Generation | Generation2 | no key (the script or Azure decides it) |
+ | SKU | From the file (`VpnGw1AZ` to `VpnGw5AZ`) | `landing_zone.connectivity.vpn_gateway.sku` |
+ | Generation | Follows the SKU: `VpnGw1AZ` is Generation1, `VpnGw2AZ` and above are Generation2 | no key (the script decides it) |
  | Virtual network | VNet from Task 01 | `landing_zone.networks[].name` |
  | Public IP | Public IP created above | no key (the script or Azure decides it) |
  | Enable active-active | Per config | no key (the script or Azure decides it) |
@@ -184,7 +184,7 @@ The Terraform route (`src/terraform/modules/networking`) also reads three keys a
 |---|---|
 | `scripts/deploy/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-02-vpn-gateway/powershell/Deploy-VpnGateway.ps1` | Deploys the VPN gateway of the connectivity hub that infrastructure.yml describes. Supports `-WhatIf`. |
 
-Requires: PowerShell 7.
+Requires: PowerShell 7 and the modules Az.Accounts and Az.Network. The script creates a Standard public IP named `<gateway name>-pip` (an existing one of that name is reused) and the gateway, and waits for it (30 to 45 minutes).
 
 #### Run
 
@@ -239,7 +239,7 @@ In the CAF/WAF model, the VPN Gateway is deployed in the **Connectivity subscrip
 | Subscription | **Connectivity** subscription | `landing_zone.subscriptions[].id` |
 | Resource Group | `rg-azrlconn-{env}-{region}-01` | `landing_zone.connectivity.vpn_gateway.resource_group` |
 | VPN Gateway Name | `vpng-azrl-{env}-{region}-01` | `landing_zone.connectivity.vpn_gateway.name` |
-| Public IP Name | `pip-azrlvpng-{env}-{region}-01` | The script or Azure decides it (Terraform route: `landing_zone.connectivity.vpn_gateway.public_ip_name`) |
+| Public IP Name | `<gateway name>-pip` | The script names it `<gateway name>-pip` (Terraform route: `landing_zone.connectivity.vpn_gateway.public_ip_name`) |
 
 ### Execution Options
 
@@ -280,7 +280,7 @@ All other settings (SKU, generation, BGP) remain identical.
 |---|---|
 | `scripts/deploy/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-02-vpn-gateway/powershell/Deploy-VpnGateway.ps1` | Deploys the VPN gateway of the connectivity hub that infrastructure.yml describes. Supports `-WhatIf`. |
 
-Requires: PowerShell 7.
+Requires: PowerShell 7 and the modules Az.Accounts and Az.Network. The script creates a Standard public IP named `<gateway name>-pip` (an existing one of that name is reused) and the gateway, and waits for it (30 to 45 minutes).
 
 #### Run
 
@@ -332,6 +332,7 @@ It creates a Standard public IP address with no zones given, which Azure makes z
 | GatewaySubnet not found | Task 01 not completed | Complete Task 01 first |
 | BGP ASN conflict | ASN already in use by another gateway | Choose unique ASN in Planning & Discovery |
 | Public IP SKU mismatch | Basic SKU used with AZ gateway | Use Standard SKU with zone-redundant allocation |
+| The SKU is refused | A non-AZ `VpnGw1` to `VpnGw5` SKU in `landing_zone.connectivity.vpn_gateway.sku` | Use an AZ SKU (`VpnGw1AZ` to `VpnGw5AZ`); Azure no longer creates the non-AZ ones |
 | Active-active requires 2 PIPs | Single PIP with active-active | Create second PIP or disable active-active |
 
 ---
@@ -354,7 +355,7 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 **Version Control**
 
 - Created: 2025-09-15 by Hybrid Cloud Solutions
-- Last Updated: 2026-03-03 by Hybrid Cloud Solutions
+- Last Updated: 2026-12-13 by Hybrid Cloud Solutions
 - Version: 4.0.0
 - Tags: azure-local, vpn-gateway, networking, hybrid-connectivity
 - Keywords: VPN gateway, site-to-site, BGP, VpnGw2AZ, hybrid connectivity
