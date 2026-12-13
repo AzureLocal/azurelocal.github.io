@@ -1,0 +1,130 @@
+---
+title: "Management Host Requirements for the Active Directory Tasks"
+sidebar_label: "Management Host Requirements"
+sidebar_position: 0.5
+description: "What the machine that runs the Phase 01 Active Directory scripts needs: a route to a domain controller on TCP 389, 53, 88 and 9389, the PowerShell modules, the permissions, and the jump-host option."
+category: "Runbook"
+scope: The management host for the Active Directory preparation tasks
+purpose: List the network ports, modules, permissions and host choices for Phase 01 Tasks 01 to 05 before you run them
+author: Azure Local Cloud
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags:
+  - azure-local
+  - active-directory
+  - management-host
+  - firewall
+keywords:
+  - management host
+  - jump host
+  - ADWS
+  - TCP 9389
+  - Active Directory module
+  - AsHciADArtifactsPreCreationTool
+status: "Active"
+---
+
+# Management Host Requirements for the Active Directory Tasks
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: The machine that runs the Phase 01 Active Directory scripts
+> **PURPOSE**: Know what that machine needs before Task 01
+> **MASTER REFERENCE**: [Prepare Active Directory for Azure Local deployment](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prep-active-directory?view=azloc-2611) and [Firewall requirements for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/concepts/firewall-requirements?view=azloc-2611)
+
+**Status**: Active
+
+## Overview
+
+The Phase 01 tasks say to run the script "from a management host that can reach a domain controller". This page says what that means. The scripts (`Set-ADConfiguration.ps1`, `New-ADSecurityGroups.ps1`, `New-ADAccounts.ps1`, `Set-ADGroupMemberships.ps1`) run on one machine and talk to a domain controller. They do not run on the Azure Local nodes. Check the host once, before Task 01.
+
+This page applies to the Active Directory identity scenario (`scenario.identity` is `active_directory`). With local identity there is no Active Directory and the scripts do nothing.
+
+---
+
+## Network: ports from the host to a domain controller
+
+The host needs a route to at least one domain controller on these ports. Microsoft Learn (*Firewall requirements for Azure Local*, Active Directory rules) lists each of them.
+
+| Port | Protocol | What it is for |
+|------|----------|----------------|
+| 389 | TCP and UDP | LDAP |
+| 53 | TCP and UDP | DNS: the host and the nodes resolve the domain and its domain controllers |
+| 88 | TCP and UDP | Kerberos: sign-in as the account that runs the script |
+| 9389 | TCP | Active Directory Web Services (ADWS). The Active Directory PowerShell module cannot reach a directory when ADWS is stopped or blocked |
+
+Learn lists more Active Directory ports for the nodes and domain controllers (for example 135, 445, 464 and the dynamic RPC range). Open them as that page says. The four above are the ones that block these scripts first. The pre-cluster verification gate checks 9389, 389 and 88 from the **nodes** to a domain controller (check ID-AD-009), so a firewall that is open for the host but closed for the nodes still fails there. The gate also asks from the **host**: LDAP (TCP 389) to a domain controller and DNS (53) to the DNS servers of `infrastructure.yml`, so run the gate from a host that has those routes (a check it cannot ask is Skipped, and a Skipped check blocks the verdict). See the [Pre-Cluster Verification](../../../automation/03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate) section of the Automation guide.
+
+Test from the host before you start. This reads nothing and changes nothing:
+
+```powershell
+$dc = '<domain-controller-fqdn>'
+foreach ($port in 389, 53, 88, 9389) {
+    Test-NetConnection -ComputerName $dc -Port $port -InformationLevel Quiet
+}
+Resolve-DnsName '<domain-fqdn>' -Type A
+```
+
+All four must return `True`, and the domain name must resolve to the domain controllers. A `False` on 9389 with the other three `True` usually means ADWS is stopped on that controller or a firewall blocks only that port. Check that **Active Directory Web Services** is running and set to Automatic on the controller.
+
+---
+
+## Software on the host
+
+| Need | Why | Check |
+|------|-----|-------|
+| PowerShell 7 | The toolkit scripts require it (`#Requires -Version 7.0`) | `$PSVersionTable.PSVersion` |
+| `ActiveDirectory` module | Remote Server Administration Tools (RSAT) on the host, or run on a domain controller | `Get-Module -ListAvailable ActiveDirectory` |
+| `AsHciADArtifactsPreCreationTool` module | Task 01 only. It holds `New-HciAdObjectsPreCreation`. Install it from PowerShell Gallery (`Install-Module AsHciADArtifactsPreCreationTool -Repository PSGallery`). Learn names version 2402 of the module as the prerequisite and says to remove earlier versions first | `Get-Module -ListAvailable AsHciADArtifactsPreCreationTool` |
+| A domain-joined host | Learn's preparation steps start with "Sign in to a computer that is joined to your Active Directory domain" | `(Get-CimInstance Win32_ComputerSystem).PartOfDomain` |
+| Access to the PowerShell Gallery | Only to install the module the first time. On a host with no internet, copy the module from a host that has it | `Find-Module AsHciADArtifactsPreCreationTool` |
+| `infrastructure.yml` | The scripts read every value from it and carry none of their own | `Test-Path ./infrastructure.yml` |
+
+---
+
+## Permissions of the account that runs the scripts
+
+The scripts sign in nowhere and ask nothing. They use the account that runs them, or the account passed with `-Credential`.
+
+| Task | The account needs |
+|------|-------------------|
+| Task 01 | The right to create an organizational unit and a user in the domain (Learn: "You need permissions to create an OU"). The account must be able to create the parent OUs too when `identity.active_directory.create_parent_ous` is `true` |
+| Tasks 02, 04 and 05 | The right to create groups and user accounts in the OUs named in the file, and to change group membership |
+| Task 03 | The right to create records on a DNS server that holds a writable copy of the zone |
+
+Passwords are read through the secret resolver from the Key Vault references in `infrastructure.yml`, in memory only. The host needs Azure sign-in and read access to those secrets only when a task uses such a reference (for example the LCM user password in Task 01). See the [Azure management host requirements](../../02-azure-foundation/management-host-requirements.mdx).
+
+---
+
+## The jump-host option
+
+When the machine you work from has no route to a domain controller, run the scripts from a host that has one:
+
+1. Use a domain-joined jump host (or the domain controller itself) that has PowerShell 7, the modules above and a copy of the toolkit and of `infrastructure.yml`.
+2. Run the scripts there with `-WhatIf` first, then for real. Keep `infrastructure.yml` and any log file out of the repository.
+3. Do not run these scripts on the Azure Local nodes. Before Task 01 the nodes may not be domain-joined, and the gate tests their route to the domain controller separately.
+
+If a firewall sits between the host and the domain controllers, ask the firewall team for the four ports above from the host, and for the nodes' management subnet to the same controllers. Learn gives the same advice: with a firewall between the Azure Local system and Active Directory, configure the rules from *Firewall requirements for Azure Local*.
+
+---
+
+## Validation Checklist
+
+- [ ] The host reaches a domain controller on TCP 389, 53, 88 and 9389, and resolves the domain name
+- [ ] PowerShell 7, the `ActiveDirectory` module and (for Task 01) `AsHciADArtifactsPreCreationTool` are installed
+- [ ] The account that runs the scripts can create the OU, users and groups named in `infrastructure.yml`
+- [ ] The host is not one of the Azure Local nodes
+
+---
+
+## Navigation
+
+[↑ Phase 01: Active Directory](./index.mdx) · [Task 01: OU Creation →](./task-01-ou-creation-pre-creation-artifacts.mdx)
+
+---
+
+## Version Control
+
+| Version | Date | Author | Changes |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-12-12 | Azure Local Cloud | Initial release: ports, software, permissions and the jump-host option for the Active Directory tasks (issue 206) |
