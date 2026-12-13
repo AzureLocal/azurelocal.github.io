@@ -8,7 +8,7 @@ scope: "Automation identity creation for Azure Local deployment"
 purpose: "Create the service principal for the deployment automation, with a federated credential or a certificate"
 author: "Azure Local Cloud"
 created: 2026-01-15
-updated: 2026-12-12
+updated: 2026-12-13
 version: "2.1.0"
 tags:
  - azure-local
@@ -61,9 +61,11 @@ Keep separate identities for the Arc registration (`azure.arc_registration_ident
 
 ## Route A: the deployment service principal (script)
 
-`New-AzureLocalDeploymentServicePrincipal.ps1` creates the app registration named in `azure.automation_identity.name` (set `type: service_principal`), its service principal and **one** credential, in this order of preference: a federated credential (`-CredentialType FederatedCredential`, the default choice), then a certificate (`-CredentialType Certificate`). A client secret is refused: `-CredentialType Secret` ends with exit code 2 and nothing is created. If `azure.automation_identity.client_secret` is set in the file, the script warns that it ignores the key, and creates and stores no secret; remove the key once the federated credential or certificate is in use. It is idempotent and supports `-WhatIf`: an app registration, service principal, federated credential or certificate that already exists is reported and left alone, and a federated credential of the same name with another issuer, subject or audience is reported as a difference and not changed.
+`New-AzureLocalDeploymentServicePrincipal.ps1` creates the app registration named in `azure.automation_identity.name` (set `type: service_principal`), its service principal and **one** credential, in this order of preference: a federated credential (`-CredentialType FederatedCredential`, the default choice), then a certificate (`-CredentialType Certificate`). A client secret is refused: `-CredentialType Secret` ends with exit code 2 and nothing is created. If `azure.automation_identity.client_secret` is set in the file, this script warns that it ignores the key, and creates and stores no secret; remove the key, because the sign-in script and the validator refuse a file that has it. It is idempotent and supports `-WhatIf`: an app registration, service principal, federated credential or certificate that already exists is reported and left alone, and a federated credential of the same name with another issuer, subject or audience is reported as a difference and not changed.
 
 Before it writes, it reads (read only) and reports two things Azure RBAC does not cover: whether the signed-in caller can create app registrations (the tenant setting, or Application Developer, Application Administrator, Cloud Application Administrator or Global Administrator), and whether the Azure Local resource provider service principal exists in the tenant. An answer it cannot read is reported as Unknown, not assumed. `-PrecheckOnly` stops after that report.
+
+The script needs PowerShell 7 and the modules Az.Accounts, Az.Resources and Az.KeyVault (the vault for the certificate route).
 
 ```powershell
 Connect-AzAccount -Tenant <tenant-id>
@@ -89,7 +91,7 @@ Certificate (fallback). `-CredentialType Certificate` creates a short-lived self
 
 Exit codes: `0` the identity and its credential exist (created now, already there, or planned under `-WhatIf`), or the precheck ran; `1` an Azure call or a precondition failed (not signed in, wrong tenant, the caller cannot create app registrations, the vault was not found); `2` a value is missing or not usable, or a secret was asked for. The script does not sign in: run `Connect-AzAccount` to `azure.tenant_id` first.
 
-**Signing in later as this identity.** `Connect-AzureSession.ps1 -AsAutomationIdentity` signs in as a service principal with `azure.automation_identity.client_id` and, in this order, `azure.automation_identity.certificate_thumbprint` (a certificate in the CurrentUser or LocalMachine `My` store) or, only when there is no thumbprint, `azure.automation_identity.client_secret` (a secret reference read in memory). Creating the identity with a secret is refused here, so use the certificate. The `client_secret` reference exists in the file for a secret that already exists outside this script. The sign-in script ends with exit code 2 when the identity has neither.
+**Signing in later as this identity.** `Connect-AzureSession.ps1 -InfrastructureFile ./infrastructure.yml -AsAutomationIdentity` signs in as a service principal with `azure.automation_identity.client_id` and either `azure.automation_identity.certificate_thumbprint` (a certificate in the CurrentUser or LocalMachine `My` store of the machine that runs it) or a federated token (the file named by the environment variable `AZURE_FEDERATED_TOKEN_FILE`, as a workload identity sets it). There is no client secret: a file that has `azure.automation_identity.client_secret` is refused (exit code 2), and the sign-in script ends with exit code 2 when the identity has neither a thumbprint nor a federated token. It reads the certificate from the local certificate store, not from Key Vault, so the machine must already hold it.
 
 The script reports the client id and the principal's object id. Record them in `azure.automation_identity.client_id` and `azure.automation_identity.object_id`. Roles are assigned in [Task 02](./task-02-assign-rbac-roles.mdx), Section 3.
 ### Route A prerequisites
@@ -202,7 +204,7 @@ On the Azure VM (or other Azure compute) that runs the deployment: **Identity** 
 |---|---|
 | `scripts/deploy/02-azure-foundation/phase-03-rbac-permissions/task-01-create-azure-local-deployment-spn/powershell/New-AutomationManagedIdentity.ps1` | Creates the user-assigned managed identity that azure.automation_identity of infrastructure.yml names. Supports `-WhatIf`. |
 
-Requires: PowerShell 7; modules Az.Resources.
+Requires: PowerShell 7 and the modules Az.Accounts and Az.ManagedServiceIdentity.
 
 #### Run
 
