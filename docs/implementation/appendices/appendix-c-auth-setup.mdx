@@ -2,7 +2,7 @@
 title: "Appendix C: Authentication & Session Setup"
 sidebar_label: "Appendix C: Auth Setup"
 sidebar_position: 3
-description: "Azure authentication options for Azure PowerShell, Azure CLI, and service principal authentication"
+description: "Azure authentication options for Azure PowerShell and Azure CLI: interactive, federated credential, certificate and managed identity"
 ---
 
 import Tabs from '@theme/Tabs';
@@ -23,7 +23,7 @@ import TabItem from '@theme/TabItem';
 This appendix consolidates the authentication options used throughout the runbook so you can quickly establish a valid Azure session in your preferred shell.
 
 :::tip Before You Begin
-Ensure you have the appropriate Azure permissions for the stage you're executing. Most Azure Foundation stages require **Contributor** or **Owner** role at the subscription level.
+Ensure you have the appropriate Azure permissions for the phase you are running. Most of [Part 2: Azure Foundation](../02-azure-foundation/index.mdx) needs an elevated account (Owner, or Contributor plus User Access Administrator) until the roles of [Phase 03: RBAC Permissions](../02-azure-foundation/phase-03-rbac-permissions/index.mdx) are assigned. Choose the sign-in route in [Authentication](../05-authentication.mdx) first.
 :::
 
 ---
@@ -79,45 +79,49 @@ az account show --output table
 ```
 
 </TabItem>
-<TabItem value="service-principal-authentication" label="Service Principal Authentication">
-Use service principal authentication for automation, CI/CD pipelines, and non-interactive scenarios.
+<TabItem value="service-principal-authentication" label="Service Principal / Managed Identity">
+Use these routes for automation, CI/CD pipelines and other non-interactive runs. Prefer them in this order: a **federated credential** (no secret exists), then a **certificate** kept in the platform Key Vault. Do not use a client secret. A managed identity signs in only from the Azure compute (or Arc-enabled server) it is attached to. The toolkit signs in for you with `Connect-AzureSession.ps1 -InfrastructureFile ./infrastructure.yml -AsAutomationIdentity`, which reads `azure.automation_identity`.
 
-### Azure PowerShell with Service Principal
+### Azure PowerShell with a federated credential (pipeline)
 
-```powershell title="Connect with Service Principal (Az Module)"
-# Variables
-$TenantId = "your-tenant-id-here"
-$SubscriptionId = "your-subscription-id"
-$SpnAppId = "your-spn-app-id"
-$SpnSecret = "your-spn-secret" # Retrieve from Key Vault in production!
+The pipeline obtains an OpenID Connect token for its run (for example the GitHub Actions or Azure Pipelines workload identity) and exchanges it. The issuer, subject and audience of the federated credential on the app registration must match the token.
 
-# Create credential object
-$SecurePassword = ConvertTo-SecureString $SpnSecret -AsPlainText -Force
-$Credential = New-Object System.Management.Automation.PSCredential($SpnAppId, $SecurePassword)
-
-# Connect using service principal
-Connect-AzAccount -ServicePrincipal -TenantId $TenantId -Credential $Credential -SubscriptionId $SubscriptionId
-
-# Verify connection
+```powershell title="Connect with a federated credential (Az module)"
+# $env:AZL_FEDERATED_TOKEN holds the OIDC token the pipeline platform issued for this run
+Connect-AzAccount -ServicePrincipal -Tenant <tenant-id> -ApplicationId <client-id> `
+    -FederatedToken $env:AZL_FEDERATED_TOKEN -Subscription <subscription-id>
 Get-AzContext
 ```
 
-### Azure CLI with Service Principal
+### Azure PowerShell with a certificate
 
-```powershell title="Connect with Service Principal (Azure CLI)"
-# Variables
-$TenantId = "your-tenant-id-here"
-$SubscriptionId = "your-subscription-id"
-$SpnAppId = "your-spn-app-id"
-$SpnSecret = "your-spn-secret" # Retrieve from Key Vault in production!
+```powershell title="Connect with a certificate (Az module)"
+# The certificate is in the certificate store of the machine that signs in; its private key never goes in a file in the repository
+Connect-AzAccount -ServicePrincipal -Tenant <tenant-id> -ApplicationId <client-id> `
+    -CertificateThumbprint <thumbprint> -Subscription <subscription-id>
+Get-AzContext
+```
 
-# Connect using service principal
-az login --service-principal --username $SpnAppId --password $SpnSecret --tenant $TenantId
+### Azure PowerShell with a managed identity
 
-# Set subscription
-az account set --subscription $SubscriptionId
+```powershell title="Connect with a managed identity (Az module)"
+# Run on the VM or Arc-enabled server the identity is attached to.
+# -AccountId is the client ID of a user-assigned identity; leave it out for the system-assigned identity.
+Connect-AzAccount -Identity -AccountId <client-id> -Subscription <subscription-id>
+Get-AzContext
+```
 
-# Verify connection
+### Azure CLI
+
+```powershell title="Connect with Azure CLI"
+# Federated credential
+az login --service-principal --username <client-id> --tenant <tenant-id> --federated-token $env:AZL_FEDERATED_TOKEN
+# Certificate (PEM file that holds the certificate and private key)
+az login --service-principal --username <client-id> --tenant <tenant-id> --certificate <path-to-pem>
+# Managed identity (user-assigned: add --username <client-id>)
+az login --identity
+
+az account set --subscription <subscription-id>
 az account show --output table
 ```
 
@@ -131,10 +135,10 @@ All variables used in these authentication scripts should match the values docum
 
 | Variable | Source | Example |
 |----------|--------|---------|
-| `TenantId` | `infrastructure.yaml` → `azure.tenant_id` | `00000000-0000-0000-0000-000000000000` |
-| `SubscriptionId` | `infrastructure.yaml` → `azure.subscription_id` | `00000000-0000-0000-0000-000000000000` |
-| `SpnAppId` | Azure Key Vault | (Retrieved from Key Vault) |
-| `SpnSecret` | Azure Key Vault | (Retrieved from Key Vault) |
+| `TenantId` | `infrastructure.yml` → `azure.tenant_id` | `00000000-0000-0000-0000-000000000000` |
+| `SubscriptionId` | `infrastructure.yml` → `azure.subscription_id` | `00000000-0000-0000-0000-000000000000` |
+| `ClientId` | `infrastructure.yml` → `azure.automation_identity.client_id` | (not a secret) |
+| `Thumbprint` | `infrastructure.yml` → `azure.automation_identity.certificate_thumbprint` | (not a secret; the private key stays in the vault or the certificate store) |
 
 ---
 
@@ -146,10 +150,10 @@ Never hard-code credentials in scripts or commit secrets to source control.
 
 | Practice | Description |
 |----------|-------------|
-| **Use Key Vault** | Store service principal secrets in Azure Key Vault |
+| **No client secrets** | Use a federated credential first, a certificate in Azure Key Vault second. A secret is never used |
 | **Managed Identities** | Prefer managed identities for Azure-hosted automation |
 | **Least Privilege** | Grant only the permissions required for each task |
-| **Rotate Secrets** | Rotate service principal secrets regularly (90 days recommended) |
+| **Rotate Certificates** | Keep certificates short-lived and renew them before they expire |
 | **Audit Access** | Enable audit logging on Key Vault and review access logs |
 
 ---
@@ -160,9 +164,10 @@ Never hard-code credentials in scripts or commit secrets to source control.
 
 | Issue | Cause | Solution |
 |-------|-------|----------|
-| `AADSTS50076` | MFA required by Conditional Access | Complete the MFA prompt; use device code flow for headless sessions; or configure MFA exclusion for SPN |
-| `AADSTS700016` | Application not found | Verify SPN App ID is correct |
-| `AADSTS7000215` | Invalid client secret | Secret expired or incorrect — regenerate in Entra ID |
+| `AADSTS50076` | MFA required by Conditional Access | Complete the MFA prompt; use device code flow for headless sessions; or sign in with a workload identity (federated credential or managed identity), which Conditional Access for users does not prompt |
+| `AADSTS700016` | Application not found | Verify the client ID is correct |
+| `AADSTS70021` | No matching federated identity record | The issuer, subject or audience of the federated credential does not match the token; compare them character for character |
+| `AADSTS700027` | Client assertion or certificate not valid | The certificate is expired or not the one registered on the app registration; check the thumbprint |
 | `The subscription could not be found` | Wrong subscription ID or no access | Verify subscription ID and RBAC assignments |
 | Browser doesn't open | Headless/remote session (SSH, jump box) | Use `-UseDeviceAuthentication` (Az), or `-UseDeviceCode` (the `Connect-AzureCliSession.ps1` helper) |
 | `az: command not found` | Azure CLI not installed or not in PATH | Install from [Microsoft Learn](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) |
@@ -198,47 +203,33 @@ az login --tenant $TenantId
 
 ## Execution Context: Permission Transitions
 
-The Azure Local deployment process has a **permission transition point** at Stage 05 Step 2. Before this point, you must use elevated administrator credentials. After this point, the deployment SPN or deployment user can be used.
+The deployment has one **permission transition point**: [Phase 03 Task 02: Assign RBAC Roles](../02-azure-foundation/phase-03-rbac-permissions/task-02-assign-rbac-roles.mdx). Until the roles are assigned, run as an elevated account. After that, the deploying user, the deploying group or the automation identity holds what the later phases need.
 
 ### Permission Timeline
 
-```
-Part 02: Management Infrastructure ──┐
-Part 03: Azure Foundation │
- ├─ Phase 03: Landing Zones │ ⚡ ELEVATED ADMIN REQUIRED
- ├─ Phase 04: Resource Providers │
- └─ Phase 05: RBAC │
- ├─ Task 1: Create Roles │
- └─ Task 2: Assign Roles ──────┴─ 🔄 PERMISSION TRANSITION POINT
- └─ Step 3+: Verify ───────── ✅ DEPLOYMENT SPN/USER NOW VALID
-Part 04: On-Prem Prerequisites ──────── ✅ Can use Deployment SPN
-Part 05: Cluster Deployment ─────────── ✅ Can use Deployment SPN
-```
+| Where | Executor | Reason |
+|-------|----------|--------|
+| [Part 2](../02-azure-foundation/index.mdx), Phases 01 and 02 (landing zones, resource providers) | Elevated account | Creating subscriptions, resource groups and registering providers needs rights above the cluster resource group |
+| Part 2 Phase 03 Task 01 (create the identity) | Elevated account | Creating an app registration or a managed identity needs directory or resource group rights |
+| **Part 2 Phase 03 Task 02 (assign roles)** | **Elevated account (Owner, User Access Administrator or Role Based Access Control Administrator)** | This step assigns the roles; the identity that receives them cannot assign them to itself |
+| Part 2 Phases 04 and 05, [Part 3](../03-onprem-readiness/index.mdx), [Part 4](../04-cluster-deployment/index.mdx) | The deploying user or group, or the automation identity | Roles are assigned |
 
-### Execution Context by Stage
-
-| Stage Range | Executor | Reason |
-|-------------|----------|--------|
-| **00-04** (through Stage 05 Step 1) | ⚡ **Elevated Admin** | SPN doesn't have RBAC assignments yet |
-| **Stage 05 Step 2** | ⚡ **Elevated Admin** | This step ASSIGNS RBAC to SPN/deployment user |
-| **Stage 05 Step 3+** onwards | ✅ **Deployment SPN** or **Deployment User** | RBAC now assigned |
-
-### Who Is the Elevated Admin?
+### Who Is the Elevated Account?
 
 | Identity | Required Roles | Scope |
 |----------|----------------|-------|
-| Azure Local Cloud Engineer | Owner or User Access Administrator | Subscription or Tenant Root |
-| Customer Admin (if self-deploy) | Owner or User Access Administrator | Subscription |
+| The deploying engineer | Owner, or User Access Administrator, or Role Based Access Control Administrator | Subscription (or the resource group for role assignment only) |
+| The customer administrator (if the customer deploys) | The same | The same |
 
-### Who Is the Deployment SPN/User?
+### Who Is the Deploying Identity?
 
-| Identity | Assigned In | Roles Granted |
+| Identity | Assigned in | Roles granted |
 |----------|-------------|---------------|
-| `Azure Local Cloud-cicd` Service Principal | Stage 05 Step 2 | Contributor, User Access Administrator |
-| Deployment User Account | Stage 05 Step 2 | Contributor, User Access Administrator |
+| The deploying user or group | Task 02, Section 1 | The Learn deployment roles (Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, Storage Account Contributor) at the cluster resource group |
+| The automation identity (a federated service principal, a certificate service principal or a managed identity) | Task 02, Section 3 | The same set at the same scope; the Arc registration roles only for the identity that registers machines |
 
 :::tip Transition Confirmation
-After completing Stage 05 Step 2, verify the SPN can authenticate and access resources before proceeding. See [Phase 05: RBAC Permissions](../02-azure-foundation/phase-03-rbac-permissions/) for verification steps.
+After Task 02, sign in as the deploying identity and run the checks at the end of [Task 02](../02-azure-foundation/phase-03-rbac-permissions/task-02-assign-rbac-roles.mdx) before you go on. The [pre-cluster verification](../04-cluster-deployment/pre-cluster-verification/index.mdx) also reports missing roles.
 :::
 
 ---
@@ -250,5 +241,5 @@ After completing Stage 05 Step 2, verify the SPN can authenticate and access res
 | **Interactive (Az)** | `Connect-AzAccount` | Development, manual execution |
 | **Interactive (CLI)** | `az login` | Development, cross-platform |
 | **Device Code** | `Connect-AzAccount -DeviceCode` | Remote/headless sessions |
-| **Service Principal** | `Connect-AzAccount -ServicePrincipal` | Automation, CI/CD |
-| **Managed Identity** | `Connect-AzAccount -Identity` | Azure-hosted resources |
+| **Service principal (federated or certificate)** | `Connect-AzAccount -ServicePrincipal` | Automation, CI/CD |
+| **Managed Identity** | `Connect-AzAccount -Identity` | Azure-hosted resources and Arc-enabled servers |
