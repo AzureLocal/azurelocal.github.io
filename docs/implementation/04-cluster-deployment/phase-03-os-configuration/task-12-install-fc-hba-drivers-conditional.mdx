@@ -132,15 +132,17 @@ PNPUTIL /add-driver "<path-to-driver.inf>" /install
 
 # Step 2: Confirm HBA ports are detected
 Get-InitiatorPort | Select-Object NodeAddress, PortAddress, ConnectionType |
-    Where-Object { $_.ConnectionType -eq 'Fibre Channel' } |
+    Where-Object { $_.ConnectionType -match 'Fibre\s*Channel' } |
     Format-Table -AutoSize
 
 # Step 3: Record WWPNs for each node (save to infrastructure.yml)
 # PortAddress field contains the WWPN in XX:XX:XX:XX:XX:XX:XX:XX format
-Get-InitiatorPort | Where-Object { $_.ConnectionType -eq 'Fibre Channel' } |
+Get-InitiatorPort | Where-Object { $_.ConnectionType -match 'Fibre\s*Channel' } |
     Select-Object @{N='Node';E={$env:COMPUTERNAME}}, NodeAddress, PortAddress |
     Export-Csv -Path "C:\Temp\wwpn-$env:COMPUTERNAME.csv" -NoTypeInformation
 ```
+
+> **Unverified: the value format.** The Learn page for `Get-InitiatorPort` lists the accepted values of `-ConnectionType` as `Other, FibreChannel, iSCSI, SAS` (no space) and shows no Fibre Channel example output; it does not show the format of `PortAddress`. The filter above therefore matches both `FibreChannel` and `Fibre Channel`. Learn does say that a Fibre Channel initiator port's `PortAddress` is the WWPN. The colon-separated format in the comment is not confirmed by Learn; record the value as the node prints it, and use the format your SAN tool expects. The toolkit's own collection (the SanVerify step) matches the exact text `Fibre Channel`; whether the property returns that text is not confirmed here.
 
 </TabItem>
 <TabItem value="orchestrated" label="Orchestrated Script">
@@ -157,7 +159,7 @@ $ServerList = @('<node-1-management-ip>', '<node-2-management-ip>')
 
 # Collect WWPNs from all nodes
 Invoke-Command -ComputerName $ServerList -ScriptBlock {
-    Get-InitiatorPort | Where-Object { $_.ConnectionType -eq 'Fibre Channel' } |
+    Get-InitiatorPort | Where-Object { $_.ConnectionType -match 'Fibre\s*Channel' } |
         Select-Object @{N='Node';E={$env:COMPUTERNAME}}, NodeAddress, PortAddress
 } | Sort-Object Node | Format-Table -AutoSize
 ```
@@ -175,7 +177,7 @@ Invoke-Command -ComputerName $ServerList -ScriptBlock {
 # Confirm HBA ports are online and WWPNs visible
 $ServerList = @("<node1-ip>", "<node2-ip>")
 Invoke-Command -ComputerName $ServerList -ScriptBlock {
-    Get-InitiatorPort | Where-Object { $_.ConnectionType -eq 'Fibre Channel' } |
+    Get-InitiatorPort | Where-Object { $_.ConnectionType -match 'Fibre\s*Channel' } |
         Select-Object @{N='Node';E={$env:COMPUTERNAME}}, PortAddress, ConnectionType, OperationalStatus
 } | Sort-Object Node | Format-Table -AutoSize
 ```
@@ -224,20 +226,15 @@ For hybrid (S2D + SAN) with iSCSI, Learn requires dedicated physical ports for i
 
 ---
 
-## Rolling Reboot (if required)
+## Reboot after a driver install
 
-Driver installation may require a node restart. In a cluster, reboot one node at a time to maintain availability:
+Driver installation may require a node restart. This task runs before the cluster exists (Phase 03), so there is no cluster role to drain: restart each node, one at a time, and confirm the OS comes back and answers over WinRM before you go on to the next.
 
 ```powershell
-# Drain and reboot one node at a time
-Suspend-ClusterNode -Name "<NodeName>" -Drain
-# Wait for roles to migrate
-Restart-Computer -ComputerName "<node-ip>" -Force
-# Wait for node to rejoin
-Resume-ClusterNode -Name "<NodeName>"
+Restart-Computer -ComputerName "<node-management-ip>" -Force
 ```
 
-For initial pre-cluster deployment (Phase 03), simply reboot each node and confirm the OS comes back online.
+The `Suspend-ClusterNode` and `Resume-ClusterNode` drain steps apply only to a node that is already in a cluster, for a driver change after deployment. Those are not part of this phase.
 
 ---
 
@@ -248,6 +245,16 @@ For initial pre-cluster deployment (Phase 03), simply reboot each node and confi
 - [ ] WWPNs collected and recorded in `infrastructure.yml` under `nodes[].san.hbas[].ports[].wwpn`
 - [ ] Disaggregated: WWPN list provided to the SAN and FC fabric administrators now (before Arc registration)
 - [ ] Hybrid: WWNs **not** zoned yet (zone only after the Azure Local deployment)
+
+---
+
+## Sources
+
+- [Install the Azure Local OS for disaggregated deployments, Connect to SAN](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-install-os-disaggregated?view=azloc-2611#connect-to-san) (get the LUNs unmasked, confirm the LUNs before Arc registration, dedicated iSCSI adapters, the 2610 iSCSI rule)
+- [Connect an external storage array to Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/enable-external-storage?view=azloc-2611) (hybrid: do not zone until after deployment; Windows Server 2025 certified HBA and driver)
+- [Host network requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/host-network-requirements?view=azloc-2611) (inbox drivers, `DriverProvider`)
+- [Get-InitiatorPort](https://learn.microsoft.com/en-us/powershell/module/storage/get-initiatorport?view=windowsserver2025-ps)
+- The Fibre Channel driver install itself (`pnputil`) is a generic Windows step; the HBA vendor documentation is the authority for the driver package and was not consulted for this page.
 
 ---
 

@@ -64,14 +64,20 @@ The [automated OS configuration run](../../../automation/03-automation-guides/os
 
 ## Overview
 
-Windows Multipath I/O (MPIO) aggregates multiple physical paths to a SAN LUN into a single logical disk, providing both redundancy and load distribution. Azure Local uses the inbox Microsoft Device Specific Module (MSDSM); there is no vendor DSM package to stage. For each array, the vendor and product IDs have to be **registered** with MSDSM, and the array's disks have to be **claimed** by MPIO. Without that, Windows presents each path as a separate disk.
+Windows Multipath I/O (MPIO) aggregates multiple physical paths to a SAN LUN into a single logical disk, providing both redundancy and load distribution. Learn's steps for Azure Local register the array with the inbox Microsoft Device Specific Module (MSDSM) (`New-MSDSMSupportedHW`); Learn does not mention a vendor DSM package for the supported arrays (the absence of a vendor DSM is read from that, it is not stated in so many words). For each array, the vendor and product IDs have to be **registered** with MSDSM, and the array's disks have to be **claimed** by MPIO. Without that, Windows presents each path as a separate disk.
 
 :::info MPIO is enabled by default from Azure Local 2604
-Learn: "Azure Local 2604 and later versions enable Multipath I/O (MPIO) by default. Verify that MPIO is enabled on all nodes. If MPIO isn't enabled, which can happen in earlier versions, you need to reboot." You no longer install the feature and restart as a routine step. Verify it, and enable it only if it is off.
+Learn (*Connect an external storage array to Azure Local*, Step 1.1): "Azure Local 2604 and later versions enable Multipath I/O (MPIO) by default. Verify that MPIO is enabled on all nodes. If MPIO isn't enabled, which can happen in earlier versions, you need to reboot." You no longer install the feature and restart as a routine step. Verify it, and enable it only if it is off.
 :::
 
 :::warning Registering the vendor IDs is not always enough: claim the disks too
-Learn's step is registering the vendor with MSDSM (`New-MSDSMSupportedHW`). On a real Pure FlashArray lab, registering alone left **8 separate disks for 2 LUNs** (4 paths each, not merged). Claiming the array's devices with `mpclaim -n -i -d` and restarting merged them into 2 multi-path disks. Treat the claim as part of the procedure. This claim step is **lab-verified on Pure FlashArray only**; Learn documents `mpclaim` only for Hitachi VSP (`mpclaim -r -i -d "HITACHI OPEN-V"`). For other arrays, apply the same claim and confirm with `mpclaim -s -d`.
+Learn's step is registering the vendor with MSDSM (`New-MSDSMSupportedHW`). The reference page for that cmdlet adds that `Update-MPIOClaimedHW` "must be run to have the Multipath I/O (MPIO) claiming process take effect", and Learn's external-storage article does not show that call. It was reported once, on a Pure FlashArray, that registering alone left every path as a separate disk until the array's devices were claimed with `mpclaim -n -i -d` and the node was restarted. That is one observation: it is **not documented by Microsoft or Everpure**, and has not been repeated on other arrays. Learn documents `mpclaim` only for Hitachi VSP (`mpclaim -r -i -d "HITACHI OPEN-V"`). Treat the claim as part of the procedure here, confirm with `mpclaim -s -d`, and know that `Update-MPIOClaimedHW` is the cmdlet the MPIO reference names for the same purpose; which of the two your array needs is **not verified**.
+:::
+
+:::note Where these steps come from, and what not to copy from the same Learn article
+Learn's disaggregated install page (*Install the Azure Local operating system for disaggregated deployments*, Connect to SAN) says only "Configure MPIO following the vendor specific configuration" and links to *Connect an external storage array to Azure Local*. That article is written for a cluster that is **already deployed** (version 2604 or later). Take its Step 1.1, Step 2 (vendor IDs, load balance policy, timers), Step 6 and Step 7 (verify) from it for this task. Do **not** run its Step 8 (initialize and format the disks) or Step 9 (add them to the cluster) now: for a disaggregated deployment the infrastructure and performance history LUNs must stay RAW and uninitialized until the deployment uses them (Learn: "Don't initialize the drives, as the deployment expects the drive type to be RAW").
+
+The automated **Mpio** step also covers the iSCSI items for a SAN-only iSCSI design **before 2610** (the MSiSCSI service, iSCSI auto-claim, the iSCSI port address, frame size, VLAN and `/32` routes of Learn's external-storage Step 1.2, 2.5 and 3). From 2610 it does none of them for a SAN-only iSCSI design, because the deployment configures iSCSI; when the release is unknown the plan is Blocked (toolkit `AzlNodeConfiguration.psm1`, step `Mpio`).
 :::
 
 ---
@@ -204,7 +210,7 @@ Remove-MSDSMSupportedHW -VendorId 'Vendor*' -ProductId 'Product*'
 # Register the hardware IDs (Learn)
 New-MSDSMSupportedHW -VendorId "PURE" -ProductId "FlashArray"
 
-# Claim the array's devices (lab-verified on a Pure FlashArray). Vendor padded to 8, product padded to 16.
+# Claim the array's devices (reported once on a Pure FlashArray; not in Learn). Vendor padded to 8, product padded to 16.
 mpclaim -n -i -d "PURE    FlashArray      "
 
 # Default load balance policy is Round Robin (Learn)
@@ -225,7 +231,7 @@ Set-MPIOSetting -NewPathRecoveryInterval 20 -CustomPathRecovery Enabled `
 # Register the hardware IDs (Learn). The vendor ID is DellEMC, not DELL.
 New-MSDSMSupportedHW -VendorId "DellEMC" -ProductId "PowerStore"
 
-# Claim the array's devices. Vendor padded to 8, product padded to 16 (not lab-verified for Dell).
+# Claim the array's devices. Vendor padded to 8, product padded to 16 (not verified for Dell).
 mpclaim -n -i -d "DellEMC PowerStore      "
 
 # Default load balance policy is Round Robin (Learn)
@@ -246,7 +252,7 @@ Set-MPIOSetting -NewRetryCount 3 -CustomPathRecovery Enabled `
 # Register the hardware IDs (Learn)
 New-MSDSMSupportedHW -VendorId "3PARdata" -ProductId "VV"
 
-# Claim the array's devices. Vendor is already 8 characters, product padded to 16 (not lab-verified for HPE).
+# Claim the array's devices. Vendor is already 8 characters, product padded to 16 (not verified for HPE).
 mpclaim -n -i -d "3PARdataVV              "
 
 # Default load balance policy is Round Robin (Learn)
@@ -280,7 +286,7 @@ Learn: default MSDSM settings with the Round Robin policy work well for Hitachi 
 # ONTAP C-Mode reports "LUN C-Mode", not "LUN" (Learn). Only register "LUN" for legacy 7-Mode.
 New-MSDSMSupportedHW -VendorId "NETAPP" -ProductId "LUN C-Mode"
 
-# Claim the array's devices. Vendor padded to 8, product padded to 16 (not lab-verified for NetApp).
+# Claim the array's devices. Vendor padded to 8, product padded to 16 (not verified for NetApp).
 mpclaim -n -i -d "NETAPP  LUN C-Mode      "
 
 # Default load balance policy is Round Robin (Learn)
@@ -352,6 +358,19 @@ mpclaim -s -d
 - [ ] Load balance policy is Round Robin (`RR`) unless the vendor guide says otherwise
 - [ ] Vendor MPIO timers applied where Learn lists them (Dell, Everpure)
 - [ ] iSCSI on 2604 to 2609 only: `Enable-MSDSMAutomaticClaim -BusType iSCSI` confirmed
+
+---
+
+## Sources
+
+Official pages used for this page (checked 2026-12-13):
+
+- [Connect an external storage array to Azure Local](https://learn.microsoft.com/azure/azure-local/deploy/enable-external-storage?view=azloc-2611): MPIO enabled by default from 2604, the MPIO defaults, the vendor IDs for Dell PowerStore, Everpure FlashArray, Hitachi VSP (`mpclaim -r -i -d "HITACHI OPEN-V"`), HPE Alletra / 3PAR and NetApp ONTAP, the Everpure wildcard removal, `RR`, the vendor MPIO timers, iSCSI auto-claim, and the verification commands (`mpclaim -s -d`, `Get-MSDSMSupportedHw`).
+- [Install the Azure Local operating system for disaggregated deployments](https://learn.microsoft.com/azure/azure-local/deploy/deployment-install-os-disaggregated?view=azloc-2611): configure MPIO following the vendor-specific configuration; do not initialize the drives.
+- [New-MSDSMSupportedHW](https://learn.microsoft.com/powershell/module/mpio/new-msdsmsupportedhw?view=windowsserver2025-ps): no padding for the cmdlet (unlike `mpclaim.exe`); `Update-MPIOClaimedHW` for the claim to take effect.
+- [Multipath I/O troubleshooting guidance](https://learn.microsoft.com/troubleshoot/windows-server/backup-and-storage/windows-server-mpio-troubleshooting): `mpclaim -s -d` to confirm Microsoft DSM claims the disks.
+
+Not verified against official documentation or the array vendors: the `mpclaim -n -i -d` claim for any array except Hitachi (the Hitachi form in Learn uses `-r`); the padded device strings for Dell, HPE and NetApp; Lenovo IDs (Learn gives none); that the claim is needed after `New-MSDSMSupportedHW`; the vendors' own Windows MPIO guides (not consulted, offline).
 
 ---
 
