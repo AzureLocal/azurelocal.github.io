@@ -87,6 +87,35 @@ Each runs `Invoke-AzlDiscoveryRun.ps1` on the general self-hosted runner and pub
 The pipeline files are checked by the toolkit's tests. They have not been run on GitHub, GitLab or Azure DevOps yet.
 :::
 
+### Scopes, report and write-back of a run
+
+The same command runs by hand:
+
+```powershell
+# The BMCs (any maker), the Azure tenant and the Active Directory OU, into one folder
+./scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory ./discovery-run
+
+# The Dell iDRAC discovery, and a copy of infrastructure.yml with the serial numbers and MACs found
+./scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory ./discovery-run -Scope DellDiscovery -WriteBack
+```
+
+| Pipeline scope | Script parameter `-Scope` | What runs |
+|---|---|---|
+| `all` (default) | `HardwareInventory`, `AzureTenant`, `ActiveDirectory` | The three below |
+| `hardware` | `HardwareInventory` | `Get-HardwareInventory.ps1`: every BMC over the standard Redfish API, any maker |
+| `dell` | `DellDiscovery` | `Invoke-HardwareDiscovery.ps1`: Dell iDRAC only, with the proposal for `nodes[]` |
+| `tenant` | `AzureTenant` | `Inventory-AzureTenant.ps1`: the Azure tenant of `azure.tenant_id` |
+| `directory` | `ActiveDirectory` | `Get-OnPremInventory.ps1`: the computer objects of the Active Directory OU of the instance |
+
+- **Read only, so no approval.** The BMCs get GET requests only; Azure and Active Directory are only read.
+- **The report.** `discovery-report.json` (what ran, the exit code of each step, the files each step wrote, the verdict), `summary.md` and a folder per step. The pipeline publishes them as the artifact `discovery-report`, also when a step fails. The run fails when a step fails. Exit codes of the script: 0 every step succeeded, 1 at least one step failed (the others still ran), 2 bad input (nothing was run). The file name `discovery-report.json`, `summary.md` and the folder per step are written by `Invoke-AzlDiscoveryRun.ps1` under `-OutputDirectory`.
+- **The file must be readable YAML.** Before it creates or runs anything, the script reads `infrastructure.yml` as a YAML mapping. A file that cannot be read that way ends the run with exit code 2: no step runs and no folder is created. The file is not checked against the schema here, because a file that is still being filled in is what discovery is for.
+- **The write-back edits a copy only.** With the pipeline input `write_back` (GitLab `DISCOVERY_WRITE_BACK`, scope `dell`), `Update-InfrastructureYml-FromDiscovery.ps1 -Apply` runs on a **copy** of the master file in the artifact (`write-back/`, with `write-back/changes.txt`). The file in the repository is never changed, and no pipeline commits, pushes or opens a pull request. Review the copy and commit it through a pull request of your own.
+- **The BMC login** is the secret reference in `infrastructure.yml` (`hardware.bmc`, or `nodes[].bmc`). The toolkit secret resolver reads it from Key Vault at run time with the Azure sign-in of the job. No pipeline file or variable holds a password.
+- **The runner** needs a route to the BMC addresses (HTTPS, TCP 443) and, for the Active Directory step, the ActiveDirectory module (RSAT) on a domain-joined runner.
+
+Platform details: [GitHub Actions](../02-cicd-pipelines/github-actions.mdx#discovery-workflow), [GitLab CI/CD](../02-cicd-pipelines/gitlab-cicd.mdx#discovery-pipeline), [Azure DevOps](../02-cicd-pipelines/azure-devops-pipelines.mdx#discovery-pipeline).
+
 ## What was proven
 
 Hardware inventory: read only against three Dell machines (iDRAC9) in a lab, and every machine was read in full. That run found three defects, which are fixed. For other makers only unit tests exist, with made-up Redfish trees for iDRAC-like, iLO-like and AMI-like BMCs and every HTTP call mocked. Expect `not reported` fields on real hardware of other makers. This page does not claim a live run of the Azure tenant and Active Directory steps.
