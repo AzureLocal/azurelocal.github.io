@@ -59,7 +59,7 @@ Azure Local deployment runs as a **user or a service principal**; there is no ma
 
 Keep separate identities for the Arc registration (`azure.arc_registration_identity`) and for the Phase 06 post-deployment work, give each the narrowest scope, and never share an identity across environments. A managed identity is not supported as the deployment identity, for Arc registration, the ARM deployment, post-deployment work or updates (see [why not a managed identity](../deployment-identity-model.mdx#why-not-a-managed-identity)). Route B (below) is only for Azure-side automation that is not the deployment identity.
 
-### Route A: the deployment service principal (script)
+## Route A: the deployment service principal (script)
 
 `New-AzureLocalDeploymentServicePrincipal.ps1` creates the app registration named in `azure.automation_identity.name` (set `type: service_principal`), its service principal and **one** credential, in this order of preference: a federated credential (`-CredentialType FederatedCredential`, the default choice), then a certificate (`-CredentialType Certificate`). A client secret is refused: `-CredentialType Secret` ends with exit code 2 and nothing is created. If `azure.automation_identity.client_secret` is set in the file, the script warns that it ignores the key, and creates and stores no secret; remove the key once the federated credential or certificate is in use. It is idempotent and supports `-WhatIf`: an app registration, service principal, federated credential or certificate that already exists is reported and left alone, and a federated credential of the same name with another issuer, subject or audience is reported as a difference and not changed.
 
@@ -92,8 +92,29 @@ Exit codes: `0` the identity and its credential exist (created now, already ther
 **Signing in later as this identity.** `Connect-AzureSession.ps1 -AsAutomationIdentity` signs in as a service principal with `azure.automation_identity.client_id` and, in this order, `azure.automation_identity.certificate_thumbprint` (a certificate in the CurrentUser or LocalMachine `My` store) or, only when there is no thumbprint, `azure.automation_identity.client_secret` (a secret reference read in memory). Creating the identity with a secret is refused here, so use the certificate. The `client_secret` reference exists in the file for a secret that already exists outside this script. The sign-in script ends with exit code 2 when the identity has neither.
 
 The script reports the client id and the principal's object id. Record them in `azure.automation_identity.client_id` and `azure.automation_identity.object_id`. Roles are assigned in [Task 02](./task-02-assign-rbac-roles.mdx), Section 3.
+### Route A prerequisites
 
-### Route B: a user-assigned managed identity (automation on Azure compute)
+- [ ] Active Azure session (`Connect-AzAccount` to the tenant in `azure.tenant_id`) with Owner or User Access Administrator role
+- [ ] The signed-in caller can create app registrations (the tenant setting, or Application Developer, Application Administrator, Cloud Application Administrator or Global Administrator); `-PrecheckOnly` reports it
+- [ ] [Phase 02: Verify Provider Registration](../phase-02-resource-providers/task-02-verify-provider-registration.mdx) completed
+
+:::info The identity may already exist
+The script is idempotent: it reports an identity of that name that already exists and creates nothing new. Use `-WhatIf` first.
+:::
+
+### Route A identity details
+
+| Attribute | Value |
+|-----------|-------|
+| **Name** | `azure.automation_identity.name` |
+| **Type** | Service principal with its app registration (`azure.automation_identity.type: service_principal`) |
+| **Credential** | One: a federated credential (first choice) or a certificate (second choice) |
+| **Secret** | None. A client secret is refused. |
+| **Recorded afterwards** | `azure.automation_identity.client_id` and `azure.automation_identity.object_id` |
+
+---
+
+## Route B: a user-assigned managed identity (automation on Azure compute; tools only, not the Azure Local deployment identity)
 
 :::info How this route relates to the deployment
 Since release 12.2512 an Azure Local deployment runs as a system-assigned managed identity that Azure Local creates, and Learn names only the deploying user (or a service principal) for the role assignments that start it. The managed identity of this route is for Azure-side automation that runs on Azure compute and is not the deployment identity. Do not use it to register machines with Arc, deploy the instance or update it. The script stops with exit code 2 when `azure.automation_identity.type` is `service_principal`: use Route A for that type.
@@ -107,7 +128,18 @@ A managed identity can obtain a token only from the Azure resource it is **attac
 Creating the identity needs Managed Identity Contributor (or Contributor) on its resource group. The identity cannot do anything until roles are assigned in Task 02.
 :::
 
-### Identity details
+### Route B prerequisites
+
+- [ ] Active Azure session with Owner or User Access Administrator role
+- [ ] Managed Identity Contributor (or Contributor) on the resource group that will hold the identity
+- [ ] [Phase 02: Verify Provider Registration](../phase-02-resource-providers/task-02-verify-provider-registration.mdx) completed
+
+:::info The identity may already exist
+The script is idempotent: it reports an identity of that name that already exists and creates nothing new. Use `-WhatIf` first.
+:::
+
+### Route B identity details
+
 
 | Attribute | Value |
 |-----------|-------|
@@ -116,17 +148,7 @@ Creating the identity needs Managed Identity Contributor (or Contributor) on its
 | **Where it lives** | `azure.automation_identity.subscription_id` and `.resource_group`, or `azure.subscription_id` and `azure.resource_group` when they are empty |
 | **Secret** | None |
 
----
-
-## Prerequisites
-
-- [ ] Active Azure session with Owner or User Access Administrator role
-- [ ] [Phase 02: Verify Provider Registration](../phase-02-resource-providers/task-02-verify-provider-registration.mdx) completed
-
-:::info The identity may already exist
-The script is idempotent: it reports an identity of that name that already exists and creates nothing new. Use `-WhatIf` first.
-
-## Values from infrastructure.yml
+### Route B values from infrastructure.yml
 
 The script reads these keys from `infrastructure.yml` (schema 5). Each key, with its type, default and example, is in the [variables reference](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/config/variables/docs/VARIABLES.md).
 
@@ -143,9 +165,6 @@ azure.automation_identity.resource_group       the resource group that holds it 
 
 The Terraform route (`src/terraform/modules/identity`) also reads `azure.automation_identity.resource_group_roles[]` (registry 5.0.62, schema 5.6.28, optional): the roles of the automation identity at resource group scope, each with `resource_group` (a resource group of the Azure Local subscription) and `roles` (role names, for example `Contributor`). The subscription roles come from `devops.authentication.roles`.
 
----
-
-## Route B: a managed identity on the deployment host (tools only, not the Azure Local deployment identity)
 
 <Tabs groupId="deployment-method">
 <TabItem value="manual" label="Azure Portal" default>
