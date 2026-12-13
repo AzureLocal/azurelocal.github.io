@@ -124,13 +124,13 @@ Use [Surveyor](https://azurelocal.cloud/azurelocal-surveyor/) to model S2D capac
 
 | Storage Tier | Drive Type | Minimum Count | Purpose |
 |--------------|------------|---------------|---------|
-| **Cache Tier** | NVMe SSD | 2 per node | High-speed caching (hybrid HDD plus flash layouts only: cache devices of 32 GB or more, cache-to-capacity ratio of 15% or more) |
-| **Capacity Tier** | SSD or HDD | 4 per node | Data storage |
+| **Cache Tier** | NVMe SSD | 2 per node (Cloud Standard baseline) | High-speed caching (hybrid HDD plus flash layouts only: cache devices of 32 GB or more, cache-to-capacity ratio of 15% or more) |
+| **Capacity Tier** | SSD or HDD | 4 per node (Cloud Standard baseline; Microsoft's minimum is 2 drives per machine) | Data storage |
 | **Boot Drive** | SSD (BOSS/M.2) | 1 per node | OS installation |
 
 :::warning Storage Configuration
-- **Minimum 2 capacity drives** required for Storage Spaces Direct resiliency
-- **Cache-to-capacity ratio**: 1:4 to 1:8 recommended
+- **Minimum 2 drives per machine** (500 GB or more each) is Microsoft's minimum; the counts in the table above are this site's baseline
+- **Cache-to-capacity ratio**: 1:4 to 1:8 recommended (not confirmed for 2611: the 2611 requirements give a cache size of 32 GB or more and a ratio of 15% or more for hybrid layouts, as in the table)
 - **Total raw capacity**: Plan for 2-3x usable capacity (mirroring overhead)
 :::
 
@@ -171,7 +171,7 @@ The BMC is the out-of-band management controller. Its name depends on the vendor
 <Tabs>
 <TabItem value="dell" label="Dell" default>
 
-- BMC: iDRAC (iDRAC 9 or later for the discovery script in this guide).
+- BMC: iDRAC (iDRAC 9 or later is the one the discovery script in this guide supports).
 - Firmware and drivers: the Dell SBE package and the Dell support matrix for your AX-series model.
 - Values from earlier engagements, kept as examples only. Confirm each against the current Dell matrix before you use it:
 
@@ -208,16 +208,17 @@ The BMC is the out-of-band management controller. Its name depends on the vendor
 
 Validate firmware versions match across all cluster nodes:
 
-```powershell
-# Check BIOS version consistency
-$discovery = Get-Content discovery/idrac-inventory.json | ConvertFrom-Json
+After [hardware discovery](#hardware-discovery-process), read the BIOS version from each per-server file (not the summary file) and compare:
 
-foreach ($server in $discovery.servers.PSObject.Properties.Value) {
- Write-Host "Server: $($server.service_tag)"
- Write-Host " BIOS: $($server.firmware.bios_version)"
- Write-Host " iDRAC: $($server.firmware.idrac_version)"
-}
+```powershell
+# One <ServiceTag>.json per server in the discovery folder; discovery-summary.json is the summary, so leave it out
+Get-ChildItem ./discovery/*.json -Exclude discovery-summary.json | ForEach-Object {
+    $report = Get-Content $_.FullName -Raw | ConvertFrom-Json
+    [pscustomobject]@{ ServiceTag = $_.BaseName; Model = $report.identity.model; Bios = $report.system.biosVersion }
+} | Format-Table
 ```
+
+The `firmware` section of the same file lists the other firmware versions (BMC, network adapters, controllers). If the file layout differs in your toolkit version, open one file and take the property names from it.
 
 ---
 
@@ -225,20 +226,24 @@ foreach ($server in $discovery.servers.PSObject.Properties.Value) {
 
 ### Overview
 
-Hardware discovery automates collection of server specifications through the BMC Redfish API (iDRAC, XClarity Controller, or iLO), enabling:
+Hardware discovery automates collection of server specifications through the BMC Redfish API, enabling:
 
 - **Accurate hardware inventory** for deployment planning
 - **Validation** that hardware meets Azure Local requirements
 - **Documentation** of firmware versions and configurations
 - **Change tracking** for hardware lifecycle management
 
-**Primary Script:** `Invoke-HardwareDiscovery.ps1` (Phase 04, Task 02)  
-**Output:** one `<ServiceTag>.json` per server and a `discovery-summary.json`, in the `discovery` folder
+**Primary Script:** `Invoke-HardwareDiscovery.ps1` ([Part 4, Phase 01, Task 02](../implementation/04-cluster-deployment/phase-01-hardware-provisioning/index.mdx))  
+**Output:** one `<ServiceTag>.json` per server, a `discovery-summary.json` and an `infrastructure.discovered.yml` proposal, in the discovery folder (`.\discovery` unless `hardware.discovery.output_directory` or the simplified provisioning evidence path sets another). Keep the folder out of git: it holds serial numbers and MACs. With `-UpdateInfrastructure` the script also writes the serial numbers and port MACs into `infrastructure.yml`.
+
+:::note Dell iDRAC only in this version
+The toolkit script supports Dell iDRAC only. A Lenovo XClarity Controller or HPE iLO is reported as "Unsupported vendor in this version" for that machine. Collect the inventory of those machines from the vendor's own tools and record it in the worksheets below.
+:::
 
 ### Prerequisites
 
 **BMC access requirements:**
-- A BMC with the Redfish API enabled (the script in this guide is written and tested against Dell iDRAC 9 or later)
+- A Dell BMC with the Redfish API enabled (iDRAC 9 or later; other BMCs are not supported by the script in this version)
 - Network connectivity to the BMC management interface (HTTPS/443)
 - BMC administrator credentials
 
@@ -414,9 +419,8 @@ Document the physical NIC identification for each node:
 - [ ] All nodes have identical hardware configuration
 - [ ] Firmware versions match across all nodes
 - [ ] Firmware meets minimum baseline requirements
-- [ ] CPU cores meet minimum requirements (16+)
-- [ ] RAM meets minimum requirements (128 GB+)
-- [ ] Storage drives meet minimum requirements (2+ NVMe)
+- [ ] CPU cores meet the baseline (16+) and RAM meets the baseline (128 GB+) in the table above
+- [ ] Storage drives meet the minimum (2 or more drives of 500 GB or more per machine) and the baseline (4+ NVMe)
 - [ ] Network adapters are RDMA-capable (for storage)
 - [ ] BMC accessible from deployment workstation
 - [ ] Service tags or serial numbers documented
@@ -424,8 +428,8 @@ Document the physical NIC identification for each node:
 
 ### Discovery Outputs
 
-- [ ] `discovery/idrac-inventory.json` generated
-- [ ] Hardware validation script run with all checks passing
+- [ ] Hardware discovery run: a `<ServiceTag>.json` per server and `discovery-summary.json` in the discovery folder (Dell only)
+- [ ] The BIOS and firmware comparison above run, with no differences between machines
 - [ ] Firmware update plan created (if updates needed)
 - [ ] NIC mapping documented for all nodes
 - [ ] RDMA configuration plan documented
@@ -448,7 +452,7 @@ Disaggregated Azure Local clusters require Fibre Channel Host Bus Adapters (HBAs
 | **Certification** | Validated against Microsoft Azure Local hardware catalog |
 
 :::tip Consult your hardware vendor
-Azure Local nodes are validated with specific HBA models. Consult your server vendor's Azure Local configuration guide for the supported HBA list. The HBA driver must be installed before Arc registration — see [Phase 03 Task 12](../implementation/04-cluster-deployment/phase-03-os-configuration/task-12-install-fc-hba-drivers-conditional.mdx).
+Azure Local nodes are validated with specific HBA models. Consult your server vendor's Azure Local configuration guide for the supported HBA list. The HBA driver must be installed before Arc registration — see [Part 4, Phase 03 Task 12](../implementation/04-cluster-deployment/phase-03-os-configuration/task-12-install-fc-hba-drivers-conditional.mdx).
 :::
 
 ### FC Switch Port Planning

@@ -80,11 +80,6 @@ Azure Local Cloud follows Microsoft-recommended naming patterns for Azure resour
 - **region**: Azure region code (eastus, westus, etc.)
 - **instance**: Sequential number (001, 002, etc.) or purpose identifier
 
-**Variable Substitution** (for automation):
-```
-<resource-type>-<workload>-{{environment}}-{{azure_region}}-{{instance}}
-```
-
 **Note**: Always check the specific resource section below for exact patterns, as some resources deviate from the general pattern due to Azure constraints.
 
 ---
@@ -458,21 +453,6 @@ Tenant Root Group
  └── {prefix}-decommissioned-{tenant}
 ```
 
-**Azure Local Cloud Internal Example** (Prefix: `tp`, Tenant: `prod`):
-
-```text
-Tenant Root Group
-└── azl-prod-root Azure Local Cloud Root
- ├── azl-platform-prod Azure Local Cloud Platform
- │ ├── azl-platform-identity-prod Azure Local Cloud Platform - Identity
- │ ├── azl-platform-security-prod Azure Local Cloud Platform - Security
- │ ├── azl-platform-connectivity-prod Azure Local Cloud Platform - Connectivity
- │ └── azl-platform-management-prod Azure Local Cloud Platform - Management
- ├── azl-landing-zones-prod Azure Local Cloud Landing Zones
- ├── azl-sandbox-prod Azure Local Cloud Sandbox
- └── azl-decommissioned-prod Azure Local Cloud Decommissioned
-```
-
 **Deployment Example** (Prefix: `iic`, Tenant: `prod`):
 
 ```text
@@ -638,7 +618,7 @@ VPN Gateways provide site-to-site (S2S) VPN connectivity between Azure and on-pr
 :::tip VPN vs ExpressRoute
 - **VPN Gateway**: Site-to-site VPN over public internet (backup connectivity)
 - **ExpressRoute**: Private dedicated connection (primary connectivity for production)
-- Azure Local deployments typically use ExpressRoute with VPN as failover
+- Either can carry the traffic between a site and Azure; some sites run ExpressRoute with a VPN as failover. Decide per site
 :::
 
 #### Azure Bastion
@@ -702,7 +682,7 @@ NSGs control inbound and outbound network traffic for subnets and network interf
 - `nsg-iic-avd` (AVD session host NSG)
 - `nsg-iic-sql` (Database server NSG)
 
-**Variable Mapping:** The names are `landing_zone.networks[].name` and `landing_zone.networks[].subnets[].name` in `infrastructure.yml`.
+**Variable Mapping:** The names are `landing_zone.network_security_groups[].name` (Azure virtual networks) and `networking.network_security_groups[].name` (Azure Local logical networks) in `infrastructure.yml`.
 
 :::tip NSG Best Practices
 - Apply NSGs to subnets (not individual NICs) for easier management
@@ -776,7 +756,7 @@ Private DNS zones enable name resolution for Azure Private Endpoints. These zone
 
 #### IP Address Allocation
 
-**Management Network Example** (10.x.x.x/24):
+**Management Network Example** (any /24; shown as `mgmt_network` and `oob_network`):
 
 | **Device/Service** | **Hostname** | **IP Pattern** | **Key in infrastructure.yml** |
 | ------------------ | ------------- | --------------------- | ---------------------- |
@@ -839,7 +819,7 @@ The following table shows how Azure resource names map to Windows hostnames for 
 | Certificate Authority | `vm-azlocal-prod-eus-ca-01` | `nyc-ca-01` | 9 |
 | Windows Admin Center | `vm-azlocal-prod-eus-wac-01` | `nyc-wac-01` | 10 |
 | Jumpbox / Tools | `vm-azlocal-prod-eus-jmp-01` | `nyc-jmp-01` | 10 |
-| backup server | `vm-azlocal-prod-eus-bkp-01` | `nyc-bkup-01` | 11 |
+| Backup server | `vm-azlocal-prod-eus-bkp-01` | `nyc-bkup-01` | 11 |
 | Utility Server | `vm-azlocal-prod-eus-util-01` | `nyc-util-01` | 11 |
 | NDM Server | `vm-azlocal-prod-eus-ndm-01` | `nyc-ndm-01` | 10 |
 
@@ -860,9 +840,11 @@ Always configure both names during VM deployment:
 
 **PowerShell**:
 ```powershell
-New-AzVM -ResourceGroupName "rg-azlocal-prod-eus-001" `
- -Name "vm-azlocal-prod-eus-dc-01" `
- -ComputerName "nyc-dc-01"
+# The Azure resource name is -VMName of New-AzVMConfig; the OS host name is -ComputerName of Set-AzVMOperatingSystem
+$vm = New-AzVMConfig -VMName "vm-azlocal-prod-eus-dc-01" -VMSize "<size>"
+$vm = Set-AzVMOperatingSystem -VM $vm -Windows -ComputerName "nyc-dc-01" -Credential $adminCredential
+# ... then add the image, the network interface and the disks, and run:
+New-AzVM -ResourceGroupName "rg-azlocal-prod-eus-001" -Location "<region>" -VM $vm
 ```
 
 **Terraform**:
@@ -1006,6 +988,8 @@ Privileged Identity Management (PIM) eligible groups enable just-in-time (JIT) a
 
 **Variable Mapping:** The name is `azure.automation_identity.name` in `infrastructure.yml`.
 
+The deployment identity is a user or a service principal. Give a service principal a federated credential first and a certificate second, and never a client secret. See the [deployment identity model](../implementation/02-azure-foundation/deployment-identity-model.mdx).
+
 #### Managed Identities
 
 **CAF Pattern**: `id-<workload>-<environment>-<region>-<instance>`
@@ -1015,7 +999,7 @@ Privileged Identity Management (PIM) eligible groups enable just-in-time (JIT) a
 - `id-azlocal-prod-eus-backup` (Backup service identity)
 - `id-azlocal-prod-eus-monitoring` (Monitoring identity)
 
-**Variable Mapping:** The name is `azure.automation_identity.name` in `infrastructure.yml`.
+**Variable Mapping:** No key of `infrastructure.yml` holds this name. Apply the pattern when you name the resource. A managed identity is not the deployment identity (`azure.automation_identity`): the [deployment identity model](../implementation/02-azure-foundation/deployment-identity-model.mdx) allows a user or a service principal only. These names are for other uses of a managed identity, such as an Azure resource that reads a Key Vault.
 
 #### Azure Policy
 
@@ -1082,7 +1066,7 @@ Application Insights provides application performance monitoring (APM) for workl
 - `appi-azlocal-dev-eus-001` (Development Application Insights)
 - `appi-webapp-prod-eus-001` (Web application monitoring)
 
-**Variable Mapping:** The workspace is `operations.monitoring.log_analytics_workspace` in `infrastructure.yml`.
+**Variable Mapping:** No key of `infrastructure.yml` holds this name. Apply the pattern when you name the resource.
 
 #### Azure Monitor Action Groups
 
@@ -1179,7 +1163,7 @@ Application Insights provides application performance monitoring (APM) for workl
 - `arcgw-azlocal-prod-eus-001` (Production Arc gateway)
 - `arcgw-azlocal-dev-eus-001` (Development Arc gateway)
 
-**Variable Mapping:** The name is `azure.custom_location` in `infrastructure.yml`.
+**Variable Mapping:** The name is `networking.outbound.arc_gateway.name` in `infrastructure.yml`.
 
 ### 2.9 Backup & Disaster Recovery
 
@@ -1194,7 +1178,7 @@ Application Insights provides application performance monitoring (APM) for workl
 - `stwitnessclus01eus01` (Cluster 01 cloud witness - 20 chars)
 - `stwitnessnyceus01` (NYC site cloud witness - 17 chars)
 
-**Variable Mapping:** No key of `infrastructure.yml` holds this name. Apply the pattern when you name the resource.
+**Variable Mapping:** The name is `cluster.witness.storage_account` (and `landing_zone.storage_accounts[].name` when the landing zone creates it) in `infrastructure.yml`.
 
 :::warning Cloud Witness Naming
 - Must be globally unique across all of Azure
@@ -1283,14 +1267,14 @@ Azure Local Cloud follows Microsoft's recommended abbreviations for Azure resour
 
 | **Resource Type** | **CAF Abbreviation** | **Example** |
 | ---------------------------- | -------------------- | -------------------------------- |
-| Management Group | (ID pattern) | azl-platform-prod |
+| Management Group | (ID pattern) | iic-platform-prod |
 | Resource Group | `rg` | rg-azlocal-prod-eus-001 |
 | Virtual Network | `vnet` | vnet-azlocal-prod-eus-hub |
 | Subnet | `snet` | snet-management-prod |
 | Network Security Group | `nsg` | nsg-iic-management |
 | Virtual Network Gateway | `vgw` | vgw-azlocal-prod-eus-001 |
 | Local Network Gateway | `lgw` | lgw-onprem-prod-001 |
-| VPN Connection | `cn` | cn-azlocal-to-onprem |
+| VPN Connection | `vcn` | vcn-azure-to-nyc-prod |
 | Network Interface | `nic` | nic-vm-dc-001 |
 | Public IP Address | `pip` | pip-vgw-prod-001 |
 | Load Balancer | `lb` | lb-azlocal-prod-001 |
@@ -1309,7 +1293,7 @@ Azure Local Cloud follows Microsoft's recommended abbreviations for Azure resour
 | Azure Update Manager | `aum` | aum-azlocal-prod-eus-001 |
 | Microsoft Defender for Cloud | `mdc` | mdc-azlocal-prod-eus-001 |
 | Azure Arc Gateway | `arcgw` | arcgw-azlocal-prod-eus-001 |
-| Azure Local Storage Path | `stpath` | stpath-azlocal-prod-eus-001 |
+| Azure Local Storage Path | `sp` | sp-clu01-m3-vmstore-prd-01 |
 | Arc Custom Location | `cl` | cl-azlocal-prod-eus-001 |
 | Logical Network | `lnet` | lnet-management-prod-eus |
 | VM Image | `img` | img-ws2022-dc-prod |
@@ -1360,7 +1344,7 @@ See [Microsoft CAF: Abbreviation Examples for Azure Resources](https://learn.mic
 
 ### 4.3 Variable Substitution Reference
 
-For automation via `infrastructure.yml`, use these variable patterns:
+These are the tokens used in the patterns on this page. They are not keys of `infrastructure.yml`, and the toolkit does not substitute them: you work out each name and enter it in the key named under "Variable Mapping" for that resource.
 
 #### Common Variables
 
@@ -1385,7 +1369,7 @@ For automation via `infrastructure.yml`, use these variable patterns:
 | South Central US | `southcentralus` | `scus` |
 
 :::tip Automation Integration
-All variables shown in `{{curly braces}}` are defined in the **Variable Schema** and can be populated from `infrastructure.yml` using automation scripts. See [Key Inputs and Variables](../implementation/03-key-inputs-and-variables.mdx) for complete variable reference.
+The keys of `infrastructure.yml` are listed in [Key Inputs and Variables](../implementation/03-key-inputs-and-variables.mdx). Each resource section above names the key that holds its name.
 :::
 
 ---
@@ -1404,12 +1388,12 @@ Before finalizing naming standards, validate alignment with both CAF and Azure L
 - [ ] **Length Constraints**: Names fit within service-specific character limits
 - [ ] **Consistency**: Patterns are applied uniformly across all resources
 - [ ] **Documentation**: All naming conventions documented in `infrastructure.yml`
-- [ ] **Automation Ready**: Naming patterns support `{{variable}}` substitution
+- [ ] **Automation Ready**: Every name the toolkit reads is entered in the key named under "Variable Mapping"
 - [ ] **Stakeholder Approval**: Naming standards reviewed and approved by stakeholders
 
 ### 5.2 Related Documentation
 
-- [Discovery Sessions](./discovery-sessions/) - Where naming standards are established
+- [Discovery Sessions](./discovery-sessions/index.mdx) - Where naming standards are established
 - [Discovery Checklist](./02-discovery-checklist.mdx) - Includes naming standards validation
 - [Key Inputs and Variables](../implementation/03-key-inputs-and-variables.mdx) - Master variable reference
 - [Microsoft CAF Resource Naming](https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming)
