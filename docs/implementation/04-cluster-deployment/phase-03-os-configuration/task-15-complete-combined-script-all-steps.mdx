@@ -4,12 +4,12 @@ sidebar_label: "Task 15: Combined Script"
 sidebar_position: 15
 description: "Optional combined script that runs Tasks 02–10 in a single execution for faster deployment"
 category: "Runbook"
-scope: "Optional combined script that runs Tasks 02–10 in a single execution for fast..."
+scope: "Optional combined script for Tasks 02 to 10"
 purpose: "Optional combined script that runs Tasks 02–10 in a single execution for faster deployment"
 author: "Azure Local Cloud"
 created: 2025-03-25
-updated: 2026-05-02
-version: "1.1.0"
+updated: 2026-12-13
+version: "1.2.0"
 tags:
   - azure-local
   - cluster-deployment
@@ -40,7 +40,7 @@ The [automated OS configuration run](../../../automation/03-automation-guides/os
 [![Platform](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square)](https://learn.microsoft.com/en-us/azure/azure-local/)
 
 > **DOCUMENT CATEGORY**: Runbook
-> **SCOPE**: Optional combined script that runs Tasks 02–10 in a single execution for fast...
+> **SCOPE**: Optional combined script for Tasks 02 to 10
 > **PURPOSE**: Optional combined script that runs Tasks 02–10 in a single execution for faster deployment
 > **MASTER REFERENCE**: [Azure Local Pre-deployment Checklist](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prerequisites)
 
@@ -87,10 +87,10 @@ Run locally on each node. Set all `REPLACE_` variables before running.
 $StaticIP = "REPLACE_WITH_STATIC_IP" # nodes[].network_adapters[].ip_address
 $ManagementMac = "REPLACE_WITH_MANAGEMENT_MAC" # nodes[].network_adapters[].mac_address (the management port)
 $Gateway = "REPLACE_WITH_GATEWAY" # networking.management.gateway
-$PrefixLength = 24 # network.management.prefix
+$PrefixLength = 24 # nodes[].network_adapters[].prefix_length (the management port), or the prefix of networking.management.subnet
 $DNSPrimary = "REPLACE_WITH_DNS_PRIMARY" # networking.management.dns_servers
 $DNSSecondary = "REPLACE_WITH_DNS_SECONDARY" # networking.management.dns_servers
-$NTPServer = "REPLACE_WITH_NTP_SERVER" # ntp.server
+$NTPServer = "REPLACE_WITH_NTP_SERVER" # networking.ntp_servers (first entry)
 $NewHostname = "REPLACE_WITH_HOSTNAME" # nodes[].name
 
 if ($StaticIP -match "^REPLACE_" -or $ManagementMac -match "^REPLACE_" -or $NewHostname -match "^REPLACE_") {
@@ -115,7 +115,7 @@ New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress $StaticIP -PrefixLe
 Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @($DNSPrimary, $DNSSecondary)
 
 # Task 07 - NTP
-w32tm /config /manualpeerlist:$NTPServer /syncfromflags:manual /update | Out-Null
+w32tm /config /manualpeerlist:"$NTPServer,0x8" /syncfromflags:manual /update | Out-Null
 Restart-Service w32time
 w32tm /resync | Out-Null
 
@@ -145,7 +145,7 @@ Write-Host "Restart required to apply the hostname change. Run Restart-Computer 
 |---|---|
 | `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/Invoke-AzureLocalOsConfiguration.ps1` | OS configuration for a whole Azure Local instance in one run: every node, plan, apply, verify, one report. It runs `Set-AzureLocalNodeConfiguration.ps1` for each node, which reads the node, changes only what differs from `infrastructure.yml`, and reports. |
 
-The steps are `RemoteManagement`, `Sbe`, `Drivers`, `NicNames`, `Network`, `Dns`, `Time`, `Hostname`, `UnusedAdapters`, `DomainJoin`, `LocalAdmin`, `Mpio`, `SanVerify`, `ClearStorage` and `ArcRegistration`. Without `-Step` the run does the steps of each node's method.
+The steps are `RemoteManagement`, `Sbe`, `Drivers`, `NicNames`, `Network`, `Dns`, `Time`, `Hostname`, `UnusedAdapters`, `DomainJoin`, `LocalAdmin`, `Mpio`, `SanVerify`, `ClearStorage` and `ArcRegistration`. Without `-Step` the run does the steps of each node's method. `ArcRegistration` is a step of the script, but this guide treats Arc registration as [Phase 04](../phase-04-arc-registration/index.mdx), not as part of Phase 03; which route runs it in an unrestricted run is described in the automation guide, and is not confirmed here.
 
 The nodes' local administrator comes from `identity.local_admin` of `infrastructure.yml` (the password is a secret reference), or from `-Credential`. The script never prompts. Run settings go in a JSON file given with `-SettingsFile`.
 
@@ -182,8 +182,8 @@ Exit codes: 0 every node converged; 1 a node failed, is blocked or did not conve
 | Issue | Cause | Resolution |
 |-------|-------|------------|
 | Script fails on one node but succeeds on others | WinRM connectivity issue or credential mismatch | Verify `Enter-PSSession -ComputerName <node>` works; re-run `Enable-PSRemoting -Force` on the failing node |
-| Hostname not changed after reboot | `Rename-Computer` requires a restart to take effect | Confirm the script includes `-Restart` flag; manually reboot if needed: `Restart-Computer -Force` |
-| Static IP not applied | DHCP still enabled on the management adapter | Run `Set-NetIPInterface -InterfaceAlias "Management" -Dhcp Disabled` before assigning the static IP |
+| Hostname not changed after reboot | `Rename-Computer` requires a restart to take effect | The script does not restart the node. Run `Restart-Computer -Force` when you are ready |
+| Static IP not applied | DHCP still enabled on the management adapter | Run `Set-NetIPInterface -InterfaceAlias "<management adapter name>" -Dhcp Disabled` before assigning the static IP |
 | DNS resolution fails after configuration | DNS server addresses not set or wrong order | Verify with `Get-DnsClientServerAddress`; re-run the DNS configuration step with correct IPs from `infrastructure.yml` |
 
 ---
@@ -206,3 +206,4 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |
+| 1.2.0 | 2026-12-13 | Azure Local Cloud | NTP command uses `,0x8` as Task 07 does; wrong variable names corrected (`networking.ntp_servers`, prefix length); truncated scope text completed; restart troubleshooting row corrected |

@@ -52,7 +52,7 @@ import TabItem from '@theme/TabItem';
 BIOS changes require a system reboot (~10 minutes per node). Schedule this task during a maintenance window if nodes are accessible to end users.
 :::
 
-Remediate non-compliant BIOS or iDRAC settings identified in Task 04 using Dell iDRAC Redfish API calls. Reads the Task 04 compliance report and Task 02 discovery inventory, applies required settings to each non-compliant node, schedules reboots where required for BIOS changes, and re-validates configuration to confirm 100% compliance.
+Remediate non-compliant BIOS or iDRAC settings identified in Task 04 using Dell iDRAC Redfish API calls. The script reads the current BIOS attributes live over Redfish (it does not read the Task 04 report or the Task 02 files), changes only the attributes that differ from the same seven-attribute baseline Task 04 checks (plus `hardware.bios` and `nodes[].bios`), creates a BIOS configuration job and, with `-RebootAfterBios`, restarts the node. It does not re-validate: run Task 04 again after the reboot. It has no iDRAC baseline, so it changes no iDRAC setting; fix those by hand in the iDRAC UI. Dell iDRAC only.
 
 **This task does not apply if all nodes passed Task 04 validation.**
 
@@ -62,8 +62,8 @@ Remediate non-compliant BIOS or iDRAC settings identified in Task 04 using Dell 
 
 | Requirement | Description | Source |
 |-------------|-------------|--------|
-| Task 02 Complete | Discovery JSON files present for all nodes | `configs/network-devices/bmc/<service-tag>.json` |
-| Task 04 Complete | Compliance report identifying non-compliant settings | `configs/network-devices/bmc/bios-compliance-report.json` |
+| Task 02 Complete | `nodes[].bmc.ip_address` and the BMC login keys are in `infrastructure.yml` | `infrastructure.yml` |
+| Task 04 Complete | Compliance report identifying non-compliant settings | `.\logs\bios-validation-report.json` (the default `-OutputPath` of Task 04) |
 | iDRAC Access | Redfish API reachable on port 443 | `infrastructure.yml`: `nodes[].bmc.ip_address` |
 | iDRAC Credentials | iDRAC admin credentials in Azure Key Vault, resolved with an **Az PowerShell** sign-in (`Connect-AzAccount`) to the vault's tenant (an Azure CLI sign-in is not enough; see [Authentication](../../05-authentication.mdx#sign-in-for-keyvault-references)) | `infrastructure.yml`: `key_vaults[]` |
 | Maintenance Window | Nodes can be rebooted (~10 min per node for BIOS changes) | Scheduled with customer |
@@ -80,9 +80,9 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 
 | Task | Action | Output |
 |------|--------|--------|
-| Task 02 | Collected BIOS/iDRAC configuration via Redfish API | `configs/network-devices/bmc/<service-tag>.json` |
-| Task 04 | Validated configuration against Azure Local baseline | `configs/network-devices/bmc/bios-compliance-report.json` |
-| **Task 05** (this task) | Applies remediation via Redfish API, reboots, re-validates | Updated JSON + re-run Task 04 confirms PASS |
+| Task 02 | Collected the BIOS/iDRAC configuration and wrote the BMC keys to `infrastructure.yml` | Discovery files in the evidence folder, updated `infrastructure.yml` |
+| Task 04 | Read the BIOS attributes live and compared them with the baseline | `.\logs\bios-validation-report.json` |
+| **Task 05** (this task) | Applies the BIOS changes via Redfish API and, with `-RebootAfterBios`, restarts the node | Re-run Task 04: every setting must PASS |
 
 ---
 
@@ -97,7 +97,7 @@ For each node listed as FAIL in the Task 04 compliance report, apply remediation
 
 1. Open `https://<idrac-ip>` and log in with iDRAC credentials
 2. Navigate to **Configuration** → **BIOS Settings**
-3. Compare against the failed settings in `configs/network-devices/bmc/bios-compliance-report.json`
+3. Compare against the failed settings in the Task 04 report (`.\logs\bios-validation-report.json`)
 4. Apply each required setting
 5. Click **Apply** → **Create a Configuration Job**
 6. Select **Reboot System** → **Yes**
@@ -108,23 +108,22 @@ For each node listed as FAIL in the Task 04 compliance report, apply remediation
 ### iDRAC Remediation
 
 1. Navigate to **iDRAC Settings** → **Services**
-2. Apply required settings from Task 04 compliance report (no reboot required for iDRAC-only changes)
+2. Apply the iDRAC settings from the Task 04 manual checklist (no reboot required for iDRAC-only changes). The script does not change iDRAC settings
 3. Click **Apply**
 4. Re-run Task 02 to collect fresh iDRAC configuration
-5. Re-run Task 04 validation to confirm compliance
 
 </TabItem>
 <TabItem value="orchestrated" label="Orchestrated Script">
 
 ### PowerShell
 
-> **When to use**: Run the task with the script below, from the place its help names (a management workstation, or the node itself).
+> **When to use**: Run the task with the script below from a management workstation that can reach the iDRACs. Run it with `-WhatIf` first to see the changes.
 
 #### Script
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-05-bios-and-idrac-settings-remediation/powershell/Set-BiosIdracSettings.ps1` | Remediates non-compliant BIOS and iDRAC settings via Dell Redfish API. Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-05-bios-and-idrac-settings-remediation/powershell/Set-BiosIdracSettings.ps1` | Remediates non-compliant BIOS settings via Dell Redfish API: a PATCH of the changed attributes and a configuration job. Parameters: `-InfrastructureFile` (required), `-Credential`, `-RebootAfterBios` (graceful restart; without it you restart the nodes yourself) and `-WhatIf`. Exit code 0: every node done. 1: a node failed. 2: the file is not usable. |
 
 The BMC login comes from `hardware.bmc` (a node's `nodes[].bmc` wins) in `infrastructure.yml`. The password is a secret reference. `-Credential` overrides it. The script never prompts: without either, it stops with exit code 2.
 
@@ -176,7 +175,7 @@ If TPM cannot be enabled via Redfish, manual iDRAC console access is required:
 | Reboot not completing | Node hung during POST | Check iDRAC console; power cycle if needed |
 | Config job stuck | Lifecycle Controller issue | Reset iDRAC (`racadm racreset`) and retry |
 | Redfish Unauthorized | Incorrect credentials | Verify iDRAC credentials in Key Vault |
-| Compliance report missing | Task 04 not complete | Run Task 04 before Task 05 |
+| Nothing to change on a node you expected to change | The node already matches the baseline, or the attribute is not in the seven checked | Run Task 04; fix the rest by hand in the iDRAC |
 
 ---
 

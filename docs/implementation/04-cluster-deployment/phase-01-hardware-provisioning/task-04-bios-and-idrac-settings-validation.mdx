@@ -49,7 +49,13 @@ import TabItem from '@theme/TabItem';
 
 Validate current BIOS and iDRAC settings against the Dell Azure Local validated baseline and Azure Local Cloud enterprise operational standards using configuration data collected in Task 02. Generates a per-node compliance report identifying any settings that require remediation in Task 05.
 
-The toolkit script **reads the Task 02 discovery JSON files — no live iDRAC connection is required** for script-based validation. The Dell iDRAC UI option requires direct access to each node's iDRAC interface.
+The toolkit script `Test-BiosIdracSettings.ps1` **connects to each iDRAC live over Redfish (HTTPS, port 443) and reads the BIOS attributes**; it does not read the Task 02 discovery files. It changes nothing. Task 02 is still the step that fills `nodes[].bmc.ip_address` and the other keys the script needs. The Dell iDRAC UI option needs direct access to each node's iDRAC interface.
+
+:::note What the script checks, and what it does not
+The script compares **seven BIOS attributes** with a baseline: `SysProfile` (`PerfOptimized`), `LogicalProc`, `ProcVirtualization`, `SriovGlobalEnable` and `SecureBoot` (all `Enabled`), `BootMode` (`Uefi`) and `TpmSecurity` (`OnPbm`). `hardware.bios` and `nodes[].bios` in `infrastructure.yml` add to or override these. The script has **no iDRAC baseline** (it checks no iDRAC attribute). Every other row in the tables below, and every iDRAC row, is the Dell recommendation to check by hand in the iDRAC UI; the script neither tests nor remediates it.
+:::
+
+This task is for Dell iDRAC only. For HPE and Lenovo, use your maker's own baseline for BIOS and BMC settings; this guide has no table for them.
 
 ---
 
@@ -57,8 +63,8 @@ The toolkit script **reads the Task 02 discovery JSON files — no live iDRAC co
 
 | Requirement | Description | Source |
 |-------------|-------------|--------|
-| Task 02 Complete | BIOS and iDRAC configuration collected in `configs/network-devices/bmc/<service-tag>.json` | Task 02 hardware discovery |
-| iDRAC Access (UI only) | iDRAC web interface reachable (UI tab only) | `infrastructure.yml`: `nodes[].bmc.ip_address` |
+| Task 02 Complete | `nodes[].bmc.ip_address` and the other keys the script reads are in `infrastructure.yml` (the script itself does not read the discovery files) | Task 02 hardware discovery |
+| iDRAC Access | The iDRAC reachable on HTTPS (TCP 443) from where you run the script, or in a browser for the UI tab | `infrastructure.yml`: `nodes[].bmc.ip_address` |
 | Dell Documentation | Azure Local Validated Node Configuration Guide | [Dell Support](https://www.dell.com/support) |
 | BMC login (live checks only) | A `keyvault://` reference, resolved with an **Az PowerShell** sign-in (`Connect-AzAccount`) to the vault's tenant. An Azure CLI sign-in is not enough. See [Authentication](../../05-authentication.mdx#sign-in-for-keyvault-references) | `hardware.bmc.password`, `nodes[].bmc.password` |
 
@@ -72,7 +78,7 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 
 ## Required BIOS Settings
 
-The tables below are the baseline the compliance check compares against. Values can differ by hardware generation: for example **Dell 16G machines (AX-760) report `TPM Security` as `On`, not `OnPbm`**, so read the value the discovery file shows for that model and do not treat `On` as a deviation.
+The tables below are the Dell recommendations for Azure Local; the script checks only the seven attributes named above. Values can differ by hardware generation: for example **Dell 16G machines (AX-760) report `TPM Security` as `On`, not `OnPbm`** (the script's default is `OnPbm`), so read the value the discovery file shows for that model, set `hardware.bios.TpmSecurity` to it (below) and do not treat `On` as a deviation.
 
 ### Adjusting the baseline per deployment: `hardware.bios`
 
@@ -103,7 +109,7 @@ The values you set there are the intended state; treat them as intended when you
 | Boot Mode | `UEFI` | Modern boot support |
 | Secure Boot | `Enabled` | Security requirement |
 | TPM Security | `On` | BitLocker, Credential Guard |
-| System Profile | `Performance` | Maximum performance |
+| System Profile | `Performance` (the attribute value is `PerfOptimized`) | Maximum performance |
 | AC Power Recovery | `On` | Auto-restart after power loss |
 | AC Power Recovery Delay | `Random` | Staggered startup |
 
@@ -131,7 +137,7 @@ The values you set there are the intended state; treat them as intended when you
 |---------|---------------|---------|
 | Network: NIC Selection | `Dedicated` | Dedicated management port |
 | Network: Enable NIC | `Enabled` | Management connectivity |
-| IPMI Over LAN | **Not Required**² | Azure Local uses Azure Arc and Redfish; see the note below |
+| IPMI Over LAN | **Not Required**² | Azure Local uses Azure Arc and Redfish; see the note below. Not checked by the script |
 | Power: Redundancy Policy | `Input Power Redundant` | Power protection |
 | Power: Enable Hot Spare | `Disabled`¹ | Enterprise load-balanced |
 | Power: Primary PSU | `PSU1` | Primary power source |
@@ -204,20 +210,20 @@ Navigate to **iDRAC Settings** and verify:
 - [ ] Services: Redfish: `Enabled`
 - [ ] Services: NTP: Configured and synchronized
 
-Document any non-compliant settings for remediation in Task 05.
+The iDRAC rows are a manual checklist: the script does not check them. Document any non-compliant BIOS settings for remediation in Task 05, and fix the iDRAC rows in the UI.
 
 </TabItem>
 <TabItem value="orchestrated" label="Orchestrated Script">
 
 ### PowerShell
 
-> **When to use**: Run the task with the script below, from the place its help names (a management workstation, or the node itself).
+> **When to use**: Run the task with the script below from a management workstation that can reach the iDRACs.
 
 #### Script
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-04-bios-and-idrac-settings-validation/powershell/Test-BiosIdracSettings.ps1` | Validates BIOS and iDRAC settings against desired configuration baseline. |
+| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-04-bios-and-idrac-settings-validation/powershell/Test-BiosIdracSettings.ps1` | Reads the BIOS attributes of every node over Redfish and compares them with the baseline (read only). Parameters: `-InfrastructureFile` (required), `-Credential` (optional, overrides the login of `infrastructure.yml`) and `-OutputPath` (default `.\logs\bios-validation-report.json`). Exit code 0: every setting of every node is compliant. 1: a setting is not compliant or a node could not be read. 2: the file is not usable. |
 
 The BMC login comes from `hardware.bmc` (a node's `nodes[].bmc` wins) in `infrastructure.yml`. The password is a secret reference. `-Credential` overrides it. The script never prompts: without either, it stops with exit code 2.
 
@@ -236,28 +242,31 @@ Requires: PowerShell 7.
 
 ## Example Compliance Report Output
 
+The report is a JSON list with one entry per node (`Node`, `iDRACIp`, `Results`, `Pass`, `Fail`; a node that could not be read has an `Error` instead). Each result has `Setting`, `Current`, `Desired` and `Status` (`PASS` or `FAIL`). An attribute that the machine does not have shows `(not present)` and fails.
+
 ```json
-{
- "ServiceTag": "<service-tag>",
- "TotalChecks": 24,
- "PassedChecks": 20,
- "FailedChecks": 4,
- "Status": "FAIL",
- "FailedSettings": [
+[
  {
- "Setting": "PowerRedundancy",
- "Expected": "InputPowerRedundant",
- "Actual": "NoRedundancy",
- "Category": "iDRAC"
+ "Node": "<node-name>",
+ "iDRACIp": "<bmc-ip-address>",
+ "Results": [
+ {
+ "Setting": "SriovGlobalEnable",
+ "Current": "Disabled",
+ "Desired": "Enabled",
+ "Status": "FAIL"
  },
  {
- "Setting": "HotSpare",
- "Expected": "Disabled",
- "Actual": "Enabled",
- "Category": "iDRAC"
+ "Setting": "SecureBoot",
+ "Current": "Enabled",
+ "Desired": "Enabled",
+ "Status": "PASS"
  }
- ]
-}
+ ],
+ "Pass": 6,
+ "Fail": 1
+ }
+]
 ```
 
 ---
@@ -266,7 +275,7 @@ Requires: PowerShell 7.
 
 - [ ] BIOS settings validated for all nodes
 - [ ] iDRAC settings validated for all nodes
-- [ ] Compliance report generated with per-node PASS/FAIL status
+- [ ] Compliance report generated with per-node PASS/FAIL status (`.\logs\bios-validation-report.json` by default)
 - [ ] Non-compliant settings identified and documented
 - [ ] All nodes PASS — OR — remediation list created for Task 05
 
@@ -276,10 +285,11 @@ Requires: PowerShell 7.
 
 | Issue | Cause | Resolution |
 |-------|-------|------------|
-| Inventory JSON not found | Task 02 not complete | Run Task 02 hardware discovery first |
-| Null/empty BIOS values | Dell factory defaults not yet applied | Expected — Task 05 remediation will configure |
-| Power settings show FAIL | Not configured from factory | Expected — Task 05 will apply correct settings |
-| Platform not detected | Missing model info in JSON | Verify Task 02 collected full inventory |
+| `Cannot read the infrastructure file` (exit 2) or `No nodes found` | `infrastructure.yml` is missing, unreadable or has no `nodes[]` | Check `-InfrastructureFile`; run Task 02 and its write-back first |
+| `No BMC IP — skipping` | `nodes[].bmc.ip_address` is empty for that node | Add it (Task 01 and Task 02) |
+| `(not present)` as the current value | The attribute name does not exist in this machine's BIOS registry | Check the name in the iDRAC, or override it with `hardware.bios` / `nodes[].bios` |
+| `TpmSecurity` fails with `On` | 16G machines report `On`, not `OnPbm` | Set `hardware.bios.TpmSecurity: "On"` |
+| The node shows an `Error` | The BMC login or connection failed | Check the Az PowerShell sign-in, `-Credential` and port 443 |
 | iDRAC unreachable (UI only) | Network connectivity | Verify iDRAC IP assignment from Task 01 |
 
 ---
