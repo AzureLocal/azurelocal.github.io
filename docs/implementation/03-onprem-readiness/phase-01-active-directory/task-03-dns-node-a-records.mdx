@@ -50,7 +50,7 @@ Pre-create forward lookup A records for each Azure Local node hostname before de
 
 ### Which DNS records are required
 
-Microsoft Learn 2610 ([Custom Active Directory configuration](https://learn.microsoft.com/en-us/azure/azure-local/plan/configure-custom-settings-active-directory?view=azloc-2611#required-dns-records)) says: if your DNS server doesn't support secure dynamic updates, you must create the required DNS records before you deploy.
+Microsoft Learn 2611 ([Custom Active Directory configuration](https://learn.microsoft.com/en-us/azure/azure-local/plan/configure-custom-settings-active-directory?view=azloc-2611#required-dns-records)) says: if your DNS server doesn't support secure dynamic updates, you must create the required DNS records before you deploy.
 
 From Azure Local 2611 the deployment validation reports actionable cluster name object (CNO) IP-mapping and cluster DNS posture conditions as **warnings**, where earlier releases showed them as informational messages ([Known issues 2611, fixed issues](https://learn.microsoft.com/en-us/azure/azure-local/known-issues?view=azloc-2611#fixed-issues)). Review and resolve any such warning before you deploy.
 
@@ -78,6 +78,24 @@ The active directory information in these documents should have been decided in 
 
 The values for this task come from `infrastructure.yml` (schema 5). Every key, with its type, default and example, is in the [variables reference](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/config/variables/docs/VARIABLES.md).
 
+| Value | Key |
+|---|---|
+| DNS zone (the Active Directory domain) | `identity.active_directory.domain_fqdn` |
+| Node name (the host name of each A record) | `nodes[].name` |
+| Node management address | `nodes[].management.ip_address` |
+| Cluster name (the CNO record, needed only when dynamic updates are off) | `cluster.name` |
+
+The cluster and Cluster-Aware Updating addresses are not node keys. Take them from your IP plan.
+
+## Find the zone's primary server
+
+Create the records on a DNS server that holds a writable copy of the zone. A domain controller that does not hold the zone cannot add records to it, and the DNS cmdlets fail there. Find the zone's primary (SOA) server first, then use it as the `-ComputerName` value of the cmdlets below:
+
+```powershell
+$ZoneName = (Get-ADDomain).DNSRoot
+(Resolve-DnsName -Name $ZoneName -Type SOA).PrimaryServer
+```
+
 ---
 
 ## DNS Record Creation
@@ -102,7 +120,7 @@ Pre-create forward lookup A records for each Azure Local node hostname. Create t
 
 ### PowerShell
 
-> **No script creates the records.** The task folder holds only a `.gitkeep` file that keeps the folder in the repository; the placeholder script it held earlier is removed. Create the records with the DNS Manager steps in the other tab, or with your own DNS process.
+> **No script creates the records.** The task folder holds only a `.gitkeep` file that keeps the folder in the repository; the placeholder script it held earlier is removed. Create the records with the DNS Manager steps in the other tab, or with your own DNS process. If you create them with PowerShell, use `Add-DnsServerResourceRecordA -ComputerName <primary server>` against the zone's primary server (see [Find the zone's primary server](#find-the-zones-primary-server)).
 
 The earlier `Set-DnsForwarding.ps1` is removed. It made conditional forwarders to 168.63.129.16, an address an on-premises DNS server cannot reach. Learn names host records for the machines, the cluster and its client access point instead.
 
@@ -117,14 +135,27 @@ The [pre-cluster verification](../../../automation/03-automation-guides/arm-vali
 
 ## Verification
 
+Read the node names from the file, so the check always matches your plan (needs the `powershell-yaml` module):
+
 ```powershell
-$ZoneName = (Get-ADDomain).DNSRoot
-'hcinode01','hcinode02','hcinode03','hcinode04' | ForEach-Object { Resolve-DnsName "$_.${ZoneName}" -ErrorAction SilentlyContinue | Select Name,IPAddress }
+$cfg = Get-Content ./infrastructure.yml -Raw | ConvertFrom-Yaml
+$ZoneName = $cfg.identity.active_directory.domain_fqdn
+foreach ($node in $cfg.nodes) {
+    $found = Resolve-DnsName "$($node.name).$ZoneName" -Type A -ErrorAction SilentlyContinue
+    [pscustomobject]@{
+        Name     = $node.name
+        Expected = $node.management.ip_address
+        Resolved = $found.IPAddress -join ','
+        Match    = $found.IPAddress -contains $node.management.ip_address
+    }
+}
 ```
+
+Every row must show `Match` as `True`.
 
 ## Non-dynamic DNS: CNO and VCO records
 
-Required only if your DNS server does not support secure dynamic updates (Learn 2610). Create a Host A record for the cluster CNO and one for the cluster VCO in addition to the node records. The names and IP addresses come from your deployment plan; the values below are placeholders.
+Required only if your DNS server does not support secure dynamic updates (Learn 2611). Create a Host A record for the cluster CNO and one for the cluster VCO in addition to the node records. The names and IP addresses come from your deployment plan; the values below are placeholders.
 
 ```powershell
 #Requires -Version 7.0
@@ -148,7 +179,7 @@ Learn also notes for environments where secure dynamic updates are not possible 
 
 ## Disjoint namespace
 
-A disjoint namespace exists when the primary DNS suffix of a domain member does not match the DNS name of its Active Directory domain (for example, a computer named with `corp.contoso.com` that is a member of `na.corp.contoso.com`). Before deploying, per Learn 2610:
+A disjoint namespace exists when the primary DNS suffix of a domain member does not match the DNS name of its Active Directory domain (for example, a computer named with `corp.contoso.com` that is a member of `na.corp.contoso.com`). Before deploying, per Learn 2611:
 
 1. Append the DNS suffix to the management adapter of every node. The suffix must match the Active Directory domain name.
 2. Verify that you can resolve the hostname to the Active Directory FQDN.
