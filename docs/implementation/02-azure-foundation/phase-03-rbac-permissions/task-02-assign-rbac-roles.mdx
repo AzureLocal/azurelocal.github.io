@@ -8,8 +8,8 @@ scope: "RBAC role assignment for Azure Local deployment identities"
 purpose: "Assign the required roles to the deploying user or group and the automation identity at the cluster resource group"
 author: "Azure Local Cloud"
 created: 2026-01-15
-updated: 2026-11-15
-version: "2.0.0"
+updated: 2026-12-12
+version: "2.1.0"
 tags:
  - azure-local
  - phase-03
@@ -223,7 +223,36 @@ The automation identity ([Task 01](./task-01-create-azure-local-deployment-spn.m
 2. Select the role, then **Members** → **Managed identity** → **+ Select members** → **User-assigned managed identity** → pick the automation identity
 3. **Review + assign**
 
-The group scripts do not assign roles to a managed identity. Use the portal, or the Terraform route, which reads `azure.automation_identity.resource_group_roles[]`.
+The group scripts do not assign roles to a managed identity. Use the portal, `Set-DeploymentRoleAssignments.ps1` (Section 3, `-PrincipalType ServicePrincipal` with the identity's principal id), or the Terraform route, which reads `azure.automation_identity.resource_group_roles[]`.
+
+## Section 3: Roles for a named service principal or user (script)
+
+`Set-DeploymentRoleAssignments.ps1` assigns a documented role set to one principal, by object id or name, and passes the principal type (`User`, `Group` or `ServicePrincipal`) on every assignment. It is idempotent, supports `-WhatIf`, and can pre-create the assignments before a deployment.
+
+:::warning Who can run it
+The identity that **runs** the script needs Role Based Access Control Administrator or User Access Administrator (or Owner) at the scope. The roles it assigns do not carry `Microsoft.Authorization/roleAssignments/write`, so the deploying identity cannot assign them to itself. Entra directory work (creating the app registration, the Azure Local resource provider service principal) is separate and is not covered by resource group roles; Task 01 reports it.
+:::
+
+| `-RoleSet` | Scope | Roles (source) |
+|---|---|---|
+| `Deployment` | Cluster resource group | Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, Storage Account Contributor (Learn: Assign required permissions for Azure Local deployment) |
+| `DeploymentSubscription` | Subscription | Contributor, User Access Administrator (Learn: Review deployment prerequisites; the ARM template creates and assigns the resource permissions itself, so the deployer needs role assignment rights) |
+| `ArcRegistration` | Cluster resource group | Azure Connected Machine Onboarding, Azure Connected Machine Resource Administrator (Learn, Arc registration; not needed by the deployment identity under simplified provisioning) |
+| `ArbDeployment` | Subscription | Contributor, Reader, Azure Connected Machine Onboarding, Azure Connected Machine Resource Administrator, Key Vault Secrets Officer, User Access Administrator (Azure Verified Module Microsoft.AzureStackHCI/clusters, for the Arc Resource Bridge deployment service principal) |
+| `HciResourceProvider` | Cluster resource group | Azure Connected Machine Resource Manager (same module; the principal is looked up by the Azure Local resource provider application id) |
+
+`azure.role_sets.<set>` in `infrastructure.yml` replaces a list; list only what the identity needs. The principal comes from `azure.automation_identity.object_id` (Deployment sets) or `azure.arc_registration_identity.object_id` and `principal_type` (ArcRegistration), or from `-PrincipalObjectId` / `-PrincipalName` with `-PrincipalType`.
+
+```powershell
+./Set-DeploymentRoleAssignments.ps1 -InfrastructureFile ./infrastructure.yml -RoleSet Deployment -WhatIf
+./Set-DeploymentRoleAssignments.ps1 -InfrastructureFile ./infrastructure.yml -RoleSet Deployment
+```
+
+If the pre-cluster verification reports a missing role (AZ-005, AZ-007, AZ-008), this is the step to run.
+
+:::info Known issue: "Role assignment already exists"
+An earlier portal deployment attempt on the same resource group can leave an `Azure Stack HCI Device Management Role` assignment. The ARM deployment then fails with `Role assignment already exists` (`AzureStackHCIDeviceManagementRole-RoleAssignment`). The script lists such assignments and reports an equivalent existing assignment as already held instead of failing. Workaround: delete the existing assignment on the resource group, then deploy again.
+:::
 
 ---
 
@@ -261,5 +290,6 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.1.0 | 2026-12-12 | Azure Local Cloud | Section 3: assign a role set to a named service principal or user with a script, who can run it, the Learn and Azure Verified Module role sources, the Device Management known issue (DC-147) |
 | 2.0.0 | 2026-11-15 | Azure Local Cloud | Corrections: names from the toolkit template, scopes, keys and the Learn-based steps |
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |

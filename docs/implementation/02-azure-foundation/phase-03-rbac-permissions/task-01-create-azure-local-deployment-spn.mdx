@@ -8,8 +8,8 @@ scope: "Managed identity creation for Azure Local deployment automation"
 purpose: "Create a user-assigned managed identity for the deployment automation"
 author: "Azure Local Cloud"
 created: 2026-01-15
-updated: 2026-11-15
-version: "2.0.0"
+updated: 2026-12-12
+version: "2.1.0"
 tags:
  - azure-local
  - phase-03
@@ -44,7 +44,52 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-Create the **automation identity**: a user-assigned managed identity (`azure.automation_identity`) that runs the ARM template deployment and the toolkit scripts. It has no password and no client secret, so there is nothing to rotate or store in Key Vault.
+This task creates the identity that deploys and automates. Read "Which identity deploys Azure Local" first. The rest of the page is the managed identity route (Route B). Create the **automation identity**: a user-assigned managed identity (`azure.automation_identity`) that runs the ARM template deployment and the toolkit scripts. It has no password and no client secret, so there is nothing to rotate or store in Key Vault.
+
+## Which identity deploys Azure Local
+
+Azure Local deployment runs as a **user or a service principal**; there is no managed identity mode for the deployment identity itself (Learn: Assign required permissions for Azure Local deployment). The registration script `Invoke-AzStackHciArcInitialization` accepts an access token (`-ArmAccessToken`) from any identity that holds the roles. Choose in this order (Cloud Adoption Framework, application access; Well-Architected SE:05; MCSB IM-3):
+
+| Order | Identity | Use it when |
+|---|---|---|
+| 1 | The signed-in deploying user or group | A person deploys from a workstation (Task 02, Section 1). |
+| 2 | A service principal with a **federated credential** (OpenID Connect) | A pipeline deploys. No secret exists. Scope the credential to one repository and one branch or environment. |
+| 3 | A service principal with a **certificate** kept in the platform Key Vault | The pipeline cannot use OIDC. Key Vault alone does not solve bootstrap: the machine that signs in still needs a safe way to get the private key. |
+| never | A service principal with a **client secret** | The script refuses it. |
+
+Keep separate identities for the Arc registration (`azure.arc_registration_identity`) and for the Phase 06 post-deployment work, give each the narrowest scope, and never share an identity across environments. A user-assigned managed identity (below) is still useful for automation that runs on Azure compute, such as the management VM, but it is not the deployment identity.
+
+### Route A: the deployment service principal (script)
+
+`New-AzureLocalDeploymentServicePrincipal.ps1` creates the app registration named in `azure.automation_identity.name` (set `type: service_principal`), its service principal and one credential, and never a secret. It is idempotent and supports `-WhatIf`.
+
+Before it writes, it reads (read only) and reports two things Azure RBAC does not cover: whether the signed-in caller can create app registrations (the tenant setting, or Application Developer, Application Administrator, Cloud Application Administrator or Global Administrator), and whether the Azure Local resource provider service principal exists in the tenant. An answer it cannot read is reported as Unknown, not assumed. `-PrecheckOnly` stops after that report.
+
+```powershell
+Connect-AzAccount -Tenant <tenant-id>
+./New-AzureLocalDeploymentServicePrincipal.ps1 -InfrastructureFile ./infrastructure.yml -PrecheckOnly
+```
+
+Federated credential. Issuer, subject and audience must match, character for character, what the pipeline's token carries. The subject of a GitHub branch and of a GitHub environment differ, and one credential matches one subject.
+
+| Platform | Issuer | Subject | Audience |
+|---|---|---|---|
+| GitHub Actions, branch | `https://token.actions.githubusercontent.com` | `repo:<owner>/<repo>:ref:refs/heads/<branch>` | `api://AzureADTokenExchange` |
+| GitHub Actions, environment | `https://token.actions.githubusercontent.com` | `repo:<owner>/<repo>:environment:<environment>` | `api://AzureADTokenExchange` |
+| GitLab (external issuer in Entra) | `https://<your GitLab host>` | `project_path:<group>/<project>:ref_type:branch:ref:<branch>` | the `aud` your job's `id_tokens` block sets |
+
+```powershell
+./New-AzureLocalDeploymentServicePrincipal.ps1 -InfrastructureFile ./infrastructure.yml -CredentialType FederatedCredential `
+    -FederatedIssuer <issuer> -FederatedSubject <subject> -FederatedAudience <audience> -FederatedCredentialName <name> -WhatIf
+```
+
+Or keep them in `azure.automation_identity.federated_credential` (`name`, `issuer`, `subject`, `audience`).
+
+Certificate (fallback). `-CredentialType Certificate` creates a short-lived self-signed certificate in the vault named by `azure.automation_identity.certificate` (`key_vault`, `name`, `validity_months`) and registers only its public part on the app registration. The private key stays in the vault. Decide before you choose this route how the signing machine obtains it (for example an exportable PFX it may read once and import as non-exportable into its certificate store, with Key Vault Secrets User on the certificate), then record the thumbprint in `azure.automation_identity.certificate_thumbprint`.
+
+The script reports the client id and the principal's object id. Record them in `azure.automation_identity.client_id` and `azure.automation_identity.object_id`. Roles are assigned in [Task 02](./task-02-assign-rbac-roles.mdx), Section 3.
+
+### Route B: a user-assigned managed identity (automation on Azure compute)
 
 :::info Why not a service principal
 Since release 12.2512 an Azure Local deployment runs as a system-assigned managed identity that Azure Local creates, and Learn names only the deploying user for the role assignments. The earlier deployment service principal (`sp-azurelocal-deploy` with a client secret in Key Vault) is no longer used by this guide, and the toolkit script stops with exit code 2 when `azure.automation_identity.type` is `service_principal`. If a pipeline needs an app registration, the CI/CD bootstrap creates it.
@@ -204,5 +249,6 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
+| 2.1.0 | 2026-12-12 | Azure Local Cloud | Which identity deploys (user or service principal, no managed identity mode for the deployment itself), the service principal script with a federated credential or a certificate, the directory precheck (DC-146) |
 | 2.0.0 | 2026-11-15 | Azure Local Cloud | Corrections: names from the toolkit template, scopes, keys and the Learn-based steps |
 | 1.0.0 | 2025-03-25 | Azure Local Cloud | Initial release |
