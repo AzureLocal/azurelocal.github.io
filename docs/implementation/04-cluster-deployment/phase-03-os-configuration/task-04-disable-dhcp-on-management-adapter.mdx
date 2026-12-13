@@ -385,6 +385,25 @@ See [how the run works](../../../automation/03-automation-guides/os-configuratio
 
 ---
 
+## Unused ports: DHCP off and no link-local address
+
+Turning DHCP off on a port does not stop Windows from giving it an automatic private (link-local, `169.254.x.x`) address when nothing answers; that autoconfiguration is separate and is on by default (Learn, *How to use automatic TCP/IP addressing without a DHCP server*). A node that holds such an address on an unused port can pick it when it connects to its own name, and the Remote Management check of the cluster deployment then fails.
+
+- Disable DHCP on every physical adapter except the **BMC USB adapter** (the Remote NDIS adapter with a `169.254.x.x` address). That adapter keeps DHCP on and stays enabled: the SBE health checks need it. The hidden Failover Cluster virtual adapter is normal.
+- To stop the link-local address, set the `IPAutoconfigurationEnabled` DWORD to `0` under `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\<adapter GUID>` for each of those adapters (the registry value Learn describes), or leave the port disabled as [Task 09](./task-09-disable-unused-network-adapters.mdx) does.
+- Make sure the WinRM listener accepts every address, see [Task 01](./task-01-enable-winrm-for-remote-management.mdx#the-listener-must-accept-every-address-on-the-node).
+
+The toolkit OS configuration does not yet set these two for you; do them by hand or confirm them with the check below until it does.
+
+```powershell
+# Adapters that still hold a link-local address, other than the BMC USB adapter
+Get-NetIPAddress -AddressFamily IPv4 |
+    Where-Object { $_.IPAddress -like '169.254.*' } |
+    ForEach-Object { $a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex; [pscustomobject]@{ Adapter = $a.Name; Description = $a.InterfaceDescription; Address = $_.IPAddress } }
+```
+
+Only the BMC USB adapter should be listed.
+
 ## Validation
 
 Verify DHCP is disabled on all physical adapters across all nodes:

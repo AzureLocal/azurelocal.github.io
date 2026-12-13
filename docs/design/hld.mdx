@@ -1,27 +1,113 @@
 ---
 title: High-Level Design (HLD)
-description: High-level architecture design for Azure Local deployments.
+description: "Technology-level architecture of an Azure Local deployment built with this guide: the solution, its components, the Azure management plane, connectivity, identity, storage, operations and the design decisions to make."
 sidebar_position: 1
 ---
 
 # High-Level Design (HLD)
 
-:::info Placeholder
-This document is under development. The High-Level Design will cover the overall architecture, network topology, and Azure management infrastructure for Azure Local deployments.
-:::
+This document describes **what** an Azure Local deployment built with this guide consists of, how the parts relate, and which design decisions you make before you build. It stays at the architecture level. The values (addresses, VLANs, names, sizes) belong in the [Low-Level Design (LLD)](./lld.mdx) and, for your own environment, in `infrastructure.yml`.
 
-## Scope
+The examples use the fictional company Infinite Improbability Corp (IIC) and documentation address ranges. Nothing here describes a real site.
 
-The HLD will include:
+## 1. Executive summary
 
-- **Azure Management Architecture** — Management groups, subscriptions, and resource group hierarchy
-- **Network Topology** — Hub-spoke or flat network design, VPN/ExpressRoute connectivity
-- **On-Premises Architecture** — Physical rack layout, node configuration, and storage topology (Storage Spaces Direct, hybrid S2D plus SAN, or disaggregated SAN over Fibre Channel or iSCSI; see [Storage Architecture Planning](../planning/07-storage-planning.mdx))
-- **Identity & Security** — Entra ID integration, RBAC model, conditional access policies, and the cluster identity model (Active Directory or local identity with Azure Key Vault)
-- **Monitoring & Operations** — Log Analytics, Azure Monitor, and alerting strategy
+Azure Local is Microsoft's distributed infrastructure solution that extends Azure capabilities to customer-owned environments, using Azure Arc as the unifying control plane (Microsoft Learn, *What is Azure Local?*). It runs virtual machines and containers on hardware you own, in places where compute has to stay local: low latency, continuity through network outages, or sovereignty and regulatory limits.
 
-## Related Resources
+This reference solution turns that product into a repeatable build. It rests on four principles:
 
-- [Planning & Discovery](../planning/)
+- **One source of truth.** Every value the build needs lives in one file per environment, `infrastructure.yml`, checked against a published schema. Scripts, pipelines and documentation read it; nobody retypes values.
+- **Plan, then build.** Planning (naming, discovery, site assessment, storage, connectivity) is finished and written into the file before any hardware is touched.
+- **Cloud-native operations.** The cluster is deployed from and managed through Azure (Azure Resource Manager, Azure Arc, Azure Monitor, Azure Update Manager). Local tools exist for the steps that cannot be done from Azure.
+- **Vendor-neutral by design.** The guide describes the Azure Local requirements and gives vendor-specific steps (for example for the baseboard management controller (BMC), switches and firewalls) as options.
+
+## 2. Solution overview
+
+The solution has three layers that depend on each other:
+
+| Layer | What it is | Where it lives |
+|---|---|---|
+| On-premises cluster | The Azure Local instance: two or more machines, local storage, host networking | Your site |
+| Azure management plane | The Azure subscription, resource groups, Azure Arc, Azure Local resources, monitoring, policy, updates | Azure |
+| Operational tooling | The scripts, pipelines and tools that build and operate the first two layers from `infrastructure.yml` | Management host, pipeline runners |
+
+What the solution delivers end to end: a deployed and verified Azure Local instance, managed from Azure; its landing zone in Azure; monitoring, update and backup integration; and the documentation and evidence that go with it.
+
+## 3. Architecture
+
+![Azure Local reference architecture. On premises, an Azure Local instance of two or more machines with local storage and host networking sits behind the site firewall and top-of-rack switches, with a BMC network for out-of-band management. In Azure, the Azure Arc control plane, the Azure Local resources (instance, resource bridge, custom location), Azure Monitor, Azure Update Manager and Key Vault sit in the landing zone subscription. Operators and automation reach the cluster through the Azure portal, Azure CLI, PowerShell and pipelines. The cluster reaches Azure outbound over the internet, a proxy, an Arc gateway or a private path.](/img/design/hld-architecture.png)
+
+Source: [`hld-architecture.drawio`](https://github.com/AzureLocal/azurelocal.github.io/blob/main/docs/assets/diagrams/hld-architecture.drawio).
+
+**On-premises zone.** The Azure Local instance (compute, storage, host networking), top-of-rack switches, the site firewall and the BMC network.
+
+**Azure zone.** The Arc control plane and the Azure Local resources it creates for the instance, plus the Azure services you attach to it (Azure Monitor, Update Manager, Defender for Cloud, Backup, Key Vault).
+
+**Management plane.** Operators use the Azure portal, Azure CLI, PowerShell and ARM templates; automation uses pipelines (see [Automation](../automation/)). Both reach the cluster through Azure, not through inbound connections to the site.
+
+**Connectivity.** The cluster connects **outbound** to Azure. Azure Local needs outbound access only; a site-to-site VPN, ExpressRoute and similar links are optional and only needed when management systems you run in Azure must reach the site. The outbound path is a design decision, see section 6.
+
+**Optional zones.** Azure Kubernetes Service enabled by Azure Arc, Azure Virtual Desktop and file services for profiles run on the cluster. See [Azure services on Azure Local](../azure-services/).
+
+## 4. Components
+
+| Component | What it does | Azure resource or tool |
+|---|---|---|
+| Compute | Hyper-V virtual machines and containers on the cluster | Azure Local instance |
+| Storage | Local drives pooled by Storage Spaces Direct, or an external SAN | Azure Local storage; [Storage planning](../planning/07-storage-planning.mdx) |
+| Host networking | Network intents (management, compute, storage), VLANs, RDMA on storage | Network ATC |
+| Arc resource bridge | An appliance virtual machine that projects local resources into Azure | `*-arcbridge` resource (Learn, *What is Azure Local VM management?*) |
+| Custom location | The cluster as a deployment target in Azure; one per instance | Custom location resource |
+| Identity | Active Directory, or local identity with Key Vault | [Planning](../planning/) and Part 3 of the guide |
+| Monitoring | Insights, Log Analytics, Azure Monitor Agent, alerts | Azure Monitor |
+| Updates | Solution updates and hardware (SBE) updates | Azure Update Manager |
+| Security | Security baseline, Defender for Cloud, policy | Defender for Cloud, Azure Policy |
+| Backup and recovery | Azure Backup, Site Recovery, DR procedures | Backup and Site Recovery vaults |
+| Tooling | Discovery, provisioning, configuration, deployment, monitoring of runs | Toolkit, ZTP, Sonar, Beacon |
+
+The Arc resource bridge and the custom location are created automatically when you deploy Azure Local (Learn, *What is Azure Local VM management?*).
+
+## 5. Deployment flow
+
+The guide builds the solution in eight parts. Each part has an exit gate the next one depends on:
+
+1. **CI/CD infrastructure** (optional): pipelines and runners, only if you automate.
+2. **Azure foundation**: management groups, subscriptions, resource groups, resource providers, access, optional hub networking.
+3. **On-premises readiness**: Active Directory, hardware inspection, network, firewall.
+4. **Cluster deployment**: hardware provisioning, OS installation, OS configuration, Arc registration, cluster deployment, post-deployment.
+5. **Operational foundations**: SDN, monitoring, backup, security, licensing.
+6. **Testing and validation.**
+7. **Validation and handover.**
+8. **Day 2 operations**: updates, maintenance, observability.
+
+Planning and design come first and are covered by the [Planning](../planning/) section.
+
+## 6. Design decisions
+
+Each decision is made once, in planning, and recorded in `infrastructure.yml`. The LLD holds the chosen values.
+
+| Decision | Options | Where to decide |
+|---|---|---|
+| Identity | Active Directory, or local identity with Key Vault | [Discovery checklist](../planning/02-discovery-checklist.mdx) |
+| Storage | Storage Spaces Direct, hybrid with SAN, or disaggregated SAN over Fibre Channel or iSCSI | [Storage planning](../planning/07-storage-planning.mdx) |
+| Outbound connectivity | Direct, proxy, Arc gateway, proxy plus Arc gateway, or private path | [Outbound connectivity](../planning/12-outbound-connectivity-and-firewall.mdx) |
+| Landing zone | Existing landing zone, single subscription, or full landing zone | [Landing zone strategy](../planning/06-landing-zone-strategy.mdx) |
+| Cluster pattern | Standard, or rack-aware | [Rack-aware clustering](../planning/09-rack-aware-clustering.mdx) |
+| Release | The Azure Local release train and the support window | [Release and support lifecycle](../planning/08-release-and-support-lifecycle.mdx) |
+| Install route | Manual ISO, simplified provisioning from the portal, or automated provisioning | Part 4 of the guide |
+| Connected or disconnected | Connected to Azure, or disconnected operations | [Disconnected operations](../disconnected-operations/) |
+
+## 7. Security and identity
+
+The identity model decides who can deploy and operate, and what the automation signs in as. Access to Azure is granted with Azure role-based access control at the narrowest scope that works (the cluster resource group for deployment). Secrets are not stored in `infrastructure.yml`; the file holds Key Vault references. The cluster itself applies the Azure Local security baseline during deployment and keeps it with drift control. See [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features).
+
+## 8. Operations model
+
+After handover, the cluster is run from Azure: Azure Monitor and Insights for health, solution updates through Azure Update Manager (the only supported way to apply them is the Azure portal or PowerShell; Learn, *Use Azure Update Manager to update Azure Local*), backup through Azure Backup, and policy through Azure Policy. The Day 2 part of the guide has the procedures. Updates are tied to the release train and the hardware vendor's Solution Builder Extension (SBE), which you download before you start.
+
+## Related resources
+
+- [Planning and discovery](../planning/)
 - [Low-Level Design (LLD)](./lld.mdx)
-- [Implementation Runbook](../)
+- [Implementation guide](../implementation/)
+- [Automation guide](../automation/)

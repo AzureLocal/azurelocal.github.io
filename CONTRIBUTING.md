@@ -7,6 +7,7 @@ Thank you for your interest in contributing to the Azure Local documentation sit
 - Read the [README](README.md) for an overview of the project
 - This is the [azurelocal.cloud](https://azurelocal.cloud) community portal built with Docusaurus
 - Check open issues and pull requests to avoid duplicate work
+- Use Node.js and npm; the site is built with Docusaurus, not MkDocs, so there is nothing else to install to preview documentation changes
 
 ## How to Contribute
 
@@ -84,6 +85,17 @@ This project follows the **org-wide AzureLocal standards** documented at [azurel
 - [Naming Conventions](https://azurelocal.cloud/standards/documentation/naming-conventions) — Files, variables, resources
 - [Fictional Company Policy](https://azurelocal.cloud/standards/fictional-company-policy) — Use IIC, never Contoso
 
+## Review Process
+
+- A maintainer reviews every pull request; `.github/CODEOWNERS` names the owners.
+- The build must pass (`npm run build`) with no broken links, and Vale findings on changed pages are fixed.
+- Facts about Azure Local are checked against Microsoft Learn. Examples use the fictional company IIC and documentation address ranges; never real names, IDs, addresses or secrets.
+- Diagrams are draw.io: commit the `.drawio` source with the exported `.png`.
+
+## Other Repositories
+
+Each solution repository has its own contributing guide that follows this one: see the repositories listed on [azurelocal.cloud](https://azurelocal.cloud). Commit messages follow the Conventional Commits format above, which release-please reads to build the changelog.
+
 ## Code of Conduct
 
-Be respectful and constructive. Keep discussions on-topic and collaborative.
+This project follows the [Code of Conduct](CODE_OF_CONDUCT.md) (Contributor Covenant 2.1).
