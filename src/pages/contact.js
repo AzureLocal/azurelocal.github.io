@@ -127,7 +127,7 @@ export default function Contact() {
           <p>
             Want to fix an error, improve a guide, or add a new section?
             Contributions via Pull Request are welcome. See the{' '}
-            <a href="/docs/contributing">Contributing guide</a> for standards,
+            <a href="https://github.com/AzureLocal/azurelocal.github.io/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing guide</a> for standards,
             branching conventions, and review process.
           </p>
         </div>

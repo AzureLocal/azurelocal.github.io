@@ -34,11 +34,11 @@ const faqs = [
   },
   {
     q: 'What version of Azure Local does this documentation cover?',
-    a: 'Documentation targets the current Generally Available version of Azure Local. The site is versioned — you can switch between documentation versions using the version selector in the navigation bar. See the Changelog for release history.',
+    a: 'Documentation targets the current Generally Available version of Azure Local. The site has a single documentation version. It currently tracks release 12.2611, and the Releases and Support Lifecycle page lists the supported builds. See the repository changelog for the history of the site itself.',
   },
   {
     q: 'Where can I find deployment scripts and templates?',
-    a: 'The companion azurelocal-toolkit repository contains all PowerShell scripts, Bicep templates, and configuration files referenced in the guides. Every manual step documented here has a corresponding script in the toolkit.',
+    a: 'The companion azurelocal-toolkit repository contains all PowerShell scripts, Bicep templates, and configuration files referenced in the guides. Most manual steps documented here have a corresponding script in the toolkit.',
   },
   {
     q: 'Can I contribute to the documentation?',
@@ -54,7 +54,7 @@ const faqs = [
   },
   {
     q: 'Are there alternative deployment approaches documented?',
-    a: 'Yes. Most tasks include tabbed execution options covering Portal, Azure CLI, PowerShell, and ARM Template approaches where applicable. The CI/CD pipeline deployment path (using Terraform and Azure DevOps) is documented separately from the manual deployment path.',
+    a: 'Yes. Most tasks include tabbed execution options covering Portal, Azure CLI, PowerShell, and ARM Template approaches where applicable. The CI/CD pipeline path (GitHub Actions, GitLab CI/CD or Azure DevOps, signing in with OpenID Connect and no stored secrets) is documented in the Automation section, separately from the manual deployment path.',
   },
   {
     q: 'Where can I find training material?',

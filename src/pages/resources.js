@@ -54,7 +54,7 @@ const resources = [
   {
     category: 'Guide',
     title: 'Automation Guide',
-    desc: 'CI/CD pipeline deployment of Azure Local infrastructure using Terraform, Azure DevOps, and GitHub Actions.',
+    desc: 'CI/CD pipeline deployment of Azure Local infrastructure with GitHub Actions, GitLab CI/CD or Azure DevOps (OpenID Connect sign-in), plus Terraform, Ansible and PowerShell guides.',
     link: '/docs/automation/',
     linkLabel: 'Read the guide →',
   },
@@ -93,7 +93,7 @@ const resources = [
   {
     category: 'Tool',
     title: 'Load Testing Tools',
-    desc: 'Azure Local cluster benchmarking and load testing toolset — VMFleet, CrystalDiskMark, and network performance tests.',
+    desc: 'Azure Local cluster benchmarking and load testing toolset — VMFleet, fio, iPerf, HammerDB, and stress-ng.',
     link: 'https://github.com/AzureLocal/azurelocal-loadtools',
     linkLabel: 'View on GitHub →',
     external: true,
@@ -133,7 +133,7 @@ const resources = [
   {
     category: 'Tool',
     title: 'Beacon',
-    desc: 'Pre-deployment endpoint, network and hardware readiness validation.',
+    desc: 'Pre-deployment network, identity and Azure readiness validation (no drive checks).',
     link: 'https://azurelocal.cloud/azurelocal-beacon/',
     linkLabel: 'Open the site →',
     external: true,
@@ -349,7 +349,7 @@ export default function Resources() {
           <p>
             Want to add a tool, guide, or template to the project? Contributions
             are welcome. Start with the{' '}
-            <a href="/docs/contributing">Contributing guide</a> or open a{' '}
+            <a href="https://github.com/AzureLocal/azurelocal.github.io/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing guide</a> or open a{' '}
             <a
               href="https://github.com/AzureLocal/azurelocal.github.io/discussions"
               target="_blank"

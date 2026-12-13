@@ -36,7 +36,6 @@ SQL Managed Instance on Azure Local provides a cloud-managed database engine on-
 - Built-in high availability (Always On)
 - Azure Monitor and Grafana dashboards integration
 - Azure RBAC for instance management
-- Elastic pools for multi-database resource sharing
 - Directly connected mode (indirectly connected mode retired September 2025)
 - General Purpose and Business Critical service tiers. High availability with a contained availability group needs Business Critical
 

@@ -85,12 +85,12 @@ const microsoftLinks = [
   },
   {
     label: 'Azure Local release notes',
-    url: 'https://learn.microsoft.com/azure/azure-local/whats-new',
+    url: 'https://learn.microsoft.com/azure/azure-local/whats-new?view=azloc-2611',
     desc: 'Latest features and updates',
   },
   {
     label: 'Azure Local known issues',
-    url: 'https://learn.microsoft.com/azure/azure-local/known-issues-2505',
+    url: 'https://learn.microsoft.com/azure/azure-local/known-issues?view=azloc-2611',
     desc: 'Known issues by release',
   },
 ];

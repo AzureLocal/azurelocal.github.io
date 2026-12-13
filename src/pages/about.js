@@ -85,7 +85,7 @@ const repos = [
   },
   {
     name: 'azurelocal-beacon',
-    desc: 'Pre-deployment endpoint, network and hardware readiness validation.',
+    desc: 'Pre-deployment network, identity and Azure readiness validation (no drive checks).',
     url: 'https://github.com/AzureLocal/azurelocal-beacon',
   },
   {
@@ -223,7 +223,7 @@ export default function About() {
           <p>
             The project is published under an open-source licence. Contributions
             from the broader community are welcome — see the{' '}
-            <a href="/docs/contributing">Contributing guide</a> for details.
+            <a href="https://github.com/AzureLocal/azurelocal.github.io/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing guide</a> for details.
           </p>
           <ul>
             <li>
@@ -290,7 +290,7 @@ export default function About() {
               documenting alternatives.
             </li>
             <li>
-              <strong>Automation-first:</strong> Every manual step has a
+              <strong>Automation-first:</strong> Most manual steps have a
               scripted equivalent. Scripts live in the companion{' '}
               <a
                 href="https://github.com/AzureLocal/azurelocal-toolkit"
@@ -313,7 +313,7 @@ export default function About() {
           <p>
             Found an error? Have a better approach? Want to document a scenario
             we haven&apos;t covered yet? Contributions are welcome. Start with
-            the <a href="/docs/contributing">Contributing guide</a> or open a{' '}
+            the <a href="https://github.com/AzureLocal/azurelocal.github.io/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing guide</a> or open a{' '}
             <a
               href="https://github.com/AzureLocal/azurelocal.github.io/discussions"
               target="_blank"

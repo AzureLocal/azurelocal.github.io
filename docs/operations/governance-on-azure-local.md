@@ -20,7 +20,7 @@ Enterprises running Azure Local need the same governance controls they apply in 
 - **RBAC governance** — Enforce role-based access control boundaries for cluster administration and workload management
 - **Compliance reporting** — Automated compliance status reports against industry frameworks (CIS, NIST, ISO 27001)
 - **Resource locks** — Prevent accidental deletion of critical cluster components
-- **Defender for Cloud** — Security posture management at the free level (Foundational CSPM)
+- **Defender for Cloud** — Security posture management at the free level (Foundational CSPM). Microsoft lists Defender for Cloud on Azure Local as preview
 
 ### Architecture
 
@@ -58,9 +58,9 @@ Azure Arc
 ## Resources
 
 - **Repository**: [azurelocal-governance](https://github.com/AzureLocal/azurelocal-governance)
-- **Microsoft Docs**: [Governance overview for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/manage-arc-virtual-machines)
+- **Microsoft Docs**: [Operational security in Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/security-book/operational-security?view=azloc-2611)
 - **Azure Policy**: [Overview](https://learn.microsoft.com/en-us/azure/governance/policy/overview)
-- **Defender for Cloud**: [Arc support](https://learn.microsoft.com/en-us/azure/defender-for-cloud/defender-for-cloud-introduction)
+- **Defender for Cloud**: [Manage system security with Microsoft Defender for Cloud (preview)](https://learn.microsoft.com/en-us/azure/azure-local/manage/manage-security-with-defender-for-cloud?view=azloc-2611)
 
 :::note Work in Progress
 This page is a placeholder. Full documentation is tracked in [azurelocal-governance](https://github.com/AzureLocal/azurelocal-governance).
