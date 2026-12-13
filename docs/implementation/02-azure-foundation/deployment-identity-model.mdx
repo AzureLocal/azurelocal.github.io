@@ -1,0 +1,153 @@
+---
+title: "The Deployment Identity Model"
+sidebar_label: "Deployment Identity Model"
+sidebar_position: 0.6
+description: "One identity model for the whole deployment: which identity (user or service principal) does which phase, the roles each phase needs in one matrix, least privilege, why a managed identity is not the deployment identity, and the known issue 'Role assignment already exists'."
+category: "Reference"
+scope: "The identities that run ZTP, Arc registration, the ARM deployment, post-deployment work and updates"
+purpose: "Give one place that says who signs in, with what, and which roles that identity holds in every phase"
+author: Azure Local Cloud
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags:
+  - azure-local
+  - identity
+  - rbac
+  - service-principal
+keywords:
+  - deployment identity
+  - service principal
+  - federated credential
+  - managed identity
+  - role matrix
+  - least privilege
+  - Role assignment already exists
+status: "Active"
+---
+
+# The Deployment Identity Model
+
+> **DOCUMENT CATEGORY**: Reference
+> **SCOPE**: The identities that run ZTP, Arc registration, the ARM deployment, post-deployment work and updates
+> **PURPOSE**: One place that says who signs in, with what, and which roles that identity holds in every phase
+> **MASTER REFERENCE**: [Microsoft Learn - Assign required permissions for Azure Local deployment](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-arc-register-server-permissions?view=azloc-2611)
+
+**Status**: Active
+
+## Overview
+
+Every page that signs in to Azure in this guide points here. Read this page once, decide your identity, and the later phases need no further decision. The role sets below are the ones in the toolkit script `Set-DeploymentRoleAssignments.ps1`, checked against Microsoft Learn. Where a row comes from the toolkit or the ZTP tool and not from Learn, the table says so.
+
+The rules:
+
+1. **Two kinds of identity deploy Azure Local: a user, or a service principal.** Learn documents no other kind for registering the machines, deploying the instance or updating it.
+2. **A service principal signs in with a federated credential first, a certificate kept in Key Vault second, and never with a client secret.** The toolkit refuses to create a secret.
+3. **A managed identity is not supported as the Azure Local deployment identity.** See [Why not a managed identity](#why-not-a-managed-identity).
+4. **The identity that assigns roles is not the identity that receives them.** The roles below carry no role assignment rights, so an elevated person assigns them once (Phase 03 Task 02) and then is not needed.
+5. **Each phase gets only its own roles, at the narrowest scope that works.**
+
+## Choose the identity
+
+| Identity | Use it when | Sign in |
+|---|---|---|
+| **User** (or a member of a deploying group) | A person runs the deployment by hand | `Connect-AzAccount -Tenant <tenant-id>` or `az login --tenant <tenant-id>` |
+| **Service principal, federated credential** | A pipeline or an unattended run. No secret exists. The credential is scoped to one repository and one branch or environment | `Connect-AzAccount -ServicePrincipal -Tenant <tenant-id> -ApplicationId <client-id> -FederatedToken <token>` |
+| **Service principal, certificate in Key Vault** | The pipeline cannot use OpenID Connect. The signing machine still needs a safe way to get the private key | `Connect-AzAccount -ServicePrincipal -Tenant <tenant-id> -ApplicationId <client-id> -CertificateThumbprint <thumbprint>` |
+| **Service principal, client secret** | Never | The toolkit refuses `-CredentialType Secret` (exit code 2) |
+
+The toolkit signs in for you with `Connect-AzureSession.ps1 -InfrastructureFile ./infrastructure.yml -AsAutomationIdentity`, which reads `azure.automation_identity`. Create the service principal in [Phase 03 Task 01](./phase-03-rbac-permissions/task-01-create-azure-local-deployment-spn.mdx). The sign-in options are in [Appendix C](../appendices/appendix-c-auth-setup.mdx).
+
+## The role matrix
+
+Scopes: **RG** is the resource group that holds the machines and the cluster (`azure.resource_group`); **Provisioning RG** is the resource group ZTP provisions into; **Sub** is the subscription. The toolkit role set that assigns each row is in the last column. A role held at a broader scope counts, so you do not assign it again.
+
+| Phase | Identity | Roles | Scope | Source | Toolkit `-RoleSet` |
+|---|---|---|---|---|---|
+| **Assign roles** (once) | A person with elevated rights, never the identity that receives the roles | Role Based Access Control Administrator, User Access Administrator or Owner | RG (Sub only when the sets below name it) | Learn: Azure RBAC | none (this person runs the script) |
+| **ZTP** (simplified provisioning) | The identity that runs `Invoke-ZtpEnvironment.ps1` | Owner, or Contributor plus Role Based Access Control Administrator | Provisioning RG | Learn: Simplified machine provisioning | none |
+| | | Key Vault Secrets User (read the BMC and administrator secrets); rights to delegate on the administrator-secret vault | Each vault the run reads | ZTP tool | none |
+| | | Reader | Sub | ZTP tool (checks the `Microsoft.DeviceOnboarding/AzureLocalZTP` feature and the providers) | none |
+| **Arc registration** (manual or scripted, not needed after ZTP) | The identity whose token goes to `Invoke-AzStackHciArcInitialization -ArmAccessToken`, or who completes the device code | Azure Connected Machine Onboarding, Azure Connected Machine Resource Administrator (or Owner of the RG) | RG | Learn: Assign required permissions | `ArcRegistration` |
+| **Deployment** (portal or ARM template) | The deploying user, group or service principal | Azure Stack HCI Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets Officer, Key Vault Contributor, Storage Account Contributor | RG | Learn: Assign required permissions | `Deployment` |
+| | The same identity, ARM template only | Contributor, User Access Administrator (the template creates and assigns the resource permissions itself, so the deployer needs role assignment rights) | Sub | Toolkit, from Learn: Deploy via ARM template | `DeploymentSubscription` |
+| **Post-deployment** (Part 4 Phase 06 and later operations) | A separate identity from the one that registered the machines | Azure Stack HCI Administrator, Reader; add Azure Stack HCI VM Contributor only for VM work | RG | Learn: Azure Local RBAC roles | `Deployment` (trim the list to what the work needs) |
+| **Updates** | The deploying user or a service principal | Azure Stack HCI Administrator (or Azure Stack HCI Device Management Role), Reader | RG | Learn: Azure Update Manager for Azure Local | `Deployment` (trim) |
+
+Notes on the matrix:
+
+- **After ZTP the machines are already registered with Arc**, so the deployment identity does not need the Arc rows. Give them only to the identity that registers machines by hand.
+- **Azure Stack HCI Device Management Role is created by the deployment itself.** Do not assign it ahead of the deployment (see [the known issue](#known-issue-role-assignment-already-exists)).
+- **Key Vault roles use Azure RBAC.** If your vault still uses access policies, grant the same data-plane rights through the policy.
+- **Update the list, not the script.** `azure.role_sets.<set>` in `infrastructure.yml` replaces a role list. List only what the identity needs.
+
+### Service identities you do not sign in as
+
+These belong to Azure or to older releases. You assign roles to them, but nobody signs in as them.
+
+| Identity | Roles | Scope | When |
+|---|---|---|---|
+| The Azure Local resource provider service principal (application ID `1412d89f-b8a8-4111-b4fd-e82905cbd85d`, a different object ID in each tenant) | Azure Connected Machine Resource Manager | RG | Required by the Azure Verified Module for the cluster; toolkit `-RoleSet HciResourceProvider` |
+| The Arc Resource Bridge deployment service principal (`arbDeploymentAppID`) | Contributor, Reader, Azure Connected Machine Onboarding, Azure Connected Machine Resource Administrator, Key Vault Secrets Officer, User Access Administrator | Sub | **Azure Local 2411.3 and earlier only.** Learn creates it only for those releases and gives it a client secret; from software version 12.2512 a new deployment creates no application and the cluster uses a system-assigned managed identity that Azure Local owns. Toolkit `-RoleSet ArbDeployment`. Do not create it for a current release. |
+
+The system-assigned managed identity of the cluster is created and owned by Azure Local. It is not an identity you choose, sign in as or assign roles for.
+
+## Least privilege and separate identities
+
+- **Narrowest scope.** Assign at the resource group of the instance. Use the subscription only for the sets that name it (`DeploymentSubscription`).
+- **Separate the people and identities by phase.** Learn assumes that the person who registers the resource providers is not the person who registers the machines with Arc. Beyond that, keep a separate identity for Arc registration (`azure.arc_registration_identity`) and for the post-deployment work, because the Arc roles are not needed after registration. Remove the Arc roles when registration ends.
+- **One identity per environment.** Never share an identity across environments.
+- **No permanent elevation.** The elevated role assigner is used once. After [Phase 03 Task 02](./phase-03-rbac-permissions/task-02-assign-rbac-roles.mdx) the deployment needs no elevated admin.
+- **Group over user.** Assign the roles to a group and put the deployers in it.
+- **Short-lived credentials.** A federated credential has no secret to store or rotate. A certificate is short-lived, and its private key stays in the vault.
+
+Assign the roles with `Set-DeploymentRoleAssignments.ps1`. It is idempotent, supports `-WhatIf`, and reports a role already held at the scope or at a broader scope.
+
+```powershell
+./Set-DeploymentRoleAssignments.ps1 -InfrastructureFile ./infrastructure.yml -RoleSet Deployment -WhatIf
+./Set-DeploymentRoleAssignments.ps1 -InfrastructureFile ./infrastructure.yml -RoleSet ArcRegistration -PrincipalName <display name> -PrincipalType ServicePrincipal
+```
+
+## Why not a managed identity
+
+Microsoft Learn documents a user or a service principal for registering the machines, assigning the deployment permissions, running the ARM template and updating. It documents no managed identity route for any of them, so this guide does not support a managed identity as the Azure Local deployment identity. Two reasons keep it out of the model even where a tool can sign in with one:
+
+- **It cannot cross tenants.** A managed identity belongs to one Microsoft Entra tenant. Learn says managed identities do not support cross-directory scenarios, and that a subscription moved to another directory loses them. A management host in a tenant other than the cluster's tenant cannot use its managed identity for the cluster. The documented pattern for cross-tenant access is an application with a federated credential that trusts the managed identity, and that gives you a service principal, which is the identity this guide already uses.
+- **It signs in only from the Azure resource it is attached to.** It cannot run from a laptop or an on-premises host. If a resource has more than one user-assigned identity, Azure refuses a token request that names none (`Multiple user assigned identities exist, please specify the clientId`).
+
+The ZTP tool has a `-UseManagedIdentity` and a `-ManagedIdentityId` option for the ZTP run only, from an Azure-hosted host in the cluster's own tenant. It is a tool option, not part of this model: it does not carry on to Arc registration, the ARM deployment or updates, and a managed identity has no directory read rights by default, so set `azure.hci_resource_provider_object_id`. To keep one identity from start to finish, use a service principal for ZTP too.
+
+## Known issue: Role assignment already exists
+
+If the ARM template deployment fails with `Role assignment already exists`, an earlier deployment attempt (usually from the portal) on the same resource group already created an equivalent role assignment under another identity, and the template cannot create it again. The failed resource names the assignment: `AzureStackHCIDeviceManagementRole-RoleAssignment` means the Azure Stack HCI Device Management Role.
+
+1. Open the resource group, **Access control (IAM)**, **Role assignments**, and find the assignment that the failed resource names.
+2. Delete that assignment.
+3. Deploy the template again.
+
+A related failure, `Tenant ID, application ID, principal ID, and scope aren't allowed to be updated`, comes from role assignments left behind by a deleted earlier deployment. They show as **Identity not found** on the **Type: Unknown** tab. Delete them and deploy again. `Set-DeploymentRoleAssignments.ps1` warns about a leftover Device Management Role assignment on the scope and never removes anything. (Source: Learn, Deploy Azure Local via Azure Resource Manager deployment template, known issues.)
+
+## Where each phase uses this
+
+| Phase | Page | What it takes from here |
+|---|---|---|
+| Part 2 Phase 03 | [Create the identity](./phase-03-rbac-permissions/task-01-create-azure-local-deployment-spn.mdx), [assign the roles](./phase-03-rbac-permissions/task-02-assign-rbac-roles.mdx) | Creates the service principal and assigns the matrix rows |
+| Part 4 Phase 02 | [ZTP prerequisites](../04-cluster-deployment/phase-02-os-installation/simplified-provisioning/automation/prerequisites.mdx) | The ZTP rows |
+| Part 4 Phase 04 | [Register nodes with Arc](../04-cluster-deployment/phase-04-arc-registration/task-02-register-cluster-nodes-with-azure-arc.mdx) | The Arc registration rows |
+| Part 4 Phase 05 | [ARM template deployment](../04-cluster-deployment/phase-05-cluster-deployment/deployment-methods/s2d/active-directory/arm-template-instructions.mdx) | The deployment rows and the known issue |
+| Day 2 | [Check for updates](../08-day2-operations/task-01-check-for-updates.mdx), [start a solution update](../08-day2-operations/task-02-start-solution-update.mdx) | The updates row |
+| Any phase | [Authentication and session setup](../05-authentication.mdx) | How to sign in |
+
+## Navigation
+
+| Previous | Up | Next |
+|----------|-----|------|
+| [Management Host Requirements](./management-host-requirements.mdx) | [Part 2 — Azure Foundation](./index.mdx) | [Phase 01 — Landing Zones](./phase-01-landing-zones/index.mdx) |
+
+---
+
+## Version Control
+
+| Version | Date | Author | Changes |
+|---------|------|--------|---------|
+| 1.0.0 | 2026-12-12 | Azure Local Cloud | One deployment identity model: identity choice, combined role matrix, least privilege, managed identity position, known issue (DC-087) |

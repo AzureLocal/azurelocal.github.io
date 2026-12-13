@@ -44,7 +44,7 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-This task creates the identity that deploys and automates (`azure.automation_identity`). Read "Which identity deploys Azure Local" first, then follow one route: Route A creates a service principal (federated credential first, certificate second, never a client secret) for a pipeline or an unattended run; Route B creates a user-assigned managed identity for automation that runs on Azure compute. Neither route has a client secret, so there is nothing to rotate or store in Key Vault. If a person deploys from a workstation, skip this task and go to [Task 02](./task-02-assign-rbac-roles.mdx), Section 1.
+This task creates the identity that deploys and automates (`azure.automation_identity`). The [deployment identity model](../deployment-identity-model.mdx) is the single reference for which identity does which phase and which roles it needs; this task only creates it. Read "Which identity deploys Azure Local" first, then follow one route: Route A creates a service principal (federated credential first, certificate second, never a client secret) for a pipeline or an unattended run; Route B creates a user-assigned managed identity for Azure-side automation that is not the deployment identity (see the warning under Route B). Neither route has a client secret, so there is nothing to rotate or store in Key Vault. If a person deploys from a workstation, skip this task and go to [Task 02](./task-02-assign-rbac-roles.mdx), Section 1.
 
 ## Which identity deploys Azure Local
 
@@ -57,7 +57,7 @@ Azure Local deployment runs as a **user or a service principal**; there is no ma
 | 3 | A service principal with a **certificate** kept in the platform Key Vault | The pipeline cannot use OIDC. Key Vault alone does not solve bootstrap: the machine that signs in still needs a safe way to get the private key. |
 | never | A service principal with a **client secret** | `New-AzureLocalDeploymentServicePrincipal.ps1` refuses it: `-CredentialType Secret` is accepted only to be refused, and the script stops with exit code 2 before it reads anything. It never creates or stores a client secret. |
 
-Keep separate identities for the Arc registration (`azure.arc_registration_identity`) and for the Phase 06 post-deployment work, give each the narrowest scope, and never share an identity across environments. A user-assigned managed identity (below) is still useful for automation that runs on Azure compute, such as the management VM, but it is not the deployment identity.
+Keep separate identities for the Arc registration (`azure.arc_registration_identity`) and for the Phase 06 post-deployment work, give each the narrowest scope, and never share an identity across environments. A managed identity is not supported as the deployment identity, for Arc registration, the ARM deployment, post-deployment work or updates (see [why not a managed identity](../deployment-identity-model.mdx#why-not-a-managed-identity)). Route B (below) is only for Azure-side automation that is not the deployment identity.
 
 ### Route A: the deployment service principal (script)
 
@@ -96,11 +96,11 @@ The script reports the client id and the principal's object id. Record them in `
 ### Route B: a user-assigned managed identity (automation on Azure compute)
 
 :::info How this route relates to the deployment
-Since release 12.2512 an Azure Local deployment runs as a system-assigned managed identity that Azure Local creates, and Learn names only the deploying user (or a service principal) for the role assignments that start it. The managed identity of this route is for the automation that runs on Azure compute (the toolkit scripts, pipelines on the management VM). The script stops with exit code 2 when `azure.automation_identity.type` is `service_principal`: use Route A for that type.
+Since release 12.2512 an Azure Local deployment runs as a system-assigned managed identity that Azure Local creates, and Learn names only the deploying user (or a service principal) for the role assignments that start it. The managed identity of this route is for Azure-side automation that runs on Azure compute and is not the deployment identity. Do not use it to register machines with Arc, deploy the instance or update it. The script stops with exit code 2 when `azure.automation_identity.type` is `service_principal`: use Route A for that type.
 :::
 
 :::warning A managed identity signs in only from Azure compute
-A managed identity can obtain a token only from the Azure resource it is **attached to**: an Azure VM, an Automation account, a container app, or another Azure compute resource. It cannot be used from a laptop, an on-premises host or a host in another tenant. Attach it to the host that runs the deployment (for example the management VM of [Phase 04](../phase-04-azure-management-infrastructure/index.mdx)). From any other host, sign in as the deploying user or a member of the deploying group instead.
+A managed identity can obtain a token only from the Azure resource it is **attached to**: an Azure VM, an Automation account, a container app, or another Azure compute resource. It cannot be used from a laptop, an on-premises host or a host in another tenant, because a managed identity belongs to one Microsoft Entra tenant (Learn: managed identities do not support cross-directory scenarios). From any other host, sign in as the deploying user or the service principal of Route A.
 :::
 
 :::warning Elevated Admin Required

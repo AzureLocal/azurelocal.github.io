@@ -41,7 +41,7 @@ import TabItem from '@theme/TabItem';
 
 Before registering nodes with Azure Arc, validate three categories of prerequisites:
 
-1. **Identity & Permissions** — verify the service principal exists, has the correct RBAC roles on the Arc resource group, and that its secret is accessible in Key Vault. If deploying interactively, verify your own account permissions.
+1. **Identity & Permissions** — verify the service principal exists, has the correct RBAC roles on the Arc resource group, and that it has a federated credential or a certificate and no client secret (see the [deployment identity model](../../02-azure-foundation/deployment-identity-model.mdx)). If deploying interactively, verify your own account permissions.
 2. **Connectivity** — run the Environment Checker on each cluster node to confirm end-to-end reachability to all required Azure endpoints.
 3. **Arc onboarding** — run the Environment Checker Arc integration validator to confirm no existing Arc resource, subscription, region or limit problem will stop registration.
 
@@ -62,7 +62,7 @@ Before registering nodes with Azure Arc, validate three categories of prerequisi
 | SBE package available | The vendor's Solution Builder Extension package for your hardware and the Azure Local version is on the node (`C:\SBE`) or on the share the automation reads (`hardware.sbe.source_path`). This task does **not** check it, and registration does not need it to succeed, but the pre-cluster verification in Phase 05 blocks without it (checks SB-001 to SB-007). Check it now so an outdated image is not found out late. If the image is outdated, registration downloads updates and reboots: allow 15 to 30 minutes extra per node |
 | Internet connectivity | Nodes can reach PSGallery and Azure endpoints |
 | Azure modules | `Az.Accounts`, `Az.Resources`, `Az.KeyVault` installed on management machine |
-| Service principal | Created with App ID; secret stored in Key Vault |
+| Service principal | Created with an application ID and a federated credential or a certificate (no client secret); see the [deployment identity model](../../02-azure-foundation/deployment-identity-model.mdx) |
 | Registering user permissions | Resource group owner, or both `Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator` on the Arc resource group (Learn: *Assign required permissions for Azure Local deployment*) |
 | Domain join (optional, 2604 and later) | If the nodes were domain joined before deployment, the deployment user is in the local Administrators group of every node. If they were not, the deployment joins them to the domain, so being in a workgroup at this point is expected. Run the Environment Checker software validator with `-Exclude Test-IsNotPartofDomain` |
 | Resource providers | All 13 required resource providers registered, including `Microsoft.KeyVault` and `Microsoft.Insights` (see the [prerequisites page](../../04-prerequisites-and-assumptions.mdx)) |
@@ -86,7 +86,7 @@ Learn 2611 says the person who registers the machines must be the resource group
 :::info What Gets Checked
 1. **SPN exists** in Entra ID with the configured App ID
 2. **RBAC roles** — SPN has required permissions on the Arc resource group
-3. **Key Vault** — SPN secret is stored and accessible
+3. **Credential** — the SPN has a federated credential or a certificate, and no client secret
 4. **Arc Gateway** — Gateway resource exists and is provisioned (only when the outbound path uses an Arc gateway)
 :::
 
@@ -102,8 +102,6 @@ Connect-AzAccount -TenantId "REPLACE_TENANT_ID" -SubscriptionId "REPLACE_SUBSCRI
 
 $SpnAppId = "REPLACE_SPN_APP_ID"
 $ResourceGroup = "REPLACE_RESOURCE_GROUP"
-$VaultName = "REPLACE_VAULT_NAME"
-$SecretName = "REPLACE_SECRET_NAME"
 
 if ($SpnAppId -match '^REPLACE_') { throw 'Edit the REPLACE_ variables before running.' }
 
@@ -138,17 +136,17 @@ if ($spn) {
  }
 }
 
-# --- Check 3: Verify Key Vault has SPN secret ---
-$secret = Get-AzKeyVaultSecret -VaultName $VaultName -Name $SecretName -ErrorAction SilentlyContinue
-if ($secret -and $secret.Enabled) {
- Write-Host "[PASS] KV secret '$SecretName' accessible and enabled" -ForegroundColor Green
- if ($secret.Expires -and $secret.Expires -lt (Get-Date).AddDays(30)) {
- Write-Host "[WARN] Secret expires $($secret.Expires) — renew soon" -ForegroundColor Yellow
- }
-} elseif ($secret) {
- Write-Host "[WARN] KV secret '$SecretName' exists but is DISABLED" -ForegroundColor Yellow
+# --- Check 3: Verify the credential type (federated credential or certificate, never a secret) ---
+$app = Get-AzADApplication -ApplicationId $SpnAppId -ErrorAction SilentlyContinue
+$fed = @(Get-AzADAppFederatedCredential -ApplicationObjectId $app.Id -ErrorAction SilentlyContinue)
+$certs = @($app.KeyCredentials)
+$secrets = @($app.PasswordCredentials)
+if ($secrets.Count -gt 0) {
+ Write-Host "[FAIL] The application holds $($secrets.Count) client secret(s). Remove them." -ForegroundColor Red
+} elseif ($fed.Count -gt 0 -or $certs.Count -gt 0) {
+ Write-Host "[PASS] Credential: $($fed.Count) federated, $($certs.Count) certificate, no client secret" -ForegroundColor Green
 } else {
- Write-Host "[FAIL] KV secret '$SecretName' not found in vault '$VaultName'" -ForegroundColor Red
+ Write-Host "[FAIL] The application has no federated credential or certificate" -ForegroundColor Red
 }
 ```
 
@@ -265,7 +263,7 @@ The Environment Checker ships with Azure Local. A copy you installed from the Po
 |---|---|
 | SPN exists (Entra ID) | Found with correct App ID and Display Name |
 | RBAC role on Arc resource group | `Contributor` or `Azure Connected Machine Onboarding` |
-| Key Vault secret | Accessible and enabled (not expired) |
+| Credential | A federated credential or a certificate, and no client secret |
 | Arc Gateway | Exists in Azure, provisioning state Succeeded (skip with `-NoArcGateway`) |
 | Current user context | Authenticated to correct tenant and subscription |
 | Required roles for the registering user | Resource group owner, or both Azure Connected Machine Onboarding and Azure Connected Machine Resource Administrator on the Arc resource group |
@@ -291,8 +289,8 @@ All Environment Checker tests should show `Succeeded`:
 |---|---|
 | SPN not found | Verify `azure.automation_identity.client_id` in `infrastructure.yml` matches Entra ID app registration |
 | No RBAC role on RG | Assign both **Azure Connected Machine Onboarding** and **Azure Connected Machine Resource Administrator** on the Arc resource group (Learn requires both, or resource group owner) |
-| KV secret not accessible | Check Key Vault access policies or RBAC; verify secret name matches the `keyvault://` URI in YAML |
-| Secret expired or disabled | Rotate the SPN secret in Entra ID and update Key Vault |
+| No credential found | Add a federated credential or a certificate to the app registration (Phase 03 Task 01) |
+| Application holds a client secret | Remove it and sign in with the federated credential or the certificate |
 | DNS resolution failures | Verify DNS servers in node network config (Phase 03 Task 05) |
 | Timeout errors | Check firewall rules for node IPs |
 | Certificate errors | Add Azure endpoints to TLS inspection bypass |
