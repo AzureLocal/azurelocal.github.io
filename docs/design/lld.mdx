@@ -1,27 +1,143 @@
 ---
 title: Low-Level Design (LLD)
-description: Low-level technical design for Azure Local deployments.
+description: The technical specification of an Azure Local deployment built with this guide: environment, hardware baseline, network, storage, identity, security, monitoring and validation, with the infrastructure.yml key behind each value.
 sidebar_position: 2
 ---
 
 # Low-Level Design (LLD)
 
-:::info Placeholder
-This document is under development. The Low-Level Design will provide detailed technical specifications for each component of the Azure Local deployment.
-:::
+The LLD records **what you build**: the specific settings for each component. It extends the decisions in the [High-Level Design (HLD)](./hld.mdx). It is a specification, not a procedure; the steps are in the [Implementation guide](../implementation/).
 
-## Scope
+Every value in this document has a home in `infrastructure.yml`, the one file per environment that scripts and pipelines read. The tables below name the key. Fill in your own LLD by exporting the values from your file, not by retyping them. The examples use the fictional company Infinite Improbability Corp (IIC) and documentation address ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`); none of them is a real site. Check every value against the current [Microsoft Learn](https://learn.microsoft.com/azure/azure-local/) release before you use it.
 
-The LLD will include:
+## 1. Scope and use
 
-- **Network Design** — VLAN assignments, IP addressing, subnet allocation, firewall rules, Network ATC intent pattern (2, 4, 6 or 8 ports per node: management, compute, storage), RDMA and jumbo frames on the storage intent, and DNS (fixed after deployment)
-- **Storage Architecture** — Storage Spaces Direct configuration, volume layout, and performance tiers; SAN LUN layout, MPIO and zoning where a SAN is used
-- **Compute Design** — Node specifications, cluster configuration, and resource allocation
-- **Identity Configuration** — OU structure, service accounts, GPO assignments (Active Directory), or Key Vault and DNS zone settings (local identity)
-- **Security Baselines** — Hardening standards, encryption settings, and compliance requirements
+- **Audience.** Engineers who deploy, engineers who review the specification, and operations teams who need a reference on day 2.
+- **Relationship to the HLD.** The HLD says which options you chose (identity, storage, outbound path, landing zone). The LLD says what each option is set to.
+- **How to use it with the guide.** Complete [Planning](../planning/) first, write the answers into `infrastructure.yml`, then follow the guide. Where a table below says "your decision", it points at the planning page that makes it.
 
-## Related Resources
+## 2. Environment
+
+### 2.1 Azure environment
+
+| Attribute | Example | Key |
+|---|---|---|
+| Environment name | `iic-azl-01` | `environment.name` |
+| Tenant and subscription | Read from the file, never typed into a page | `azure.tenant_id`, `azure.subscription_id` |
+| Management group | `mg-iic` | `landing_zone.management_groups[].name` |
+| Region | One of the regions Azure Local supports | `azure.location` |
+| Resource group pattern | `rg-iic-<purpose>-<nn>` | `landing_zone.resource_groups[].name` |
+| Custom location | `cl-iic-azl-01` | `azure.custom_location` |
+| Automation identity | One identity that runs pipelines, ZTP and the ARM deployment | `azure.automation_identity` |
+
+Names follow your organisation's standard or the [naming guidance](../planning/01-naming-standards.mdx), including the limits that are hard rules. The supported Azure regions are in Learn, *System requirements for Azure Local*.
+
+### 2.2 Cluster and hardware baseline
+
+| Attribute | What to specify | Key |
+|---|---|---|
+| Instance name | Up to 15 characters, different from every machine name | `cluster.name` |
+| Machines | Count, names (up to 15 characters), same model and configuration | `nodes[].name` |
+| Hardware | A model from the [Azure Local Catalog](https://aka.ms/AzureStackHCICatalog), at the current firmware and SBE | `hardware.vendor`, `hardware.model`, `hardware.sbe` |
+| Boot media | Mirrored boot devices, separate from data drives | `hardware.boot_drives` |
+| Data drives | Count, media type and size per machine | `hardware.drives` |
+| BMC | Address or reservation, credential reference (a Key Vault reference) | `hardware.bmc`, per-machine BMC facts in `nodes[]` |
+| SBE | The vendor package for your family and version, on a share the automation can read | `hardware.sbe.*` |
+
+Machines in one instance run the same OS version and have the same network adapter configuration (Learn, *Deploy Azure Local via Azure Resource Manager deployment template*, prerequisites).
+
+## 3. Network design
+
+### 3.1 Networks
+
+| Network | Example range | Purpose | Key |
+|---|---|---|---|
+| Management | `192.0.2.0/24` | Machine management addresses, infrastructure range, DNS and domain controllers | `networking.management` |
+| BMC (out of band) | `198.51.100.0/24` | BMC addresses, reachable from the management host | `nodes[]` (BMC address) |
+| Storage (RDMA) | Network ATC default `10.71.1.0/24`, `10.71.2.0/24` | Storage traffic between machines | `networking.storage.networks[]` |
+| Workloads | `203.0.113.0/24` | Logical networks for Azure Local VMs | `networking.logical_networks[]` |
+
+The default storage VLANs and subnets Network ATC assigns are VLAN 711 on `10.71.1.x`, 712 on `10.71.2.x` and 713 on `10.71.3.x` (Learn, *Network considerations for cloud deployments of Azure Local*). Override them only for a reason, with `networking.storage.networks[]`.
+
+### 3.2 Host networking
+
+Azure Local uses Network ATC for host networking. You choose how traffic groups into intents (Learn, *Network considerations for cloud deployments of Azure Local*, decision 7):
+
+| Intent pattern | When | Key |
+|---|---|---|
+| One intent for management, compute and storage | Fewest ports; needs a physical switch for storage | `networking.intents[]` |
+| Management and compute together, storage separate | Switched or switchless storage; at least two ports per intent | `networking.intents[]` |
+| Compute and storage together, management separate | Two intents on different ports | `networking.intents[]` |
+| Fully separate intents | Most ports | `networking.intents[]` |
+
+Use the Network ATC defaults where you can; Learn recommends the default DCB values and an MTU of 9216 bytes for RDMA storage traffic, set the same on the physical switches. At least 10 Gbps interfaces are required for RDMA storage, 25 GbE or higher is recommended. Inbox drivers are not supported; install the OEM driver (Learn, *Host network requirements for Azure Local*).
+
+### 3.3 Switch ports
+
+- The management port network is delivered **untagged** to a port used for simplified provisioning, because the maintenance environment takes its address by untagged DHCP; see [Network infrastructure](../implementation/03-onprem-readiness/phase-03-network-infrastructure/).
+- Ports carry the VLANs of the intents on them as a trunk. Storage ports carry the storage VLANs. With RDMA, the switch ports need the QoS (PFC and ETS) that matches the host; take the values from `networking.intents[].overrides.qos`, or the defaults.
+- Switch configuration is vendor specific; see the vendor appendices of the guide.
+
+### 3.4 DNS, time and outbound
+
+| Item | What to specify | Key |
+|---|---|---|
+| DNS servers | The same servers on every machine; they must resolve the Active Directory domain. Fixed after deployment | `networking.management.dns_servers` |
+| Time source | Reachable from every machine | `networking.ntp_servers` |
+| Outbound path | Direct, proxy, Arc gateway, proxy plus Arc gateway, or private path | `scenario.outbound_path` |
+| Firewall allow list | The endpoints for the chosen path | [Outbound connectivity and firewall](../planning/12-outbound-connectivity-and-firewall.mdx) |
+
+## 4. Storage design
+
+| Item | S2D | SAN |
+|---|---|---|
+| Pool | One pool from the machines' data drives | None; the array provides the volumes |
+| Resiliency | Chosen per volume. Two machines: two-way mirror or nested resiliency (Learn recommends nested for production two-machine instances). Three or more: three-way mirror is recommended | Provided by the array |
+| Volumes | Cluster shared volumes sized from the workload plan | LUNs mapped to all machines, MPIO on the hosts |
+| Network | Storage intents with RDMA | Dedicated FC or IP SAN ports, not managed by Network ATC |
+| Witness | Cloud witness for a two-machine instance | Same |
+| Key | `storage.pool`, `storage.volumes[]` | `storage.san.*` |
+
+Size the pool and volumes in [Storage planning](../planning/07-storage-planning.mdx) and with the S2D Cartographer and Surveyor tools. A two-machine instance requires a cloud witness (Learn, ARM template parameters, `witnessType`); the witness storage account is `cluster.witness.storage_account`.
+
+## 5. Identity and access
+
+| Item | Active Directory | Local identity |
+|---|---|---|
+| Domain | `identity.active_directory.domain_fqdn` | Not used |
+| OU | A dedicated OU for the instance, with Group Policy inheritance blocked: `identity.active_directory.ou_path` | Not used |
+| Deployment user | The LCM user: `identity.active_directory.lcm_user` (name only, 1 to 20 characters) | Not used |
+| Machine join | Before deployment, with placement in `join_options.node_placement` | Workgroup |
+| Secrets | Key Vault references, never values | Key Vault holds the machine secrets |
+| Azure access | Roles on the cluster resource group for the deploying identity; see [Azure foundation](../implementation/02-azure-foundation/) | Same |
+
+See [Active Directory](../implementation/03-onprem-readiness/phase-01-active-directory/) for the OU and the placement of the machines' computer objects.
+
+## 6. Security baseline
+
+Azure Local applies a security baseline during deployment. The ARM template takes a `securityLevel` (default **Recommended**) and the separate settings `driftControlEnforced`, `credentialGuardEnforced` and `smbSigningEnforced` (Learn, *Deploy Azure Local via Azure Resource Manager deployment template*, parameters reference); see Learn, *Security features for Azure Local*. Changes from the defaults are decisions to record here, with the reason. Defender for Cloud, Azure Policy assignments and log retention are set in [Operational foundations](../implementation/05-operational-foundations/).
+
+## 7. Monitoring and operations
+
+| Item | What to specify | Where |
+|---|---|---|
+| Log Analytics workspace | One per environment or shared | `landing_zone.log_analytics` |
+| Agent and data collection | Azure Monitor Agent extension and a data collection rule association | [Monitoring and observability](../implementation/05-operational-foundations/phase-02-monitoring-observability/) |
+| Insights and alerts | Enabled, with an action group | Same |
+| Updates | Release train, maintenance window, SBE source | [Day 2 operations](../implementation/08-day2-operations/) |
+| Backup and recovery | Vault, policies, DR test | [Backup and DR](../implementation/05-operational-foundations/phase-03-backup-dr/) |
+
+## 8. Validation
+
+A design is verified when the checks pass:
+
+- The schema and rule validation of `infrastructure.yml` passes.
+- The Environment Checker passes for connectivity, hardware, Active Directory and network.
+- The pre-cluster verification passes and is current before Validate and Deploy.
+- After deployment, the post-deployment verification and the [testing and validation](../implementation/06-testing-validation/) pass, and the [handover](../implementation/07-validation-handover/) pack is complete.
+
+## Related resources
 
 - [High-Level Design (HLD)](./hld.mdx)
-- [Planning & Discovery](../planning/)
-- [Implementation Runbook](../)
+- [Planning and discovery](../planning/)
+- [Implementation guide](../implementation/)
