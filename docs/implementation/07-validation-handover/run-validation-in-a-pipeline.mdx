@@ -50,7 +50,7 @@ Tasks 01 to 04 of this part are four checks. Each is a script that an operator r
 
 ## Run it
 
-Run the scripts from the root of the toolkit. The machine needs PowerShell 7, the `powershell-yaml` module, the Failover Clustering PowerShell module (the RSAT feature Failover Clustering Tools) and a route to the cluster (WinRM, TCP 5985 or 5986). The scripts connect as the account that runs them, which must be an administrator of the cluster.
+Run the scripts from the root of the toolkit. The machine needs PowerShell 7, the `powershell-yaml` module and a route to the nodes (WinRM, TCP 5985 or 5986). It does not need the Failover Clustering tools or the cluster's domain: every question is asked on a node over PowerShell remoting. Each script connects as the deployment user of `infrastructure.yml`, with its secret read through the toolkit's secret resolver, or as `-Credential` when you pass one. When the file names no such user, or its secret cannot be read, the script falls back to the account that runs it. That account must be an administrator of the cluster.
 
 ```powershell
 ./scripts/deploy/07-validation-handover/task-01-cluster-health-validation/powershell/Test-AzureLocalClusterHealth.ps1 -InfrastructureFile ./infrastructure.yml -OutputFormat JSON -OutputPath ./reports/cluster-health
@@ -60,7 +60,7 @@ Run the scripts from the root of the toolkit. The machine needs PowerShell 7, th
 ```
 
 :::warning The storage load test is not read only
-`Test-StoragePerformance.ps1 -RunPerformanceTest` creates a scratch file on every cluster shared volume, writes and reads it for `-DurationSeconds` (60 by default) and removes it again. The script's own help says it generates I/O on the cluster. Add `-RunPerformanceTest` only in a maintenance window, never during an update.
+`Test-StoragePerformance.ps1 -RunPerformanceTest` creates a scratch file on every online cluster shared volume (except the infrastructure volume, `Infrastructure_1`, which it tests only when `-VolumeNames` names it), writes and reads it for `-DurationSeconds` (60 by default) and removes it again. The script's own help says it generates I/O on the cluster. Add `-RunPerformanceTest` only in a maintenance window, never during an update.
 :::
 
 | Exit code | Meaning |
@@ -129,7 +129,11 @@ On every platform, while `AZL_ENVIRONMENT_OPERATIONS` is empty, a run that asks 
 
 ### The runner
 
-The general self-hosted runner needs PowerShell 7, a route to the cluster (WinRM, TCP 5985 or 5986) and the Failover Clustering PowerShell module (RSAT Failover Clustering Tools), which the health, network and storage scripts use. That module needs a Windows runner. The scripts connect as the service account of the runner, which must be an administrator of the cluster. No pipeline passes `-Credential` or holds a password.
+The general self-hosted runner needs PowerShell 7, the `powershell-yaml` module (the pipeline installs it at the version of `AZL_POWERSHELL_YAML_VERSION`) and a route to the nodes (WinRM, TCP 5985 or 5986). The four scripts ask every question on a node over PowerShell remoting, so the runner does not need the Failover Clustering tools. The comment at the top of the toolkit's pipeline files still says it does; the scripts do not use them. No pipeline passes `-Credential` or holds a password: each script uses the deployment user of the file through the secret resolver, or falls back to the service account of the runner, which must be an administrator of the cluster.
+
+:::note Not run by the post-deployment orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` does not run these four scripts, and the `validation` pipeline does not run the orchestrator. They are separate: the orchestrator covers the post-deployment tasks of Part 4 phase 06.
+:::
 
 ---
 

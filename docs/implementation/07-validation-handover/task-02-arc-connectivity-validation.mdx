@@ -47,6 +47,8 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | Key | What the script does with it |
 |-----|------------------------------|
 | `cluster.name` | The cluster whose nodes (those that are `Up`) are asked |
+| `nodes[]` | The management addresses the script connects to |
+| `identity.active_directory` | The deployment user and its secret reference, used as the remoting account unless `-Credential` is given |
 | `azure.location` | The region of the endpoint list. The list is the one documented list of the toolkit (Learn: Firewall requirements for Azure Local); the script has no host of its own |
 
 ---
@@ -73,19 +75,26 @@ Test-NetConnection -ComputerName <endpoint host> -Port 443
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/07-validation-handover/task-02-arc-connectivity-validation/powershell/Test-ArcConnectivity.ps1` | Over PowerShell remoting, per node that is `Up`: the agent (`Connected` passes, `Disconnected` fails), the extensions (a state other than `Succeeded` warns) and a TCP connection on 443 to every endpoint of the list (a required host that cannot be reached fails, an optional one warns) |
+| `scripts/deploy/07-validation-handover/task-02-arc-connectivity-validation/powershell/Test-ArcConnectivity.ps1` | Read only. Over PowerShell remoting, per node that is `Up`: the agent (`Connected` passes, `Disconnected` fails, any other state warns), the extension service of the agent (not running fails), the extensions (a last status other than success warns) and a TCP connection on 443 to every endpoint of the list (a required host that cannot be reached fails, an optional one warns). It does not sign in to Azure |
 
-| Parameter | Meaning |
-|-----------|---------|
-| `-InfrastructureFile` | The `infrastructure.yml` (schema 5). Required |
-| `-Credential` | The account for the remoting sessions. Without it the account that runs the script is used |
-| `-OutputPath` | A folder: the results are also saved there as `arc-connectivity-<date>-<time>.json` |
+| Parameter | Type | Meaning |
+|-----------|------|---------|
+| `-InfrastructureFile` | string, mandatory | The `infrastructure.yml` (schema 5) |
+| `-ComputerName` | string | The machine the cluster questions go to. Default: the first node of `nodes[]` that answers on WinRM; `cluster.name` when the file has no node address |
+| `-Credential` | pscredential | The account for the remoting sessions. Default: the deployment user of the file, through the secret resolver; the account that runs the script when the file has none |
+| `-OutputPath` | string | A folder (created when missing): the results are also saved there as `arc-connectivity-YYYYMMDD-HHmmss.json`. Without it nothing is written |
+
+The script has no `-WhatIf`: it changes nothing.
 
 ```powershell
 ./Test-ArcConnectivity.ps1 -InfrastructureFile ./infrastructure.yml -OutputPath ./handover
 ```
 
-Exit codes: `0` no check failed, `1` a check failed or the cluster could not be read, `2` `cluster.name` or `azure.location` is missing, or the file cannot be read.
+Exit codes: `0` no check failed (warnings are listed), `1` a check failed or the cluster could not be read, `2` `cluster.name` or `azure.location` is missing, or the file cannot be read.
+
+:::note Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` does not run this script. The Arc registration check from Azure is Part 4 phase 04; the orchestrator covers the post-deployment tasks of phase 06 only. Run this script on its own, or in the `validation` pipeline.
+:::
 
 </TabItem>
 </Tabs>

@@ -524,13 +524,33 @@ See procedure steps above for manual execution guidance.
 |---|---|
 | `scripts/deploy/06-testing-validation/task-05-security-compliance-validation/powershell/Test-SecurityCompliance.ps1` | Validates security configuration and compliance posture. |
 
-Requires: PowerShell 7; -Module Az.Accounts; -Module Az.Resources.
+Requires: PowerShell 7 and the `Az.Accounts` and `Az.Resources` modules, and network access to the nodes over PowerShell remoting. Sign in first with `Connect-AzAccount`: the script does not sign in. The account needs read access to the subscription (role assignments, Azure Policy states, Defender for Cloud settings). The failover clustering tools are not needed on the host, and the host does not have to be in the cluster's domain.
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `-InfrastructureFile` | string, mandatory | none | The master `infrastructure.yml`. Only `cluster.name`, `azure.subscription_id`, `azure.resource_group`, `nodes[]`, `identity.active_directory` and `security.defender_for_cloud.*` are read. |
+| `-ComputerName` | string | first node of `nodes[]` that answers | The machine the cluster questions go to. |
+| `-Credential` | pscredential | the deployment user of the file, through the secret resolver | The account for the remoting sessions. |
+| `-MaximumOwnerAssignments` | int | 3 | The most `Owner` assignments on the resource group before the script warns. |
+| `-MaximumSignatureAgeDays` | int | 7 | The oldest Microsoft Defender Antivirus signature that counts as current. |
+| `-OutputPath` | string | `.\logs\validation-reports` | The folder for the report. |
+
+The script is read only and has no `-WhatIf`. It checks the free level of Defender for Cloud (skipped when `security.defender_for_cloud.enabled` is `false`; the benchmark assignment is skipped when `security.defender_for_cloud.apply_cloud_security_benchmark` is `false`), the `Owner` assignments, BitLocker on the nodes, Microsoft Defender Antivirus status and signature age, the audit policy, and the Azure Policy compliance state. It does not check a Defender secure score, so the "score above 80 percent" line of the index checklist is not something the script reports.
+
+The report is a JSON file named `05-security-compliance-YYYYMMDD-HHmmss.json` in `-OutputPath`, on the host that runs the script.
+
+Exit codes: `0` no check failed; `1` a Defender for Cloud or encryption check failed, or the cluster cannot be reached; `2` a value of the file is missing or the file cannot be read. Owner count, antivirus, audit policy and Azure Policy findings are warnings and do not change the exit code.
 
 #### Run
 
 ```powershell
+Connect-AzAccount
 ./Test-SecurityCompliance.ps1 -InfrastructureFile ./infrastructure.yml
 ```
+
+:::note Run it from the orchestrator
+`Invoke-AzureLocalPostDeployment.ps1` does not cover this task. It runs only the post-deployment tasks of Part 4 phase 06 and has no security compliance step. Run this script on its own.
+:::
 
 </TabItem>
 <TabItem value="azure-cli" label="Azure CLI">
@@ -547,7 +567,7 @@ Requires: PowerShell 7; -Module Az.Accounts; -Module Az.Resources.
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`.
 
-It checks the free level of Defender for Cloud (the `Microsoft.Security` provider and the Microsoft cloud security benchmark assignment), the role assignments on the resource group (a warning when there are more `Owner` assignments than `-MaximumOwnerAssignments`, default 3), and the Azure Policy compliance state of the resource group. `-OutputPath` names a folder for a JSON report. The checks that run on the nodes (BitLocker, Microsoft Defender Antivirus, audit policy) stay with the PowerShell script.
+It checks the free level of Defender for Cloud (the `Microsoft.Security` provider and the Microsoft cloud security benchmark assignment), the role assignments on the resource group (a warning when there are more `Owner` assignments than `-MaximumOwnerAssignments`, default 3), and the Azure Policy compliance state of the resource group. `-OutputPath` (default empty: no report is written) names a folder for a JSON report named `06-security-compliance-azcli-YYYYMMDD-HHmmss.json`. The script has no `-WhatIf`. It exits `0` when no check failed (warnings do not fail), `1` when a Defender for Cloud check or a precondition fails (`az` missing, not signed in, wrong tenant, an Azure call failed), and `2` when a value of the file is missing or holds a character that `az.cmd` cannot carry. The checks that run on the nodes (BitLocker, Microsoft Defender Antivirus, audit policy) stay with the PowerShell script.
 
 #### Run
 
