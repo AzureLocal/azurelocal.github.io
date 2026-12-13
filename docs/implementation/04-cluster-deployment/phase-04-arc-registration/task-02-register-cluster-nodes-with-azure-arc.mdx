@@ -65,7 +65,7 @@ When nodes ship with a preinstalled or outdated Azure Stack HCI OS image (Dell, 
 2. **Download** — download update package (~40-60 min depending on network)
 3. **Install** — apply the OS update
 4. **Reboot** — node reboots to complete the update (WinRM session disconnects)
-5. **Resume** — bootstrap service resumes Arc registration using cached SPN token
+5. **Resume** — bootstrap service resumes Arc registration using cached registration token
 
 This is **expected behavior**. The `Invoke-AzStackHciArcInitialization` cmdlet manages the full update + reboot + resume cycle internally. The synchronous `Invoke-Command` session stays alive through reboots — no manual intervention required. Run **Task 03** in a separate window to monitor OEM update progress.
 
@@ -79,8 +79,8 @@ See: [Handle preinstalled or outdated OS images during Azure Arc registration](h
 | Requirement | Details |
 |---|---|
 | Task 01 passed | Connectivity validation succeeded on all nodes |
-| Registering identity | The identity whose token is used has `Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator` on the Arc resource group (or is the resource group owner), per Microsoft Learn. If you use a service principal, give it those roles (Contributor alone is not what Learn specifies) |
-| Credentials | For a service principal: App ID and secret available (Key Vault or secure store). For device code: an account that can sign in interactively |
+| Registering identity | The identity whose token is used (a user or a service principal, per the [deployment identity model](../../02-azure-foundation/deployment-identity-model.mdx); a managed identity is not supported) has `Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator` on the Arc resource group (or is the resource group owner), per Microsoft Learn. If you use a service principal, give it those roles (Contributor alone is not what Learn specifies) |
+| Credentials | For a service principal: the application ID and a federated credential or a certificate (never a client secret). For device code: an account that can sign in interactively |
 | Machine release | Azure Local release 2505 or later on every machine |
 | Local administrator | The script runs as a local administrator on every machine |
 | Node access | RDP/console (Direct) or WinRM from mgmt server (Orchestrated) |
@@ -102,6 +102,8 @@ Run on each node individually via RDP or console.
 
 ### Option A: Service Principal Authentication (Production)
 
+Use the registration identity of the [deployment identity model](../../02-azure-foundation/deployment-identity-model.mdx): a service principal with a federated credential first, a certificate second, never a client secret.
+
 ```powershell
 # Task 02 - Register Node with Azure Arc (SPN auth, run on each node)
 
@@ -112,22 +114,19 @@ $Region = "REPLACE_REGION"
 $Cloud = "AzureCloud"
 $ArcGatewayId = "REPLACE_ARC_GATEWAY_ID"
 $TargetSolutionVersion = "REPLACE_TARGET_SOLUTION_VERSION" # e.g. 12.2611.1004.9 (omit the parameter to be prompted)
-$SpnId = "REPLACE_SPN_ID"
+$ClientId = "REPLACE_CLIENT_ID"          # application (client) ID of the registration service principal
+$Thumbprint = "REPLACE_CERT_THUMBPRINT"  # certificate in this machine's store
 
 if ($TenantId -match '^REPLACE_') { throw 'Edit the REPLACE_ variables before running.' }
 
-# Prompt for SPN secret securely (never hardcode secrets in scripts)
-$SpnSecure = Read-Host "Enter SPN secret" -AsSecureString
-$SpnSecret = [System.Net.NetworkCredential]::new('', $SpnSecure).Password
-
-# Authenticate with service principal
-$SecurePassword = ConvertTo-SecureString $SpnSecret -AsPlainText -Force
-$Credential = New-Object System.Management.Automation.PSCredential($SpnId, $SecurePassword)
-Connect-AzAccount -ServicePrincipal -TenantId $TenantId -Credential $Credential -SubscriptionId $SubscriptionId
+# Sign in as the service principal with a certificate. No client secret is used or stored.
+# From a pipeline, use the federated credential instead:
+#   Connect-AzAccount -ServicePrincipal -TenantId $TenantId -ApplicationId $ClientId -FederatedToken $env:AZL_FEDERATED_TOKEN -SubscriptionId $SubscriptionId
+Connect-AzAccount -ServicePrincipal -TenantId $TenantId -ApplicationId $ClientId -CertificateThumbprint $Thumbprint -SubscriptionId $SubscriptionId
 
 # Get ARM access token
 $ArmToken = (Get-AzAccessToken).Token
-$AccountId = $SpnId
+$AccountId = $ClientId
 
 # Register this node with Arc
 Invoke-AzStackHciArcInitialization `
@@ -280,7 +279,7 @@ Get-Service himds | Select-Object Name, Status
 
 | Issue | Resolution |
 |---|---|
-| SPN auth fails | Verify App ID/Secret and that the identity has `Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator` on the Arc resource group |
+| SPN auth fails | Verify the application ID, the federated credential or certificate, and that the identity has `Azure Connected Machine Onboarding` and `Azure Connected Machine Resource Administrator` on the Arc resource group |
 | Prompted to choose a solution version | `TargetSolutionVersion` not supplied; pass it (for example `12.2611.1004.9`) for unattended, reproducible runs |
 | Token expired mid-run | Re-run `Connect-AzAccount` and get a fresh token |
 | WinRM denied (OS configuration) | Confirm WinRM is enabled from Phase 03 and that `identity.local_admin` holds the local administrator. Pass `-Credential` to use another account |
