@@ -8,8 +8,8 @@ scope: Azure Local hardware provisioning
 purpose: Pre-stage DHCP reservations for management NICs so nodes receive consistent IPs on first OS boot, enabling automated remote configuration
 author: Azure Local Cloud
 created: 2026-01-31
-updated: 2026-03-04
-version: "1.1.0"
+updated: 2026-12-13
+version: "1.2.0"
 tags:
   - azure-local
   - dhcp
@@ -83,6 +83,62 @@ Create DHCP reservations for in-band management NICs using MAC addresses from `i
 | `nodes[].serial_number` | string | Dell service tag |
 | `nodes[].network_adapters[].mac_address` | string | Management NIC (onboard port 1 / Management LOM) MAC address |
 
+A node described with the shorter `nodes[].management` block (`ip_address`, `mac_address`) is read the same way by the script.
+
+---
+
+## The script
+
+The toolkit has a script for this task. It does what the Windows DHCP Server tab and the Customer-Managed DHCP tab below describe, from the values of `infrastructure.yml`. Read these limits first:
+
+:::warning Tested with mocks only, never run on a real DHCP server
+The script and its module (`scripts/common/dhcp/AzlDhcpReservation.psm1`) are written from the Microsoft Learn reference of the [DhcpServer module](https://learn.microsoft.com/en-us/powershell/module/dhcpserver/add-dhcpserverv4reservation). Their Pester tests (`tests/deploy-scripts/DhcpReservations.Tests.ps1`) mock the DhcpServer cmdlets. **Nobody has run the script against a real DHCP server.** Run it with `-Plan` first and read the result before you let it create anything.
+:::
+
+- **FortiGate is not implemented.** The FortiOS reserved-address syntax could not be confirmed against Fortinet's reference for one FortiOS version, so the script writes no FortiOS command. Make a FortiGate reservation by hand (FortiGate tab), or use `-Target Customer` to produce the table for the team that owns the FortiGate.
+- **It never deletes.** A reservation that already has this address and MAC is left alone (`AlreadyExists`). A reservation that conflicts (the MAC reserved with another address, or the address reserved for another MAC) is reported, left alone, and ends the run with exit code 1. Remove a wrong reservation by hand with `Remove-DhcpServerv4Reservation`, then run the script again.
+
+| Item | Value |
+|---|---|
+| Script | `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-03-create-dhcp-reservations-for-management-nics/powershell/Invoke-DhcpReservationsMgmt-Orchestrated.ps1` |
+| Module | `scripts/common/dhcp/AzlDhcpReservation.psm1` |
+| Needs | PowerShell 7 and the `powershell-yaml` module. For `-Target WindowsDhcp` also the DhcpServer module (RSAT: DHCP Server Tools, or run it on the DHCP server) and an account that is a member of the DHCP Administrators role. |
+| Asks for | Nothing. It does not prompt, sign in or call Azure. It runs the DhcpServer cmdlets as the account that runs it. |
+
+| Parameter | What it does |
+|---|---|
+| `-InfrastructureFile` | Required. The master `infrastructure.yml`. Only the keys listed above are read. |
+| `-Target` | `Customer` (default) changes nothing on any server and writes the request for the network team. `WindowsDhcp` creates the reservations. |
+| `-DhcpServer` | With `WindowsDhcp`: the DHCP server, by name or address. Required there. It is not a key of `infrastructure.yml`; ask the network team. |
+| `-ScopeId` | With `WindowsDhcp`: the scope ID. Default: the network address of `networking.management.subnet` (for `192.0.2.0/25`, `192.0.2.0`). |
+| `-MacAddress` | Optional hashtable of node name to management MAC, for a node whose file has none (Task 02 not run), for example `@{ 'iic-azl-n01' = '00:00:5E:00:53:01' }`. It never replaces a MAC that the file has. |
+| `-Plan` and `-WhatIf` | Read the scope and its reservations, say what would be created, create nothing. |
+| `-ReportDirectory` | Optional folder (created if missing) for the evidence and the customer request. Keep it out of the repository. |
+| `-LogPath` | Optional file that also receives the progress lines. Keep it out of the repository. |
+
+```powershell
+# Customer (default): writes the table for the network team, changes nothing
+./Invoke-DhcpReservationsMgmt-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -ReportDirectory ./out
+
+# Windows DHCP: first the plan (reads the scope and its reservations, creates nothing)
+./Invoke-DhcpReservationsMgmt-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -Target WindowsDhcp -DhcpServer <dhcp-server> -Plan
+
+# Then create them
+./Invoke-DhcpReservationsMgmt-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -Target WindowsDhcp -DhcpServer <dhcp-server> -ReportDirectory ./out
+```
+
+For each node the script builds one row: reservation name `<hostname>-mgmt`, description `Mgmt NIC for <hostname> (Service Tag: <serial_number>)`, and the address and MAC of the management port. It finds the management port in `nodes[].network_adapters[]` (the adapter with the management role), and when a node has no such list, in `nodes[].management` (`ip_address`, `mac_address`). It accepts a MAC with colons, hyphens, dots or none, and gives the DhcpServer cmdlets the form `AA-BB-CC-DD-EE-FF`.
+
+**Evidence.** With `-ReportDirectory` it writes `dhcp-reservations-management-evidence.json` (per node: name, IP, MAC, where the MAC came from, the action `Created`, `WouldCreate`, `AlreadyExists`, `Conflict` or `HandedOff`, and the detail) and, for `Customer`, `dhcp-reservations-management-customer-request.md`. The files hold MAC addresses and service tags.
+
+**Exit codes.**
+
+| Code | Meaning |
+|---|---|
+| 0 | Done: reservations created, already there, planned, or the request written. A file with no nodes also ends with 0. |
+| 1 | The DHCP server or the scope could not be used (module missing, scope not found, server unreachable), or a reservation conflicts. |
+| 2 | A value is missing or not usable: the file cannot be read, a node has no management MAC or address, a MAC is not six hex pairs, an address is outside `networking.management.subnet` or used twice, or `WindowsDhcp` without `-DhcpServer`. |
+
 ---
 
 ## Execution Options
@@ -109,7 +165,7 @@ Select the tab matching your DHCP infrastructure:
 
 Connect via SSH from the management server and run the following for each node. Replace values with actual entries from `infrastructure.yml`.
 
-In the FortiOS CLI, a DHCP server and each reserved address are identified by a **numeric ID** (`edit <id>`), not by a name, and FortiOS applies each `next` or `end` without a separate save command. Find the ID of your DHCP server with `show system dhcp server` and use a free ID for each reserved address. The fields come from Fortinet's [config system dhcp server](https://docs.fortinet.com/document/fortigate/7.4.1/cli-reference/59620/config-system-dhcp-server) reference (`type`, `ip`, `mac`, `action`, `description`); check the option set against your FortiOS version.
+The toolkit script does not create FortiGate reservations (see [The script](#the-script)); this tab is manual. In the FortiOS CLI, a DHCP server and each reserved address are identified by a **numeric ID** (`edit <id>`), not by a name, and FortiOS applies each `next` or `end` without a separate save command. Find the ID of your DHCP server with `show system dhcp server` and use a free ID for each reserved address. The fields come from Fortinet's [config system dhcp server](https://docs.fortinet.com/document/fortigate/7.4.1/cli-reference/59620/config-system-dhcp-server) reference (`type`, `ip`, `mac`, `action`, `description`); check the option set against your FortiOS version.
 
 
 ```bash
@@ -164,9 +220,9 @@ show system dhcp server <management-dhcp-server-id>
  - **Description**: `Mgmt NIC for <hostname> (Service Tag: <service-tag>)`
  - Click **Add**
 
-### Scripts
+### Script
 
-The toolkit has no script for DHCP reservations. They are the task of the network team. The task folder (`scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-03-create-dhcp-reservations-for-management-nics/powershell/Invoke-DhcpReservationsMgmt-Orchestrated.ps1`) holds only a placeholder: it prints `NOT IMPLEMENTED`, changes nothing and exits with code 3. Use the console steps above.
+Instead of the console, run the script with `-Target WindowsDhcp` (see [The script](#the-script)). Run it with `-Plan` first. It is tested with mocks only and has never run against a real DHCP server.
 
 </TabItem>
 <TabItem value="customer" label="Customer-Managed DHCP">
@@ -175,7 +231,7 @@ The toolkit has no script for DHCP reservations. They are the task of the networ
 
 ### Information to Provide to Customer
 
-Extract and provide the following from `infrastructure.yml`:
+Extract and provide the following from `infrastructure.yml`. The script with its default `-Target Customer` writes this table for you (`dhcp-reservations-management-customer-request.md`, see [The script](#the-script)):
 
 | Field | infrastructure.yml Path | Example |
 |-------|------------------------|---------|
@@ -239,11 +295,13 @@ azlocal-node02-mgmt 192.0.2.12 00-00-5e-00-53-02 Mgmt NIC for azlocal-node02 (ST
 
 | Issue | Cause | Resolution |
 |-------|-------|------------|
-| `DhcpServer module not found` | RSAT not installed | `Install-WindowsFeature RSAT-DHCP` or run directly on DHCP server |
-| `Duplicate reservation` | Reservation already exists | Remove existing: `Remove-DhcpServerv4Reservation` then re-add |
+| `DhcpServer module not found` | RSAT not installed | `Install-WindowsFeature RSAT-DHCP` or run directly on DHCP server. The script exits with 1 and says the module is missing |
+| `Duplicate reservation` | Reservation already exists | Remove existing: `Remove-DhcpServerv4Reservation` then re-add. The script never removes one: it reports `Conflict` and exits with 1 |
+| Script exits 2 and names a node | No management MAC or address for the node, a MAC that is not six hex pairs, an address outside `networking.management.subnet`, or an address or MAC used twice | Run Task 02, or fix the value in `infrastructure.yml` (or give the MAC with `-MacAddress`), and run again |
+| Script exits 2 with `-DhcpServer is required` | `-Target WindowsDhcp` without `-DhcpServer` | Give the DHCP server; ask the network team |
 | `Scope not found` | Wrong scope ID | Verify: `Get-DhcpServerv4Scope -ComputerName $DHCPServer` |
 | `Access denied` | Insufficient rights | Run as DHCP Administrator role member |
-| `MAC address format error` | Incorrect format | Use format: `AA-BB-CC-DD-EE-FF` (hyphens, not colons) |
+| `MAC address format error` | Incorrect format | Use format: `AA-BB-CC-DD-EE-FF` (hyphens, not colons). The script converts any notation itself |
 | `FortiGate SSH access denied` | SSH not enabled or wrong credentials | Enable SSH on FortiGate admin interface |
 | `DHCP server unreachable` | Network connectivity | Verify management server can reach DHCP server |
 
@@ -270,3 +328,4 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 |---------|------|--------|---------|
 | 1.0 | 2026-01-31 | Azure Local Cloud | Initial document |
 | 1.1 | 2026-03-04 | Azure Local Cloud | Fix tab labels, script paths, variable references, standards alignment |
+| 1.2 | 2026-12-13 | Azure Local Cloud | The toolkit has a script (Customer and Windows DHCP targets, mock-tested only; FortiGate not implemented) |
