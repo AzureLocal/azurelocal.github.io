@@ -1,77 +1,167 @@
 ---
-title: "Part 3: Automation Guides"
-sidebar_label: "03 - Automation Guides"
-sidebar_position: 1
-description: "Tool-specific guidance for Terraform, Ansible, Bicep, and PowerShell in Azure Local automation."
+title: "Automation Overview: Four Tools, Two Ways to Run"
+sidebar_label: "Overview"
+sidebar_position: 0
+description: "How the PowerShell, Terraform, Ansible and Bicep routes share one infrastructure file and one variable registry, how each runs standalone from a management VM and from a CI/CD pipeline, how sign-in works, and which tool to use when."
+category: "Runbook"
+scope: "Azure Local automation routes"
+purpose: "Explain the automation model once, so the tool guides, the pipelines guide and the coverage page can be read on their own"
+author: "Azure Local Cloud"
+created: 2026-04-03
+updated: 2026-12-13
+version: "2.0.0"
+tags:
+  - azure-local
+  - automation
+  - overview
+keywords:
+  - automation overview
+  - infrastructure.yml
+  - standalone
+  - pipeline
+status: "Active"
 ---
 
-# Part 3: Automation Guides
+# Automation Overview: Four Tools, Two Ways to Run
 
 [![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](../index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
-[![Terraform](https://img.shields.io/badge/IaC-Terraform-7B42BC?style=flat-square&logo=terraform)](https://terraform.io)
-[![Ansible](https://img.shields.io/badge/Automation-Ansible-EE0000?style=flat-square&logo=ansible)](https://ansible.com)
-[![PowerShell](https://img.shields.io/badge/Scripting-PowerShell-5391FE?style=flat-square&logo=powershell)](https://learn.microsoft.com/en-us/powershell/)
 
-> **DOCUMENT CATEGORY**: Part Overview
-> **SCOPE**: Tool-specific automation implementation guidance
-> **PURPOSE**: Help readers choose the right automation tool and understand how it fits into Azure Local delivery
-> **MASTER REFERENCE**: [Microsoft Learn - Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/)
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: The automation routes of the toolkit and how to run them
+> **PURPOSE**: Give a reader the whole model before the tool guides, so each task can be run either from a management VM or from a pipeline
+> **MASTER REFERENCE**: [Azure Local deployment overview](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-introduction)
 
 **Status**: Active
 
-## Part Purpose
+## What this page gives you
 
-This part consolidates the technology-specific guidance used by Azure Local automation. Use it after establishing CI/CD infrastructure and choosing a delivery platform so you can map each tool to the phase of the deployment it supports.
+Azure Local is deployed by the tasks of the [Implementation guide](../../implementation/index.mdx). The [azurelocal-toolkit](https://github.com/AzureLocal/azurelocal-toolkit) automates those tasks with four tools, and each of them can run in two ways:
 
-## Tool Comparison
+- **Standalone**, from a management VM or workstation that you sign in to.
+- **From a CI/CD pipeline** on GitHub Actions, GitLab CI or Azure DevOps.
 
-| Tool | Primary Use | Best Fit |
+The rule behind both: **the same scripts and the same `infrastructure.yml` run in both places.** A pipeline is a thin wrapper that starts the script a person would start by hand, with the same values. Nothing is written in a pipeline file that is a choice of one deployment.
+
+This page explains that model. Then read the guide for the tool you use, and use the [coverage page](./automation-coverage.mdx) to see, task by task, what is automated and what is not.
+
+![Diagram: infrastructure.yml feeds the PowerShell scripts directly, Terraform and Ansible through the generated variable files, and Bicep through a parameter file written from the file. Every tool runs either from a management VM or from a CI/CD pipeline. Bicep has no pipeline yet.](/img/automation/automation-routes.png)
+
+Source: [`automation-routes.drawio`](https://github.com/AzureLocal/azurelocal.github.io/blob/main/docs/assets/diagrams/automation-routes.drawio).
+
+## The four tools
+
+| Tool | What it does | Where it applies | Guide |
+|---|---|---|---|
+| **PowerShell scripts** | One script per guide task, plus four orchestrators that run a whole phase. Reads `infrastructure.yml` itself. Task scripts accept `-WhatIf` | Every Part of the Implementation guide. It is the engine for the work on nodes, BMCs and the cluster | [PowerShell](./powershell.mdx) |
+| **Terraform** | Creates the Azure foundation as code: management groups, resource groups, networking, Key Vaults and role assignments, Log Analytics, policy, management VMs, the CI/CD runners | Part 2 (Azure foundation) and Part 1 (runners) | [Terraform](./terraform.mdx) |
+| **Ansible** | Configures hosts that exist: the domain controllers, Active Directory preparation, the OS configuration of the nodes, Arc registration, the monitoring agent, a self-hosted runner | Parts 1, 2 (VM configuration), 3, 4 and 5 | [Ansible](./ansible.mdx) |
+| **Bicep** | Creates the same Azure foundation resources as templates, at tenant and subscription scope | Part 2 only | [Bicep](./bicep.mdx) |
+
+Use **one route per resource**. Terraform, Bicep and the PowerShell scripts can all create a resource group, a virtual network or a Key Vault. If two of them create the same resource, they fight over it. Pick one tool for each resource and record the choice.
+
+## The two ways to run
+
+| | Standalone from a management VM | From a CI/CD pipeline |
 |---|---|---|
-| **Terraform** | Azure resource deployment | Management groups, networking, identity, monitoring, security, management VMs |
-| **Ansible** | On-premises and guest OS configuration | Active Directory, node OS configuration, Arc registration, monitoring setup |
-| **Bicep** | Native Azure ARM-based deployment patterns | Teams preferring Microsoft-native IaC patterns |
-| **PowerShell** | Script orchestration, helper utilities, and task execution | Operational scripting, variable loading, orchestration, direct execution workflows |
-| **OS configuration run** | Phase 03 node OS configuration in one run | Method detection, plan, approval, apply and verify for every node; jump server or pipeline |
-| **ARM Validate and Deploy script** | Cluster deployment with Microsoft's ARM template | Readiness checks, Validate, approval, Deploy, failure explanation; jump server or pipeline |
+| **Who starts it** | You, in a PowerShell 7 session (or a shell for Terraform, Ansible and Bicep) | You, from the platform's run form. Every pipeline starts by hand, never from a push or a merge request. The one exception is the check for updates, which also runs on a schedule |
+| **Sign-in** | You sign in as yourself (`Connect-AzAccount`, `az login`), or unattended with `Connect-AzureSession.ps1 -AsAutomationIdentity` | The job signs in with a federated credential (OIDC). No secret is stored |
+| **What runs** | The task script, or the orchestrator, or `terraform`, `ansible-playbook`, `az deployment` | The same script or tool, started by a thin pipeline file |
+| **Preview first** | `-WhatIf` (task scripts), `-Mode Plan` (orchestrators), `terraform plan`, `ansible-playbook --check --diff`, `az deployment ... what-if` | A read-only plan job runs before any job that changes something, and the change job starts only after the plan job passed |
+| **Approval** | Your own judgement after reading the preview | An approval environment before any change. While none is configured, the job refuses to run and changes nothing |
+| **Evidence** | The report folder and log file you chose (`-LogPath`, `-ReportDirectory`) | The same reports, published as run artifacts, and a run summary |
+| **Where the values come from** | Your `infrastructure.yml` | The same file, in the repository, named by the variable `AZL_INFRASTRUCTURE_FILE` |
 
-## Tool-to-Phase Mapping
+Prerequisites of the management VM are on [Management host requirements](../../implementation/02-azure-foundation/management-host-requirements.mdx). The pipeline side (runner, identity, variables, approval environments) is set up once; see the [pipelines guide](../02-cicd-pipelines/index.mdx).
 
-| Implementation Area | Typical Tooling |
+:::note Pipelines are run last
+The toolkit's owner decision (D124) is that no pipeline is run on a platform until every script it calls has been proven by hand. The pipelines are checked by the toolkit's own tests (their structure, their parity across the three platforms, and that no deployment value is written in them). They have not yet been shown to deploy a cluster. Run each script by hand first.
+:::
+
+## One infrastructure file and the variable registry
+
+Every fact of an environment (names, addresses, subscriptions, domains, versions) is a key of one file, `infrastructure.yml` (schema 5). The file is the one input of every route. By hand, keep your real file outside the toolkit checkout. In a pipeline it is committed to your private repository at `devops.pipelines.infrastructure_file`, under a branch policy.
+
+The **variable registry**, `config/variables/schema/master-registry.yaml` in the toolkit, is the master of every key. For each variable of a script, a Terraform module, an Ansible role or a pipeline it says which key feeds it, and what the default is when the file leaves the key out. The schema, the templates and the variables reference are generated from the registry.
+
+How the file reaches each tool:
+
+| Tool | How the values arrive | You write |
+|---|---|---|
+| PowerShell | The script reads the file with `Import-AzlInfrastructure` | Nothing. Pass `-InfrastructureFile ./infrastructure.yml` |
+| Terraform | `config/variables/scripts/New-IacVariableFiles.ps1` writes `terraform.tfvars.json` and `backend.hcl` from the file | Nothing. Do not add a `.tfvars` file of your own |
+| Ansible | The same generator writes `hosts.yml`, `group_vars` and `host_vars` | Nothing, except the few secrets passed at run time |
+| Bicep | A `.bicepparam` file | A parameter file from the example, with the values of your file. The README of `src/bicep` has a table of which key feeds which parameter |
+
+The toolkit tests fail when a script, a Terraform file, an Ansible role or a pipeline carries a value that a deployment chooses, or when a variable is not in the registry. That is what keeps the standalone route and the pipeline route from drifting apart.
+
+**Secrets are references, never values.** A key that needs a secret holds a reference: `keyvault://<vault>/<secret>`, `env://<VARIABLE>`, `file://<name>` or `command://<name>`. One resolver reads it at run time. The variable-file generator never writes a secret; it writes a `not-written.txt` that names the environment variable (for example `TF_VAR_vpn_shared_key`) that supplies each one.
+
+## Sign-in model
+
+One model applies to every tool and every pipeline. Azure Local deployment does not support a managed identity, so the identity that deploys is a **user** (someone at a keyboard) or a **service principal** (unattended). The full role matrix is on [the deployment identity model](../../implementation/02-azure-foundation/deployment-identity-model.mdx).
+
+| Order | Credential | State in the toolkit |
+|---|---|---|
+| 1 | **Federated credential (OpenID Connect).** The pipeline presents a short-lived token. Nothing is stored or rotated | The only method the pipelines and the CI/CD setup scripts accept (`devops.authentication.method` is `oidc`). A file that asks for a client secret is refused with exit code 2. Task 01 of Part 1 creates the federated credentials: on GitHub the branch, pull requests and each environment; on GitLab the default branch; on Azure DevOps the service connection |
+| 2 | **Certificate.** For a place where a federated credential is not possible | `Connect-AzureSession.ps1 -AsAutomationIdentity` signs in with `azure.automation_identity.certificate_thumbprint` from the certificate store of the machine, tried before the federated token. Fetching a certificate from Key Vault is not implemented in the scripts yet, and the pipelines do not offer it |
+| Never | **A client secret** | Not used by any pipeline or by the sign-in script |
+
+Rules that go with it:
+
+- The identity that registers nodes with Azure Arc is not the identity that deploys. Each has its own roles and its own credential.
+- Roles are at resource group scope wherever Azure allows it.
+- A person who deploys by hand signs in as themselves. Nothing is stored.
+- Terraform signs in with `use_oidc = true` on every provider and backend, and reads the state through Microsoft Entra ID, with no account key and no SAS token.
+
+:::warning Known gap: the Ansible role arc-registration needs a client secret
+The Ansible role `arc-registration` (playbook `03-arc-registration.yml`) signs in as a service principal with a client secret, `spn_client_secret`, which you pass at run time and which is never in a file. This is the only use of a client secret in the toolkit, and the owner decision on a secret-free sign-in is pending. The behaviour of the role is unchanged. Until it is decided, use the PowerShell route for Arc registration, which signs in without a secret, or accept the exception and record it. The [Ansible guide](./ansible.mdx#known-gaps) says what this means for the pipeline.
+:::
+
+## What to use when
+
+| You want to | Use | Why |
+|---|---|---|
+| Configure the nodes, run the cluster deployment, post-deployment, validation or day 2 work | **PowerShell** orchestrators and scripts | They cover the nodes, the BMCs and the cluster. Every pipeline of Parts 4 to 8 calls one. The Ansible OS configuration role only starts the PowerShell script |
+| Build the Azure foundation as state you can plan, review and re-apply | **Terraform** | A saved plan is reviewed before apply, and state is kept in Azure Storage. Wired into a pipeline |
+| Build the Azure foundation in a team that standardizes on ARM | **Bicep** | Native to Azure Resource Manager, `what-if` before create. Standalone only today |
+| Configure domain controllers, Active Directory, or a fleet of existing hosts the same way | **Ansible** | Declarative, check mode first. Not for tasks that probe devices or change firmware |
+| Do one task once, by hand | The task's **PowerShell** script with `-WhatIf` | Most Part 2 and Part 3 tasks have one; the coverage page lists those that do not |
+| Run the same step again and again, with approval and an audit trail | A **pipeline** | The run history, the artifacts and the approval are the record |
+
+The tools overlap on Part 2. A team that already uses Terraform for its landing zone should keep Terraform for those resources and use the PowerShell scripts for what Terraform does not cover (subscriptions, point-to-site VPN, and others; the [coverage page](./automation-coverage.mdx) lists each).
+
+## What is tested, and what is not
+
+Say what is proven, so nobody mistakes a passing test for a deployment.
+
+| Tool | Checked by | Not shown |
+|---|---|---|
+| PowerShell | Pester tests that run offline, mostly against mocked Azure and node calls. `-WhatIf` on the scripts | A run against a live environment is not recorded in the sources. Scripts marked "placeholder" print `NOT IMPLEMENTED` and exit with code 3 |
+| Terraform | `terraform fmt -check`, `init -backend=false` and `validate` on every module and root, offline. One `terraform test` with mocked providers for the runner module | `plan` and `apply` are not run by any test |
+| Ansible | `ansible-lint`, `yamllint`, `--syntax-check` and Pester structure tests | The roles are not shown deployed against real hosts in the sources |
+| Bicep | `bicep build` and `bicep lint` of every file, and a test that every parameter is documented and every key is in the registry | Nothing deploys the templates: no script, test or pipeline runs `az deployment` |
+| Pipelines | Tests of their structure, parity across the three platforms, approval refusals and that no deployment value is in a file | No pipeline run is recorded. See the note above |
+
+## Where to go next
+
+| Step | Page |
 |---|---|
-| CI/CD infrastructure setup | PowerShell, Terraform |
-| Azure foundation deployment | Terraform or Bicep |
-| On-premises readiness | PowerShell or Ansible |
-| Hardware discovery (Phase 01) | PowerShell: [Discovery](./discovery.mdx) |
-| OS provisioning, simplified route (Phase 02) | azurelocal-ztp: [Zero-touch provisioning](./ztp-provisioning.mdx) |
-| Node OS configuration (Phase 03) | PowerShell: [Automated OS configuration](./os-configuration/automated-os-configuration.mdx) |
-| Pre-cluster verification (before Phase 05) | PowerShell: [Pre-cluster verification](./pre-cluster-verification.mdx) |
-| Cluster deployment orchestration | PowerShell: [ARM Validate and Deploy](./arm-validate-deploy.mdx) |
-| Validation and day 2 operations (Parts 7 and 8) | PowerShell: [Day 2 operations](./day-2-operations.mdx) |
-| Operational configuration | PowerShell or Ansible |
+| Set up the pipelines once | [Pipelines guide](../02-cicd-pipelines/index.mdx) |
+| Run PowerShell scripts | [PowerShell](./powershell.mdx) |
+| Create the Azure foundation as code | [Terraform](./terraform.mdx) or [Bicep](./bicep.mdx) |
+| Configure hosts | [Ansible](./ansible.mdx) |
+| See what each guide task has | [Coverage by guide task](./automation-coverage.mdx) |
+| Find the automation of one phase | [Automation by phase](./phase-automation-map.mdx) |
 
-The [full map](./phase-automation-map.mdx) lists every phase with its script and pipeline.
+The deeper pages for the deployment route:
 
-## Guides in This Part
-
-| Guide | Description |
+| Page | Covers |
 |---|---|
-| [Terraform Modules](./terraform.mdx) | Terraform module architecture and variable mapping |
-| [Bicep Templates](./bicep.mdx) | Native Azure template guidance for future expansion |
-| [Ansible Playbooks](./ansible.mdx) | Ansible roles, playbooks, inventory, and execution patterns |
-| [PowerShell Scripting Guide](./powershell.mdx) | Script framework, helpers, and execution patterns |
-| [Which method did I use?](./os-configuration/which-method-then-os-configuration.mdx) | From the OS install method (azurelocal-ztp or a manual ISO install) to OS configuration and ARM Deploy |
-| [Automated OS configuration](./os-configuration/automated-os-configuration.mdx) | The Phase 03 run for every node: commands, master-file keys, the SBE package checks, exit codes, troubleshooting |
-| [How the OS configuration run works](./os-configuration/how-the-run-works.mdx) | Every step of the run in order, restarts, management address modes, SAN-only steps |
-| [Automation by phase](./phase-automation-map.mdx) | Every Implementation phase mapped to its automation page, script and pipeline, and what is proven |
-| [Discovery](./discovery.mdx) | One read-only run for the BMCs, the Azure tenant and Active Directory, with a reviewed write-back copy |
-| [Zero-touch provisioning](./ztp-provisioning.mdx) | Where azurelocal-ztp fits, its SBE and driver stage and delivery routes, Arc gateway support |
-| [Pre-cluster verification](./pre-cluster-verification.mdx) | The gate before Validate as a script and as a pipeline on each platform |
-| [ARM Validate and Deploy](./arm-validate-deploy.mdx) | Automating the cluster ARM Validate and Deploy step, with the pre-cluster verification gate placement |
-| [Day 2 operations](./day-2-operations.mdx) | Validation and day 2 scripts and pipelines: updates, node maintenance, cluster operations |
-
----
-
-## Next Steps
-
-Use the guide that matches your delivery path, then return to the [Implementation Guide](../../implementation/index.mdx) when executing the deployment sequence.
+| [Discovery](./discovery.mdx) | BMC hardware inventory, Azure tenant and Active Directory inventory |
+| [ZTP provisioning](./ztp-provisioning.mdx) | Machine provisioning from their BMCs |
+| [OS configuration](./os-configuration/automated-os-configuration.mdx) | The Phase 03 run |
+| [Pre-cluster verification](./pre-cluster-verification.mdx) | Every prerequisite check before the ARM Validate |
+| [ARM Validate and Deploy](./arm-validate-deploy.mdx) | The cluster deployment |
+| [Day 2 operations](./day-2-operations.mdx) | Updates, node maintenance and cluster operations |
+| [Monitor with Sonar](./monitor-with-sonar.mdx) | Read-only monitoring of a run |

@@ -1,40 +1,245 @@
 ---
-title: "Bicep Templates"
+title: "Bicep Guide"
 sidebar_label: "Bicep"
-sidebar_position: 3
-description: "Bicep templates for Azure Local infrastructure deployment"
+sidebar_position: 4
+description: "Build, preview with what-if and deploy the toolkit's Bicep templates for the Azure foundation from a management VM, with parameters taken from infrastructure.yml. Says plainly that nothing deploys the templates yet and that no pipeline runs them."
+category: "Runbook"
+scope: "The Bicep route of the Azure Local toolkit"
+purpose: "Create the Azure foundation (Part 2) from Bicep templates, with a what-if before every deployment, and say what is and is not covered"
+author: "Azure Local Cloud"
+created: 2026-04-03
+updated: 2026-12-13
+version: "2.0.0"
+tags:
+  - azure-local
+  - automation
+  - bicep
+keywords:
+  - bicep
+  - what-if
+  - az deployment
+  - bicepparam
+status: "Active"
 ---
 
-# Bicep Templates
+# Bicep Guide
 
-[![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+[![Bicep](https://img.shields.io/badge/IaC-Bicep-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/)
 
-> **DOCUMENT CATEGORY**: Reference 
-> **SCOPE**: Azure Bicep infrastructure-as-code templates 
-> **PURPOSE**: Document Bicep templates for Azure resource deployment 
-> **MASTER REFERENCE**: [Microsoft Learn - Bicep](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/)
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: Bicep templates for the Azure foundation, Part 2 of the Implementation guide
+> **PURPOSE**: Build the foundation as templates, preview it with `what-if`, then deploy it
+> **MASTER REFERENCE**: [Bicep documentation](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/)
 
-**Status**: Draft
+**Status**: Active
 
----
+## Where Bicep fits
 
-## Overview
+The Bicep templates are the third route to the Azure foundation of Part 2, beside the PowerShell scripts (`scripts/deploy/02-azure-foundation`) and the Terraform modules (`src/terraform`). **Use one route per resource**: do not deploy the same resource with two of them. Read the [overview](./index.mdx) first for the model.
 
-Bicep templates for deploying Azure infrastructure supporting Azure Local.
+:::warning Compile and lint tested only, never deployed, and no pipeline
+The toolkit's tests build and lint every template and parameter file, and check that every parameter is documented and every key is in the registry. **Nothing in the repository deploys these templates: no script, no test and no pipeline runs `az deployment`.** No deployment of them is recorded. The commands below are for you to run, after you have read the template and the parameter file. Bicep therefore has the standalone route only. The toolkit's pipelines do not run it.
+:::
 
-## Available Templates
+Bicep covers Part 2 only. The Azure Local cluster itself is deployed by Microsoft's quickstart ARM template through `Invoke-AzureLocalArmDeployment.ps1`, and the toolkit keeps only its parameter map and examples.
 
-| Template | Purpose |
-|----------|---------|
-| TBD | TBD |
+## Prerequisites
 
-*Content to be added.*
+| Need | Why |
+|---|---|
+| The Bicep CLI (`az bicep install`, or from the Bicep releases) | Compiles the templates offline; no sign-in |
+| The Azure CLI, signed in to the tenant | `az deployment ... what-if` and `create` talk to Azure |
+| Rights at the scope | Management groups and subscription placement are at tenant scope: the account needs rights at the tenant root. The foundation is at subscription scope. Role assignments need Owner, User Access Administrator or Role Based Access Control Administrator on the scope |
+| PowerShell 7 and the toolkit repository | The checks run with Pester, and you read `infrastructure.yml` for your values |
+| Your `infrastructure.yml` | Every fact of an environment is one of its keys |
 
----
+## Layout
 
-## Navigation
+| Path | What it is |
+|---|---|
+| `src/bicep/main.management-groups.bicep` | Scenario at tenant scope: management groups, new subscriptions, placement of subscriptions |
+| `src/bicep/main.foundation.bicep` | Scenario at subscription scope: resource groups, budgets, role assignments, hub network, Arc gateway, Log Analytics, Key Vault |
+| `src/bicep/modules/` | One module for each part (`resource-groups`, `cost-budgets`, `virtual-network`, `vpn-gateway`, `bastion`, `nat-gateway`, `network-security-groups`, `arc-gateway`, `log-analytics`, `key-vault`, `management-groups`, `user-assigned-identity`, `role-assignments`, `role-assignments-subscription`, and helpers). A scenario calls them, and you can deploy one on its own |
+| `src/bicep/parameters/` | Example parameter files (`.bicepparam`) with fictional Contoso names and the documentation address ranges |
+| `tests/bicep/Bicep.Tests.ps1` | The Pester test |
 
-| Previous | Up | Next |
-|----------|-----|------|
-| [Terraform Modules](./terraform.mdx) | [Part 3: Automation Guides](./index.mdx) | [Ansible Playbooks](./ansible.mdx) |
+## Variables
+
+A template has no name, address, SKU or subscription of its own. A parameter with no default takes its value from a key of `infrastructure.yml`. A parameter with a default is a setting of the template, or an optional part that is left out when the file does not list it. The registry (`config/variables/schema/master-registry.yaml`) defines every key.
+
+Write your own parameter file from the example in `src/bicep/parameters/`, with the values of your file, and **keep it outside the toolkit checkout**. An object parameter (`natGateway`, `vpnGateway`, `bastion`, `keyVaults`, `budgets`, `resourceGroups`) takes the members of its key as camelCase properties: `landing_zone.connectivity.nat_gateway.public_ip_name` is `natGateway.publicIpName`.
+
+**Secrets.** A secret is never in a parameter file. The VPN shared key (`vpnSharedKey`) and the point-to-site root certificate data (`vpnRootCertificateData`) are `@secure()` parameters. The example parameter file reads them with `readEnvironmentVariable` from `AZL_VPN_SHARED_KEY` and `AZL_VPN_ROOT_CERTIFICATE_DATA`, and an unset variable leaves the part out. Resolve the `keyvault://` reference of your file into the environment variable yourself, in the session that deploys.
+
+### `main.management-groups.bicep`
+
+| Parameter | infrastructure.yml key |
+|---|---|
+| `managementGroups` | `landing_zone.management_groups[]` |
+| `subscriptions` | `landing_zone.subscriptions[]` |
+
+### `main.foundation.bicep`
+
+| Parameter | infrastructure.yml key |
+|---|---|
+| `location` | `azure.location` |
+| `tags` | `tags` |
+| `subscriptionName` | `landing_zone.subscriptions[].name` (the entry this deployment targets) |
+| `environmentClass` | `scenario.environment_class` |
+| `outboundPath` | `scenario.outbound_path` |
+| `resourceGroups` | `landing_zone.resource_groups[]` |
+| `budgets` | `landing_zone.budgets[]` |
+| `deploymentPrincipalObjectId` | `azure.automation_identity.object_id` |
+| `subscriptionRoles` | `devops.authentication.roles` |
+| `resourceGroupRoles` | `azure.automation_identity.resource_group_roles[]` |
+| `automationIdentityName`, `automationIdentityResourceGroup` | `azure.automation_identity.name`, `.resource_group` |
+| `hubResourceGroup`, `hubNetworkName`, `hubAddressSpace`, `hubDnsServers`, `hubSubnets` | `landing_zone.networks[role=hub]` (`resource_group`, `name`, `address_space`, `dns_servers`, `subnets[]`) |
+| `networkSecurityGroups` | `landing_zone.network_security_groups[]` |
+| `natGateway` | `landing_zone.connectivity.nat_gateway` |
+| `vpnGateway` | `landing_zone.connectivity.vpn_gateway` |
+| `vpnSharedKey` | `landing_zone.connectivity.vpn_gateway.site_to_site[0].shared_key` (a secret reference: resolved at run time) |
+| `vpnRootCertificateData` | `landing_zone.connectivity.vpn_gateway.point_to_site.root_certificate` (a secret reference: resolved at run time) |
+| `bastion` | `landing_zone.connectivity.bastion` |
+| `arcGatewayResourceGroup`, `arcGatewayName` | `networking.outbound.arc_gateway.resource_group` (else `azure.resource_group`), `.name` |
+| `monitoringEnabled`, `logAnalyticsWorkspaceName`, `monitoringResourceGroup`, `logAnalyticsRetentionDays`, `actionGroupName` | `operations.monitoring.enabled`, `.log_analytics_workspace`, `.workspace_resource_group`, `.retention_days`, `.action_group` |
+| `alertEmailAddresses` | `operations.notifications.emails`, `operations.monitoring.alert_email` |
+| `keyVaults` | `key_vaults[]` (name, subscription_id, resource_group, soft_delete_retention_days, allowed_ip_ranges) |
+
+The parameter of every module is in the [README of `src/bicep`](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/src/bicep/README.md#parameter-mapping). The test fails when a `param` is missing from those tables, when a table names a `param` that does not exist, or when a key is not in the registry.
+
+## Run it standalone from a management VM
+
+1. **Build offline.** Compiles to ARM JSON on the screen. Nothing is written, nothing contacts Azure.
+
+   ```powershell
+   bicep build ./src/bicep/main.foundation.bicep --stdout > $null
+   bicep build ./src/bicep/main.management-groups.bicep --stdout > $null
+   bicep build-params ./src/bicep/parameters/foundation.example.bicepparam --stdout > $null
+   bicep lint ./src/bicep/main.foundation.bicep
+   ```
+
+   `az bicep build --file <file> --stdout` is the same with the Azure CLI only.
+
+2. **Write your parameter files** from the examples, outside the toolkit checkout, and set the secret variables for the session:
+
+   ```powershell
+   $env:AZL_VPN_SHARED_KEY = '<resolve landing_zone.connectivity.vpn_gateway.site_to_site[0].shared_key>'
+   ```
+
+3. **Sign in** to the tenant: `az login --tenant <tenant-id>`.
+4. **Preview with `what-if`** and read it.
+5. **Deploy** with `create`, after you have read the preview.
+
+```powershell
+# 1. Management groups and subscription placement (tenant scope)
+az deployment tenant what-if --location <region> `
+    --template-file ./src/bicep/main.management-groups.bicep `
+    --parameters <your>/management-groups.bicepparam
+az deployment tenant create --location <region> --name azl-management-groups `
+    --template-file ./src/bicep/main.management-groups.bicep `
+    --parameters <your>/management-groups.bicepparam
+
+# 2. Foundation of one subscription (subscription scope: select the subscription first)
+az account set --subscription <subscription-id>
+az deployment sub what-if --location <region> `
+    --template-file ./src/bicep/main.foundation.bicep `
+    --parameters <your>/foundation.bicepparam
+az deployment sub create --location <region> --name azl-foundation `
+    --template-file ./src/bicep/main.foundation.bicep `
+    --parameters <your>/foundation.bicepparam
+```
+
+Notes:
+
+- The deployments are incremental (the default) and idempotent: a second run changes nothing that is already as the file says. They never delete anything.
+- A VPN gateway takes 30 to 45 minutes and an Arc gateway 10 to 30 minutes.
+- To deploy one module alone, deploy it at its scope, for example `az deployment group create --resource-group <group> --template-file ./src/bicep/modules/key-vault.bicep --parameters ...`. The scope of each module is the `targetScope` on its first lines.
+- A subscription created by an alias in `main.management-groups.bicep` has no id until it exists. Write the id into `landing_zone.subscriptions[].id` and deploy again to place it.
+- Cost budgets of a resource group (`scope: resource_group`) are subscription budgets filtered to that resource group. The PowerShell script puts them at the resource group; the amount and the alerts are the same.
+
+## Run it from a pipeline
+
+**No toolkit pipeline runs Bicep.** The twelve pipelines do not call `az deployment`, so there is no setup to follow and no run to read. If you add your own job, keep to the same rules as the other routes: sign in with a federated credential (no client secret), run `what-if` in a job of its own first, put an approval environment before `create`, take the parameter values from the same `infrastructure.yml`, and publish the `what-if` output as the evidence. That job is yours to write and test; the toolkit does not provide or check it.
+
+## Validate the code
+
+```powershell
+Import-Module Pester -RequiredVersion 5.9.1
+Invoke-Pester ./tests/bicep/Bicep.Tests.ps1 -Output Detailed
+./scripts/tools/qa/Test-BicepCode.ps1        # builds and lints every .bicep under src
+```
+
+Without the Bicep CLI the build tests are skipped with a message and the documentation tests still run.
+
+## What each template covers
+
+| Guide task (Part 2) | Bicep | PowerShell script | Terraform |
+|---|---|---|---|
+| Phase 01, task 01: management groups | `management-groups` | `Deploy-ManagementGroups.ps1` | `landing-zone` |
+| Phase 01, task 02: subscriptions (new, and placement under a group) | `management-groups` (aliases, placement) | `Deploy-Subscriptions.ps1`, `Invoke-SubscriptionMove-Orchestrated.ps1` | `landing-zone` (placement only) |
+| Phase 01, task 03: resource groups | `resource-groups` | `Deploy-ResourceGroups.ps1` | `landing-zone` |
+| Phase 01, task 04: cost budgets | `cost-budgets` | `Deploy-CostBudgets.ps1` | `cost-budgets` (no root calls it) |
+| Phase 02, tasks 01 and 02: resource providers | Not possible: registration is an action, not a resource | `Register-ResourceProviders.ps1`, `Test-ResourceProviders.ps1` | `resource-providers` (no root calls it) |
+| Phase 03, task 01: deployment identity | `user-assigned-identity` (managed identity only; a service principal is an Entra object) | `New-AutomationManagedIdentity.ps1`, `New-AzureLocalDeploymentServicePrincipal.ps1` | `identity`, `entra-identity` (no root calls it) |
+| Phase 03, task 02: role assignments | `role-assignments-subscription`, `role-assignments`, the role assignments of `key-vault` (Entra groups not covered) | `Set-DeploymentRoleAssignments.ps1`, `Set-EntraGroupRoleAssignments.ps1` | `identity` |
+| Phase 04, task 01: virtual network | `virtual-network` | `Deploy-VirtualNetworks.ps1` | `networking` |
+| Phase 04, task 02: VPN gateway | `vpn-gateway` | `Deploy-VpnGateway.ps1` | `networking` |
+| Phase 04, task 03: site-to-site connection | `vpn-gateway` (the first `site_to_site` entry) | `New-VpnConnection.ps1` | `networking` |
+| Phase 04, task 04: point-to-site | `vpn-gateway` | `Configure-P2sVpn.ps1` | none |
+| Phase 04, task 05: Azure Bastion | `bastion` | `New-AzureBastion.ps1` | `networking` |
+| Phase 04, task 06: network security groups | `network-security-groups` | `New-LandingZoneNsg.ps1` | `networking` |
+| Phase 04, task 07: NAT gateway | `nat-gateway` | `New-NatGateway.ps1` | `networking` |
+| Phase 04, task 08: Arc gateway | `arc-gateway` | `New-ArcGateway.ps1` | `arc-gateway` (no root calls it) |
+| Phase 04, task 09: Log Analytics and the action group | `log-analytics` | `Deploy-LogAnalyticsWorkspace.ps1`, `Deploy-ActionGroup.ps1` | `monitoring` |
+| Phase 04, task 10: Key Vault | `key-vault` | `Deploy-KeyVaults.ps1` | `identity` |
+| Phase 04, task 11: management VMs | Not written | `Deploy-ManagementVMs.ps1` | `compute` |
+| Phase 05: PIM and Conditional Access | Not covered (Entra) | Deferred scripts | none |
+| Part 4: the Azure Local cluster (ARM) | Microsoft's quickstart template; no Bicep of its own | `Invoke-AzureLocalArmDeployment.ps1` | none |
+
+Also not covered: virtual network peering, route tables and Azure Policy.
+
+## Coverage by guide task
+
+The rows below are the rows of the toolkit's coverage matrix with a Bicep template (merged from the toolkit's Bicep guide, because the matrix was written before the templates existed). All of them are standalone only, and none is run by a pipeline. See the [coverage page](./automation-coverage.mdx) for every task.
+
+| Task | Bicep module | Matrix status |
+|---|---|---|
+| [Configure Management Groups](../../implementation/02-azure-foundation/phase-01-landing-zones/full-deployment/task-01-configure-management-groups.mdx) (Ph01 T01, full) | `management-groups` | Partial |
+| [Create Subscriptions](../../implementation/02-azure-foundation/phase-01-landing-zones/full-deployment/task-02-create-subscriptions.mdx) (Ph01 T02, full) | `management-groups (aliases, placement)` | Partial |
+| [Create Resource Groups](../../implementation/02-azure-foundation/phase-01-landing-zones/full-deployment/task-03-create-resource-groups.mdx) (Ph01 T03, full) | `resource-groups` | Complete |
+| [Create Cost Budgets](../../implementation/02-azure-foundation/phase-01-landing-zones/full-deployment/task-04-create-cost-budgets.mdx) (Ph01 T04, full) | `cost-budgets` | Partial |
+| [Configure Management Group](../../implementation/02-azure-foundation/phase-01-landing-zones/simplified-deployment/task-01-configure-management-group.mdx) (Ph01 T01, simplified) | `management-groups` | Partial |
+| [Create Subscription](../../implementation/02-azure-foundation/phase-01-landing-zones/simplified-deployment/task-02-create-subscription.mdx) (Ph01 T02, simplified) | `management-groups (aliases, placement)` | Partial |
+| [Create Resource Groups](../../implementation/02-azure-foundation/phase-01-landing-zones/simplified-deployment/task-03-create-resource-groups.mdx) (Ph01 T03, simplified) | `resource-groups` | Complete |
+| [Create the Automation Identity](../../implementation/02-azure-foundation/phase-03-rbac-permissions/task-01-create-azure-local-deployment-spn.mdx) (Ph03 T01) | `user-assigned-identity (managed identity only)` | Partial |
+| [Assign RBAC Roles](../../implementation/02-azure-foundation/phase-03-rbac-permissions/task-02-assign-rbac-roles.mdx) (Ph03 T02) | `role-assignments-subscription, role-assignments, key-vault (Entra groups not covered)` | Partial |
+| [Virtual Network & Subnets](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-01-virtual-network.mdx) (Ph04 T01) | `virtual-network` | Complete |
+| [VPN Gateway](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-02-vpn-gateway.mdx) (Ph04 T02) | `vpn-gateway` | Complete |
+| [Site-to-Site VPN Connection](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-03-s2s-vpn-connection.mdx) (Ph04 T03) | `vpn-gateway` | Complete |
+| [Point-to-Site VPN Connection](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-04-p2s-vpn-connection.mdx) (Ph04 T04) | `vpn-gateway` | Partial |
+| [Azure Bastion](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-05-azure-bastion.mdx) (Ph04 T05) | `bastion` | Complete |
+| [Network Security Groups](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-06-network-security-groups.mdx) (Ph04 T06) | `network-security-groups` | Complete |
+| [NAT Gateway](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-07-nat-gateway.mdx) (Ph04 T07) | `nat-gateway` | Complete |
+| [Arc Gateway](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-08-arc-gateway.mdx) (Ph04 T08) | `arc-gateway` | Partial |
+| [Log Analytics Workspace](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-09-log-analytics.mdx) (Ph04 T09) | `log-analytics` | Partial |
+| [Key Vault](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-10-key-vault.mdx) (Ph04 T10) | `key-vault` | Complete |
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `bicep` is not found | The Bicep CLI is not installed | `az bicep install`, or use `az bicep build` |
+| The build tests are skipped | No Bicep CLI on the machine | Install it; the documentation tests still run |
+| The tenant-scope deployment is refused | The account has no rights at the tenant root | Management groups and subscription placement need rights at the tenant root; have an account that has them run that step |
+| Role assignments fail | The account cannot write role assignments | Owner, User Access Administrator or Role Based Access Control Administrator on the scope |
+| A subscription from an alias has no id | The alias has not finished creating it | Write the id into `landing_zone.subscriptions[].id` and deploy again |
+| `vpnSharedKey` is empty and the VPN connection is left out | The environment variable is unset | Set `AZL_VPN_SHARED_KEY` in the session that deploys |
+| A resource already exists from another route | PowerShell or Terraform created it | Use one route per resource; do not deploy it with Bicep as well |
+
+## Next
+
+- [Terraform](./terraform.mdx) for the same foundation as state-managed code
+- [PowerShell](./powershell.mdx) for the tasks Bicep does not cover
+- [Coverage by guide task](./automation-coverage.mdx)

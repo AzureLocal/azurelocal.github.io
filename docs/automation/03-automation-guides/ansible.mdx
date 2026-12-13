@@ -1,197 +1,259 @@
 ---
-title: "Ansible Playbooks"
+title: "Ansible Guide"
 sidebar_label: "Ansible"
-sidebar_position: 4
-description: "Ansible playbooks for Azure Local configuration management"
+sidebar_position: 3
+description: "Install, configure and run the toolkit's Ansible playbooks and roles standalone from a control node and from a CI/CD pipeline, check mode first, with one infrastructure.yml. Includes the known gaps."
+category: "Runbook"
+scope: "The Ansible route of the Azure Local toolkit"
+purpose: "Configure the domain controllers, Active Directory, node OS configuration, Arc registration, monitoring and runners with Ansible, and say plainly what works in a pipeline and what does not"
+author: "Azure Local Cloud"
+created: 2026-04-03
+updated: 2026-12-13
+version: "2.0.0"
+tags:
+  - azure-local
+  - automation
+  - ansible
+keywords:
+  - ansible-playbook
+  - check mode
+  - roles
+  - inventory
+status: "Active"
 ---
 
-# Ansible Playbooks
+# Ansible Guide
 
-[![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+[![Ansible](https://img.shields.io/badge/Config-Ansible-EE0000?style=flat-square&logo=ansible)](https://docs.ansible.com/)
 
-> **DOCUMENT CATEGORY**: Reference 
-> **SCOPE**: Ansible automation for configuration management 
-> **PURPOSE**: Document Ansible playbooks used in Azure Local deployments 
-> **MASTER REFERENCE**: [Ansible Documentation](https://docs.ansible.com/)
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: Ansible roles and playbooks of the toolkit (`src/ansible`)
+> **PURPOSE**: Run the on-premises configuration tasks with Ansible, from a control node or from a pipeline, with the same playbooks and the same `infrastructure.yml`
+> **MASTER REFERENCE**: [Ansible documentation](https://docs.ansible.com/)
 
 **Status**: Active
 
----
+## Where Ansible fits
 
-## Overview
+Ansible configures hosts that already exist: the domain controllers, Active Directory, the node operating system, Azure Arc registration, the monitoring agent, and the self-hosted CI/CD runners. It is an alternative to the PowerShell scripts for the same tasks. **Use one route per step, never both.**
 
-Ansible roles and playbooks for the on-premises steps of an Azure Local deployment: the domain controllers, Active Directory preparation, node OS configuration, Azure Arc registration, the monitoring agent, and the self-hosted CI/CD runners. They are an alternative route to the PowerShell scripts in `scripts/deploy` for the same tasks. Do not run both routes for the same step.
+Ansible is the route for a small part of the Implementation guide. The guide pages name Ansible only on the Arc registration page and in this section, so for most tasks the PowerShell script is the documented route. The reasons, task by task, are under [Coverage by guide task](#coverage-by-guide-task). Read the [overview](./index.mdx) first for the model.
 
-**The values come from `infrastructure.yml`.** The roles have no values of their own for the facts of an environment (names, addresses, domain, cloud, versions): `config/variables/scripts/New-IacVariableFiles.ps1` writes the inventories and the variable files from the file, and the registry says, for every variable, which key it comes from. The toolkit test `tests/variables/AnsibleValues.Tests.ps1` fails when a deployment value is written into the code.
-
-The roles use **Ansible Validated Content** collections: `microsoft.ad`, `ansible.windows`, `community.windows`, and `azure.azcollection`.
-
-## Playbooks
-
-| Playbook | Deployment Phase | Target Hosts | Description |
-|---|---|---|---|
-| `05-management-vms.yml` | Part 2, Phase 4 | `domain_controllers` (`serial: 1`) | AD DS promotion of the domain controllers, DNS forwarders |
-| `01-ad-preparation.yml` | Part 3, Phase 1 | `domain_controllers[0]` | The OU and the LCM user (`New-HciAdObjectsPreCreation`), security groups, computer objects, Azure Arc conditional forwarders |
-| `02-os-configuration.yml` | Part 4, Phase 3 | `localhost` (the controller) | Runs `Invoke-AzureLocalOsConfiguration.ps1` through the role `azurelocal_os_configuration` (`src/ansible/roles/azurelocal_os_configuration`) |
-| `03-arc-registration.yml` | Part 4, Phase 4 | `cluster_nodes` | Arc endpoint validation, sign-in, Arc initialization |
-| `04-monitoring-setup.yml` | Part 5, Phase 2 | `cluster_nodes` | Azure Monitor Agent extension, the Azure Local Insights step |
-| `00-cicd-runner.yml` | CI/CD setup | the generated `inventory/cicd-runners.yml` | Configures an existing host as a self-hosted runner |
-| `site.yml` | All | All groups | Master playbook: 05, 01, 02, 03, 04 in that order |
-
-### Execution Order
-
-The domain controllers come first, because the AD preparation runs on the first of them:
-
-```bash
-# Run all phases in order (05, 01, 02, 03, 04). Phase 02 needs the infrastructure file itself.
-ansible-playbook -i inventory/hosts.yml playbooks/site.yml -e @vault.yml \
-  -e azurelocal_os_configuration_infrastructure_file=./infrastructure.yml
-
-# Or run individual phases
-ansible-playbook -i inventory/hosts.yml playbooks/05-management-vms.yml
-ansible-playbook -i inventory/hosts.yml playbooks/01-ad-preparation.yml
-ansible-playbook playbooks/02-os-configuration.yml -e @/srv/azurelocal/os-configuration.yml   # see "OS configuration" below
-ansible-playbook -i inventory/hosts.yml playbooks/03-arc-registration.yml
-ansible-playbook -i inventory/hosts.yml playbooks/04-monitoring-setup.yml
-
-# Run specific tags
-ansible-playbook -i inventory/hosts.yml playbooks/site.yml --tags ad-preparation
-```
-
-Windows Admin Center (`wac-server`) and the syslog receiver (`syslog-receiver`) are not run by any playbook: they are out of scope, kept in the repository and not run.
-
-## Roles
-
-### domain-controller
-Promotes management VMs as domain controllers (playbook 05).
-
-| Task | Module Used | Values |
-|---|---|---|
-| Install AD-Domain-Services feature | `ansible.windows.win_feature` | |
-| Read the DSRM safe-mode password from Key Vault | `azure.azcollection` (on the controller) | `landing_zone.virtual_machines[].dsrm_password` |
-| Promote as new forest, or as a replica | `microsoft.ad.domain`, `microsoft.ad.domain_controller` | `landing_zone.virtual_machines[].dc_promotion` (`new_forest` or `replica`), `identity.active_directory.forest_functional_level` and `domain_functional_level` (`WinThreshold` or `Win2025`, default `WinThreshold`) |
-| Configure the DNS forwarders | `ansible.windows.win_powershell` | `identity.active_directory.dns_forwarders`; when empty, Azure DNS for a VM in Azure only |
-
-### ad-preparation
-Mirrors `scripts/deploy/03-onprem-readiness/phase-01-active-directory/` (playbook 01).
-
-| Task | Module Used | Values |
-|---|---|---|
-| Read the LCM user's password from Key Vault | `azure.azcollection` (on the controller) | `identity.active_directory.lcm_user.password` |
-| Create the OU and the LCM user | Microsoft's `New-HciAdObjectsPreCreation` | `identity.active_directory.ou_path`, `lcm_user.username` |
-| Create the security groups and add their members | `microsoft.ad.group` | `identity.active_directory.security_groups` |
-| Pre-create the computer objects of the nodes and of the cluster | `microsoft.ad.computer` | `precreate_computer_objects` |
-| Create the conditional forwarders of the Azure Arc zones to Azure DNS | `ansible.windows.win_powershell` | on a domain controller in Azure |
-
-No role generates a password: the LCM and DSRM passwords are the Key Vault secrets the deployment reads.
-
-### OS configuration
-Playbook 02 (`src/ansible/playbooks/02-os-configuration.yml`) runs the role `azurelocal_os_configuration` (`src/ansible/roles/azurelocal_os_configuration`) on the controller (`localhost`, `connection: local`). The role is the Ansible front end of `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/Invoke-AzureLocalOsConfiguration.ps1`. **The engine stays PowerShell 7**: Ansible does not connect to the nodes. It starts `pwsh`, passes the wrapper its parameters, pauses for approval between Plan and Apply, shows `report.json` as facts and fails with the wrapper's exit code. The wrapper reads `infrastructure.yml` itself (domain join account, local administrators, join options, the management VLAN, the transport).
-
-Pass the settings with a vars file. Copy `src/ansible/vars/os-configuration.yml.example` to a place outside the repository, set at least `azurelocal_os_configuration_infrastructure_file`, and run:
-
-```bash
-cd src/ansible
-ansible-playbook playbooks/02-os-configuration.yml -e @/srv/azurelocal/os-configuration.yml --check   # Plan only, changes nothing
-ansible-playbook playbooks/02-os-configuration.yml -e @/srv/azurelocal/os-configuration.yml           # Plan, pause for approval, Apply
-```
-
-- Only the answer `yes` at the pause continues; anything else, or the timeout, fails the run with nothing changed. `azurelocal_os_configuration_approved: true` skips the pause on an unattended run.
-- `--check` is the Plan only.
-- In AWX, split the run into a workflow: a plan job, an approval node, then an apply job with `azurelocal_os_configuration_phase: apply` and `azurelocal_os_configuration_approved: true`.
-- The node credential (ISO-installed nodes over WinRM only) comes from Ansible Vault or the environment variables `AZL_NODE_ADMIN_USER` and `AZL_NODE_ADMIN_PASSWORD`. It reaches the wrapper only through the environment of one `no_log` task, never as a command line argument or a log line. For ZTP nodes the wrapper reads `identity.local_admin` from Key Vault.
-
-The controller needs PowerShell 7 with `powershell-yaml`, `Az.Accounts` and `Az.KeyVault`, an Azure sign-in, and a checkout of the toolkit. The role's variables, the credential and AWX are in its README: `src/ansible/roles/azurelocal_os_configuration/README.md`.
-
-There is **one Ansible tree**, `src/ansible`. The former top-level Ansible folder of the toolkit is gone, and so are its separate runner inventory and its stand-alone OS configuration play: playbook 02 is the only Ansible route to the OS configuration. See [Automated OS configuration](./os-configuration/automated-os-configuration.mdx).
-
-### arc-registration
-Mirrors `scripts/deploy/04-cluster-deployment/phase-04-arc-registration/`.
-
-:::warning Known gap: the Ansible role arc-registration needs a client secret
-The Ansible role `arc-registration` of the toolkit (`src/ansible/roles/arc-registration`, run by playbook `03-arc-registration.yml`) signs in as the service principal with a client secret that you pass at run time (`spn_client_secret`, for example with `-e @vault.yml`). This contradicts the rule of this guide that a service principal never uses a client secret (federated credential first, certificate second). Until the role supports a federated credential or a certificate, do not use the Ansible route for Arc registration with a long-lived secret. Use the PowerShell route on this page, which signs in without a secret, or treat the Ansible route as an exception that you accept and record. No fix is documented here because none exists yet.
+:::note What is checked
+The toolkit tests run `ansible-lint`, `yamllint`, `ansible-playbook --syntax-check` on every playbook (skipped when Ansible is not installed) and Pester tests of the layout, the version pins, the docs and the registry keys. The sources do not record the roles being run against real hosts. Run each playbook with `--check --diff` first and read it.
 :::
 
-| Task | Module Used |
+## Prerequisites
+
+| Need | Why |
 |---|---|
-| Validate the Arc endpoints of the cloud (`scenario.cloud`) | `ansible.windows.win_powershell` |
-| Sign in and register the node | `ansible.windows.win_powershell` (`Invoke-AzStackHciArcInitialization`) |
-| Verify Arc agent status | `ansible.windows.win_powershell` (azcmagent show) |
+| A control node: Linux, macOS or WSL | Ansible's control node does not run on Windows directly |
+| Ansible 2.15 or later (ansible-core), Python 3.10 or later | Runs the playbooks. The pipelines pin the versions from `devops.pipelines.tool_versions` |
+| PowerShell 7 with `powershell-yaml`, `Az.Accounts`, `Az.KeyVault` | The generator, the OS configuration role and the BIOS check role start PowerShell scripts |
+| Targets reachable by WinRM with Kerberos on TCP 5986 | The `domain_controllers` and `cluster_nodes` groups |
+| An Azure sign-in on the control node | The roles read the LCM and DSRM passwords from Key Vault there |
+| Your `infrastructure.yml` | The one input |
 
-### monitoring-agents
-Mirrors `scripts/deploy/05-operational-foundations/phase-02-monitoring-observability/`.
-
-| Task | Module Used |
-|---|---|
-| Install Azure Monitor Agent extension | `ansible.windows.win_powershell` |
-| Note the Azure Local Insights step | `ansible.windows.win_powershell` |
-
-It creates no data collection rule: the rule Insights uses is the one the portal creates (`operations.monitoring.data_collection_rule`).
-
-### cicd_runner
-Configures an existing Linux or Windows host as a self-hosted runner for GitHub Actions, GitLab CI/CD or Azure Pipelines (`playbooks/00-cicd-runner.yml` with the generated `inventory/cicd-runners.yml`, from `devops.runners[]`; the account is `devops.runners[].admin_username`, default `runneradmin`).
-
-### wac-server and syslog-receiver
-Out of scope: kept in the repository, run by no playbook.
-
-## Required Collections
-
-| Collection | Version | Purpose |
-|---|---|---|
-| `azure.azcollection` | >= 2.4.0 | Azure resource management, Key Vault secrets |
-| `microsoft.ad` | >= 1.5.0 | Active Directory management |
-| `ansible.windows` | >= 2.3.0 | Core Windows modules |
-| `community.windows` | >= 2.2.0 | Extended Windows modules |
-| `community.general` | >= 9.0.0 | General utilities |
+Install the collections, pinned to the versions the playbooks were checked against:
 
 ```bash
 ansible-galaxy collection install -r src/ansible/collections/requirements.yml
 ```
 
-## Inventory
+| Collection | Pinned version | Used for |
+|---|---|---|
+| `azure.azcollection` | 4.3.0 | Key Vault secret reads |
+| `microsoft.ad` | 1.12.1 | Domain controller promotion, groups, computer objects |
+| `ansible.windows` | 3.9.2 | Core Windows modules |
+| `community.windows` | 3.3.0 | Extended Windows modules |
+| `community.general` | 14.1.0 | General utilities |
 
-`New-IacVariableFiles.ps1` (see [Variables](#variables)) writes the inventory from `infrastructure.yml`:
+## Layout
 
-```yaml
-all:
-  children:
-    domain_controllers:   # landing_zone.virtual_machines[] with role domain_controller
-    management:           # the other landing_zone.virtual_machines[]
-    cluster_nodes:        # nodes[]: host name nodes[].name
-      hosts:
-        azl-node01:
-          ansible_host: 192.0.2.11   # nodes[].management.ip_address
+```text
+src/ansible/
+├── ansible.cfg                 no become method: the plays set become themselves
+├── collections/requirements.yml
+├── inventory/                  hosts.yml.example and cicd-runners.yml.example; the real hosts.yml, group_vars/ and host_vars/ are generated and git-ignored
+├── playbooks/                  00-cicd-runner, 01-ad-preparation, 02-os-configuration, 03-arc-registration,
+│                               04-monitoring-setup, 05-management-vms, 06-bios-idrac-validation, site
+├── roles/                      one folder per role, each with a README
+└── vars/                       os-configuration.yml.example, vault.yml.example
 ```
 
-`cluster_nodes` is the name of the Ansible host group. It is not a key of `infrastructure.yml`: the machines are listed in `nodes[]`. `inventory/hosts.yml.example` and `inventory/cicd-runners.yml.example` are the generator's output for the toolkit's example file.
+The playbook numbers are the order they were written in, not the guide order. `site.yml` runs them in guide order: 05, 01, 02, 03, 04.
 
-## Variables
+| Playbook | Guide task | Hosts |
+|---|---|---|
+| `05-management-vms.yml` | Part 2, Phase 04, VM configuration | `domain_controllers`, one at a time |
+| `01-ad-preparation.yml` | Part 3, Phase 01, tasks 01, 02, 05 | The first of `domain_controllers` |
+| `06-bios-idrac-validation.yml` | Part 4, Phase 01, task 04 (read only) | `localhost` |
+| `02-os-configuration.yml` | Part 4, Phase 03, all steps | `localhost` (the controller) |
+| `03-arc-registration.yml` | Part 4, Phase 04, tasks 01, 02, 04 | `cluster_nodes` |
+| `04-monitoring-setup.yml` | Part 5, Phase 02 | `cluster_nodes` |
+| `00-cicd-runner.yml` | Part 1, CI/CD infrastructure | The generated runner groups |
+| `site.yml` | 05, 01, 02, 03, 04 in order | All |
 
-Variables are generated from the master `infrastructure.yml`:
+`06-bios-idrac-validation.yml` is not in `site.yml`: it runs before the operating system is installed.
+
+## Variables and secrets
+
+Every deployment value comes from `infrastructure.yml`. The roles have no value of their own for the facts of an environment. The generator writes the inventory and variable files, and each variable is registered in `config/variables/schema/master-registry.yaml` under `tools.ansible.variables`:
 
 ```powershell
 ./config/variables/scripts/New-IacVariableFiles.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory D:\work\iac -Target Ansible
 ```
 
-This writes `inventory/hosts.yml`, `inventory/cicd-runners.yml`, `group_vars/` and `host_vars/` (one per machine). Copy them into `src/ansible/inventory/`, where git ignores them. The `group_vars/all.yml` file in that folder is no longer committed: it is always generated (the toolkit keeps a copy for its tests under `tests/variables/fixtures/ansible/inventory/`). Every variable of the inventories, `group_vars`, `host_vars` and the role defaults is registered in the toolkit's registry (`tools.ansible.variables`) with the key it comes from. A secret is never written to these files.
-
-Pass the secrets at run time with Ansible Vault:
-
 ```bash
-ansible-vault create vault.yml
-# domain_admin_password: the value behind identity.active_directory.domain_join_account.password (or lcm_user.password)
-ansible-playbook -i inventory/hosts.yml playbooks/site.yml -e @vault.yml
+cp -r /mnt/d/work/iac/ansible/inventory/* src/ansible/inventory/     # hosts.yml, cicd-runners.yml, group_vars/, host_vars/
 ```
 
-## Repository
+No secret is in a file, and no role generates a password. The LCM and DSRM passwords are read on the controller from the Key Vault secrets the file references. The few values that cannot be a Key Vault reference are passed at run time with Ansible Vault:
 
-Source: `azurelocal-toolkit/src/ansible/`
+```bash
+ansible-vault create vault.yml     # domain_admin_password, spn_client_secret
+```
 
----
+| Variable | When it is needed |
+|---|---|
+| `domain_admin_password` | A replica domain controller (the role stops without it) |
+| `spn_client_secret` | The `arc-registration` role only. See the known gap below |
+| `lcm_password`, `dc_dsrm_password` | Only when the file's reference is not a `keyvault://` reference |
+| `ansible_password` (Windows runners), `ansible_ssh_private_key_file` (Linux runners) | Reaching a runner host |
+| `cicd_runner_registration_token` | Only with `cicd_runner_token_source: variable` |
 
-## Navigation
+:::warning Known gap: the Ansible role arc-registration needs a client secret
+The Ansible role `arc-registration` (`src/ansible/roles/arc-registration`, run by playbook `03-arc-registration.yml`) signs in as the service principal with a client secret that you pass at run time (`spn_client_secret`, for example with `-e @vault.yml`). This contradicts the rule of this guide that a service principal never uses a client secret (federated credential first, certificate second). The playbook asserts that `spn_client_secret` is defined, so it stops without it. This is the only use of a client secret in the toolkit. The owner decision on a secret-free sign-in is pending, and the behaviour of the role is unchanged. Until it is decided, use the PowerShell route for the Arc registration, which signs in without a secret, or accept the Ansible route as an exception that you record. No fix is documented here because none exists yet.
+:::
 
-| Previous | Up | Next |
-|----------|-----|------|
-| [Bicep Templates](./bicep.mdx) | [Part 3: Automation Guides](./index.mdx) | [PowerShell Scripting Guide](./powershell.mdx) |
+## Run it standalone from a control node
+
+Run from `src/ansible`. These commands change the targets. **Always run `--check --diff` first and read the output.**
+
+1. **Generate the inventory and variable files** and copy them into `src/ansible/inventory/` (above).
+2. **Check the syntax** of the playbook: `ansible-playbook -i inventory/hosts.yml playbooks/<name>.yml --syntax-check`.
+3. **Preview.** Run with `--check --diff`. A play marked read only changes nothing. In check mode, tasks that run a PowerShell script on a target report what they would run, and the OS configuration role runs its Plan pass, which is read only.
+4. **Read it.** Check hosts, changes and the plan of the OS configuration.
+5. **Run it** without `--check --diff`.
+6. **Run it again.** The roles are idempotent, so a second run should change nothing.
+
+| Playbook | Preview, nothing changes | Then |
+|---|---|---|
+| `05-management-vms.yml` | `ansible-playbook -i inventory/hosts.yml playbooks/05-management-vms.yml -e @vault.yml --check --diff` | The same without `--check --diff` |
+| `01-ad-preparation.yml` | `... playbooks/01-ad-preparation.yml -e @vault.yml --check --diff` | Without `--check --diff` |
+| `06-bios-idrac-validation.yml` | `ansible-playbook playbooks/06-bios-idrac-validation.yml -e azurelocal_bios_idrac_validation_infrastructure_file=/srv/azurelocal/infrastructure.yml --check --diff` | Read only: the same without `--check`. Fix drift with Part 4 Phase 01 task 05 in PowerShell, run it again |
+| `02-os-configuration.yml` | `ansible-playbook playbooks/02-os-configuration.yml -e @/srv/azurelocal/os-configuration.yml --check` (Plan only) | Without `--check`: Plan, pause for approval, Apply |
+| `03-arc-registration.yml` | `... playbooks/03-arc-registration.yml -e @vault.yml --check --diff` | Without `--check --diff` |
+| `04-monitoring-setup.yml` | `... playbooks/04-monitoring-setup.yml --check --diff` | Without `--check --diff` |
+| `00-cicd-runner.yml` | `ansible-playbook -i inventory/cicd-runners.yml playbooks/00-cicd-runner.yml --check --diff` | Without `--check --diff` |
+| `site.yml` | `... playbooks/site.yml -e @vault.yml -e azurelocal_os_configuration_infrastructure_file=./infrastructure.yml --check --diff` | Without `--check --diff` |
+
+Run one part of `site.yml` with `--tags` (`ad-preparation`, `os-configuration`, `arc-registration`, `monitoring`).
+
+**The OS configuration play is different.** Playbook 02 runs the role `azurelocal_os_configuration` on the controller (`localhost`). The role is the Ansible front end of `Invoke-AzureLocalOsConfiguration.ps1`: **the engine stays PowerShell 7**, and Ansible does not connect to the nodes. It starts `pwsh`, passes the script its parameters, pauses for approval between Plan and Apply, shows `report.json` as facts and fails with the script's exit code. Copy `src/ansible/vars/os-configuration.yml.example` to a place outside the toolkit checkout, set at least `azurelocal_os_configuration_infrastructure_file`, and run it as in the table. Only the answer `yes` at the pause continues; anything else, or the timeout (60 minutes by default), fails the run with nothing changed. `azurelocal_os_configuration_approved: true` skips the pause. See [Automated OS configuration](./os-configuration/automated-os-configuration.mdx).
+
+## Run it from a pipeline
+
+The Ansible stages are part of the `azure-local-deploy` pipeline (GitHub Actions, GitLab CI, Azure DevOps), after the Terraform stages. The [pipelines guide](../02-cicd-pipelines/index.mdx) has the one-time setup.
+
+| Stage | Playbooks | What the job does first |
+|---|---|---|
+| Configure on-prem | 05, 01, 02, 03, in that order | Signs in by `AZL_AUTH_METHOD`, installs Ansible and the collections, runs `New-IacVariableFiles.ps1 -Target Ansible` into a temporary directory, copies `hosts.yml`, `group_vars` and `host_vars` into `src/ansible/inventory` (git-ignored there) |
+| Configure operations | 04 | The same preparation |
+
+Both stages run on the self-hosted runner, behind the approval environment `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`. The files hold subscription IDs and names, so they are never committed or uploaded. No pipeline runs `00-cicd-runner.yml` (the runners are made by the Terraform `cicd-infra` pipeline) or `06-bios-idrac-validation.yml`.
+
+### Known gaps
+
+What this means for the pipeline, read from the shipped files:
+
+- **Arc registration needs a secret the pipeline does not pass.** The job runs `ansible-playbook ... playbooks/03-arc-registration.yml` with no `-e @vault.yml`, and the playbook asserts that `spn_client_secret` is defined. Until the owner decision is made and a way to supply or remove the secret exists, that step cannot complete in the pipeline.
+- **The OS configuration play waits for an answer a job cannot give.** The job runs playbook 02 with the role's default phase (`both`: Plan, a pause for approval, Apply) and does not set `azurelocal_os_configuration_approved: true`. The pipeline has its own plan, approval and apply for the OS configuration: the `os-configuration` pipeline, which runs the PowerShell orchestrator. Use that one for Phase 03.
+- **Not run by a pipeline:** `00-cicd-runner.yml`, `06-bios-idrac-validation.yml`, the roles `wac-server` and `syslog-receiver` (out of scope, in no playbook), and everything the roles leave to PowerShell (see the coverage below).
+- **Role folder names contain hyphens** (`ad-preparation`, `arc-registration`, `domain-controller`, `monitoring-agents`). `ansible-lint`'s `role-name` rule rejects them and is skipped, because the registry names the roles by folder path. Renaming needs the registry change first.
+- **No role** exists for DNS node A records, service and admin accounts, or Part 4 Phase 06. Those stay PowerShell.
+
+## Roles
+
+| Role | What it does | Values it reads |
+|---|---|---|
+| `domain-controller` (playbook 05) | Installs AD DS and promotes the VM as a new forest or a replica; DNS forwarders | `landing_zone.virtual_machines[].dc_promotion`, `identity.active_directory.forest_functional_level`, `.domain_functional_level`, `.dns_forwarders`; the DSRM password from Key Vault |
+| `ad-preparation` (playbook 01) | Runs Microsoft's `New-HciAdObjectsPreCreation` for the OU and the LCM user, creates the security groups and their members, pre-creates computer objects when asked, creates the conditional forwarders of the Azure Arc zones on a domain controller in Azure | `identity.active_directory.ou_path`, `.lcm_user.*`, `.security_groups`, `precreate_computer_objects` |
+| `azurelocal_os_configuration` (playbook 02) | Front end of `Invoke-AzureLocalOsConfiguration.ps1` (see above) | The file itself, read by the script |
+| `azurelocal_bios_idrac_validation` (playbook 06) | Read only check of the BIOS and BMC settings of the nodes. Starts `Test-BiosIdracSettings.ps1`. Remediation stays PowerShell | The file, read by the script |
+| `arc-registration` (playbook 03) | Checks the endpoints of the cloud (`scenario.cloud`), runs `Invoke-AzStackHciArcInitialization` on each node, checks `azcmagent show`. Needs `spn_client_secret` | `scenario.cloud` |
+| `monitoring-agents` (playbook 04) | Installs the Azure Monitor Agent extension on each node and notes the Azure Local Insights step. Creates no data collection rule | `operations.monitoring.*` |
+| `cicd_runner` (playbook 00) | Configures an existing Linux or Windows host as a self-hosted runner | `devops.runners[]`, `devops.platform`, `devops.url` |
+| `wac-server`, `syslog-receiver` | None. Out of scope, in no playbook | |
+
+## Validate the code
+
+```bash
+cd src/ansible
+ansible-lint playbooks/ roles/
+yamllint .
+ansible-playbook -i inventory/hosts.yml playbooks/<name>.yml --syntax-check    # inventory/hosts.yml is a copy of hosts.yml.example
+```
+
+```powershell
+Invoke-Pester ./tests/ansible        # syntax-check of every playbook, layout, pins, docs, registry keys
+Invoke-Pester ./tests/variables/AnsibleValues.Tests.ps1, ./tests/variables/IacVariables.Tests.ps1
+```
+
+`AnsibleValues.Tests.ps1` fails when a deployment value is written into a role. A passing check run shows the code is well formed. It does not show a deployment.
+
+## Coverage by guide task
+
+Rows of the toolkit's coverage matrix that name a playbook or role. For every other guide task, no Ansible role exists and the PowerShell script is the route. The full list, with the reason Ansible is not the route (for example, devices that are not inventory hosts, or tasks that change firmware), is on the [coverage page](./automation-coverage.mdx).
+
+| Task | Playbook and role | Run in a pipeline | Matrix status |
+|---|---|---|---|
+| [Deploy the runners](../01-cicd-infra/phase-01-cicd-setup/task-06-deploy-runners.mdx) (Ph01 T06) | `00-cicd-runner.yml`, role `cicd_runner` | Yes: `cicd-infra` | Complete |
+| [Deploy Management VMs](../../implementation/02-azure-foundation/phase-04-azure-management-infrastructure/02-manual-deployment/task-11-deploy-management-vms.mdx) (Ph04 T11) | `05-management-vms.yml`, role `domain-controller` | Yes, through the tool: `azure-local-deploy` (terraform-plan, terraform-apply); `azure-local-deploy` (configure-onprem, playbook 05) | Complete |
+| [OU Creation & Pre-Creation Artifacts](../../implementation/03-onprem-readiness/phase-01-active-directory/task-01-ou-creation-pre-creation-artifacts.mdx) (Ph01 T01) | `01-ad-preparation.yml`, role `ad-preparation` | Yes, through the tool: `azure-local-deploy` (configure-onprem, playbook 01) | Partial |
+| [Security Groups](../../implementation/03-onprem-readiness/phase-01-active-directory/task-02-security-groups.mdx) (Ph01 T02) | role `ad-preparation` (security groups) | Yes, through the tool: `azure-local-deploy` (configure-onprem, playbook 01) | Complete |
+| [DNS Node A Records](../../implementation/03-onprem-readiness/phase-01-active-directory/task-03-dns-node-a-records.mdx) (Ph01 T03) | role `ad-preparation` (conditional forwarders only) | No | Partial |
+| [Service & Admin Accounts](../../implementation/03-onprem-readiness/phase-01-active-directory/task-04-service-admin-accounts.mdx) (Ph01 T04) | role `ad-preparation` (LCM user only) | Yes, through the tool: `azure-local-deploy` (configure-onprem, playbook 01) | Partial |
+| [Group Assignments](../../implementation/03-onprem-readiness/phase-01-active-directory/task-05-group-assignments.mdx) (Ph01 T05) | role `ad-preparation` (group members) | Yes, through the tool: `azure-local-deploy` (configure-onprem, playbook 01) | Complete |
+| [BIOS and iDRAC Settings Validation](../../implementation/04-cluster-deployment/phase-01-hardware-provisioning/task-04-bios-and-idrac-settings-validation.mdx) (Ph01 T04) | `06-bios-idrac-validation.yml`, role `azurelocal_bios_idrac_validation` (read only; added after the matrix) | No | Partial |
+| [Enable WinRM for Remote Management](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-01-enable-winrm-for-remote-management.mdx) (Ph03 T01) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Enable RDP](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-02-enable-rdp.mdx) (Ph03 T02) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Configure Static IP Address](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-03-configure-static-ip-address.mdx) (Ph03 T03) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Disable DHCP on All Adapters](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-04-disable-dhcp-on-management-adapter.mdx) (Ph03 T04) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Configure DNS Servers](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-05-configure-dns-servers.mdx) (Ph03 T05) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Verify DNS Client Configuration](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-06-verify-dns-client-configuration.mdx) (Ph03 T06) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Configure Time Synchronization (NTP)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-07-configure-time-synchronization-ntp.mdx) (Ph03 T07) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Enable ICMP (Ping)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-08-enable-icmp-ping.mdx) (Ph03 T08) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Disable Unused Network Adapters](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-09-disable-unused-network-adapters.mdx) (Ph03 T09) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Configure Hostname](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-10-configure-hostname.mdx) (Ph03 T10) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Stage the SBE and OEM Drivers](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-10a-stage-the-sbe-and-oem-drivers.mdx) (Ph03 T10a) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Clear Previous Storage Configuration (Conditional)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-11-clear-previous-storage-configuration-conditional.mdx) (Ph03 T11) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Install FC HBA Drivers (Conditional)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-12-install-fc-hba-drivers-conditional.mdx) (Ph03 T12) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Partial |
+| [Configure MPIO and Vendor MSDSM (Conditional)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-13-configure-mpio-and-vendor-msdsm-conditional.mdx) (Ph03 T13) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Verify SAN LUN Presentation (Conditional)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-14-verify-san-lun-presentation-conditional.mdx) (Ph03 T14) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Complete Combined Script (All Steps)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-15-complete-combined-script-all-steps.mdx) (Ph03 T15) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Register Cluster Nodes with Azure Arc](../../implementation/04-cluster-deployment/phase-04-arc-registration/task-02-register-cluster-nodes-with-azure-arc.mdx) (Ph04 T02) | `03-arc-registration.yml`, role `arc-registration` (client secret exception) | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Configure Azure Monitor Agent](../../implementation/05-operational-foundations/phase-02-monitoring-observability/task-02-configure-azure-monitor-agent.mdx) (Ph02 T02) | `04-monitoring-setup.yml`, role `monitoring-agents` | Yes, through the tool: `azure-local-deploy` (configure-operations, playbook 04) | Complete |
+| [Deploy Windows Admin Center](../../implementation/05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) (Ph02 T05) | role `wac-server` (not wired into any playbook) | No | Partial |
+| [Configure Network Device Logging](../../implementation/05-operational-foundations/phase-02-monitoring-observability/task-07-configure-network-device-logging.mdx) (Ph02 T07) | role `syslog-receiver` (not wired into any playbook) | No | Partial |
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Missing required Arc registration variables ... spn_client_secret` | The playbook asserts the secret | Pass `-e @vault.yml`, or use the PowerShell route |
+| `No inventory` or `host not found` | The generated inventory is not in `src/ansible/inventory/` | Run `New-IacVariableFiles.ps1 -Target Ansible` and copy the files |
+| WinRM Kerberos error | No Kerberos ticket, or the target is not reachable on TCP 5986 | Check DNS and time, `kinit`, and the route to the target |
+| A role cannot read a Key Vault secret | The control node is not signed in to Azure, or the account lacks Key Vault Secrets User | `az login`, then check the role on the vault |
+| `role-name` lint errors | The hyphenated role folder names | The rule is skipped in `.ansible-lint`; run lint from `src/ansible` |
+| The OS configuration play stops at "APPROVAL NEEDED" | It is waiting for `yes` | Answer it at the terminal, or set `azurelocal_os_configuration_approved: true` for an unattended run |
+| `--check` shows no change for a script task | In check mode a PowerShell task only reports what it would run | Read the report; run for real to apply |
+
+## Next
+
+- [PowerShell](./powershell.mdx) for the tasks Ansible does not cover
+- [Terraform](./terraform.mdx) and [Bicep](./bicep.mdx) for the Azure foundation
+- [Pipelines guide](../02-cicd-pipelines/index.mdx)
+- [Coverage by guide task](./automation-coverage.mdx)

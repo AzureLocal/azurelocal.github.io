@@ -1,115 +1,237 @@
 ---
-title: "PowerShell Scripting Guide"
+title: "PowerShell Guide"
 sidebar_label: "PowerShell"
-sidebar_position: 5
-description: "PowerShell scripting patterns, helper usage, and variable loading for Azure Local automation."
+sidebar_position: 1
+description: "Install, configure and run the toolkit's PowerShell scripts and orchestrators standalone from a management VM and from a CI/CD pipeline, with the same scripts and the same infrastructure.yml."
+category: "Runbook"
+scope: "The PowerShell route of the Azure Local toolkit"
+purpose: "Show how to run a task script or an orchestrator, preview first, from a management VM and from a pipeline, and what each guide Part has"
+author: "Azure Local Cloud"
+created: 2026-04-03
+updated: 2026-12-13
+version: "2.0.0"
+tags:
+  - azure-local
+  - automation
+  - powershell
+keywords:
+  - PowerShell 7
+  - infrastructure.yml
+  - WhatIf
+  - orchestrator
+status: "Active"
 ---
 
-# PowerShell Scripting Guide
+# PowerShell Guide
 
-[![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
-[![PowerShell](https://img.shields.io/badge/Scripting-PowerShell-5391FE?style=flat-square&logo=powershell)](https://learn.microsoft.com/en-us/powershell/)
+[![PowerShell](https://img.shields.io/badge/Scripting-PowerShell_7-5391FE?style=flat-square&logo=powershell)](https://learn.microsoft.com/en-us/powershell/)
 
-> **DOCUMENT CATEGORY**: Reference
-> **SCOPE**: PowerShell automation patterns and helper usage
-> **PURPOSE**: Document how Azure Local PowerShell automation is structured and executed
-> **MASTER REFERENCE**: [Microsoft Learn - PowerShell](https://learn.microsoft.com/en-us/powershell/)
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: The toolkit's PowerShell scripts and orchestrators
+> **PURPOSE**: Run any scripted guide task from a management VM, or from a pipeline, with the same script and the same `infrastructure.yml`
+> **MASTER REFERENCE**: [Microsoft Learn: PowerShell](https://learn.microsoft.com/en-us/powershell/)
 
 **Status**: Active
 
-## Overview
+## Where PowerShell fits
 
-PowerShell provides the orchestration layer for much of the Azure Local automation estate. It is used to load variables, execute helper-driven workflows, run platform-specific deployment tasks, and bridge stages where Infrastructure as Code tools cannot fully automate the outcome.
+PowerShell is the main route. It has a script for most guide tasks, and it is the engine for the work that no other tool does: the BMCs, the node operating system, the cluster deployment, post-deployment, validation and day 2. The Ansible OS configuration role only starts the PowerShell script, and every pipeline of Parts 4 to 8 starts one.
 
-## Where PowerShell Fits
+Read the [overview](./index.mdx) first for the model: one `infrastructure.yml`, a preview before every change, two ways to run.
 
-| Area | Typical Use |
+## Prerequisites
+
+| Need | Why | Check |
+|---|---|---|
+| PowerShell 7.0 or later | Every script starts with `#Requires -Version 7.0`. Windows PowerShell 5.1 is not supported | `$PSVersionTable.PSVersion` |
+| The `powershell-yaml` module | Reads `infrastructure.yml` | `Get-Module -ListAvailable powershell-yaml` |
+| `Az.Accounts`, `Az.Resources`, `Az.KeyVault`, plus the module a task names | Sign-in, Azure reads and writes, secret reads. Each task page lists the modules its script needs | `Get-Module -ListAvailable Az.*` |
+| Azure CLI | Only for the `.azcli.ps1` variants | `az --version` |
+| The toolkit repository | The scripts and the shared modules under `scripts/common` | `git clone https://github.com/AzureLocal/azurelocal-toolkit` |
+| Your `infrastructure.yml` | The one input. Keep it outside the toolkit checkout (a pipeline reads it from your private repository) | `Test-Path ./infrastructure.yml` |
+| Network and roles | Outbound HTTPS to Azure, a route to the nodes (WinRM 5985 or 5986) for node work, and the Azure roles of the task | [Management host requirements](../../implementation/02-azure-foundation/management-host-requirements.mdx) |
+
+Install the modules once:
+
+```powershell
+Install-Module powershell-yaml -Scope CurrentUser
+Install-Module Az.Accounts, Az.Resources, Az.KeyVault -Scope CurrentUser
+```
+
+A script that cannot find a module stops and names it. The pipelines install the same modules at the versions of `devops.pipelines.tool_versions` in your file.
+
+## Layout
+
+| Path | What it holds |
 |---|---|
-| Variable loading | Read and validate `infrastructure.yml` |
-| Script orchestration | Chain multi-step deployment tasks |
-| Azure automation | Execute `Az` module workflows and helper functions |
-| On-premises execution | Configure nodes, trigger validations, and perform operational tasks |
-| Wrapper scripts | Drive Terraform, Ansible, and external tooling consistently |
+| `scripts/deploy/<part>/<phase>/<task>/powershell/` | One folder per guide task, mirroring the Implementation guide. The task script is here |
+| `scripts/deploy/<part>/<phase>/<task>/azurecli/` | The Azure CLI variant of the task. It is still a PowerShell 7 script (`*.azcli.ps1`) that calls `az` |
+| `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/` | `Invoke-AzureLocalOsConfiguration.ps1`, the orchestrator of Phase 03 |
+| `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/` | `Invoke-AzureLocalPreClusterVerification.ps1` and `Invoke-AzureLocalArmDeployment.ps1` |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/` | `Invoke-AzureLocalPostDeployment.ps1` and its step table `PostDeploymentSteps.psd1` |
+| `scripts/common/` | Shared modules: `infrastructure` (reads and validates the file), `secrets`, `remoting`, `discovery`, `arm-deployment`, `node-configuration`, `post-deployment`, `sdn`, `sbe`, `cicd-infra` and others |
+| `scripts/deferred/`, `scripts/optional/` | Backup and DR, Windows Admin Center, OMIMSWAC, network device logging, PIM and Conditional Access, paid Defender plans. No pipeline calls them |
+| `scripts/tools/qa/` | Checks for the code itself: `Test-PowerShellScripts.ps1`, `Test-TerraformCode.ps1`, `Test-AnsibleCode.ps1`, `Test-BicepCode.ps1` |
+| `config/variables/` | The registry, the schema, the templates and the examples |
+| `tests/<topic>/*.Tests.ps1` | Pester 5 tests, one folder per topic |
 
-## Common Script Patterns
+Which task folders hold a real script is in the toolkit's generated [script status](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/script-status.md) page: of 118 task folders, 84 have a PowerShell script and 34 do not.
 
-| Pattern | Purpose |
-|---|---|
-| **Direct Script** | Run directly on the target node or management host |
-| **Orchestrated Script** | Execute from a management server across multiple systems |
-| **Azure CLI Variant** | PowerShell wrapper around `az` commands where needed |
+**Script names.** `Invoke-<Thing>-Orchestrated.ps1` runs a task across several machines from a management server. `*.azcli.ps1` is the Azure CLI variant. A script that prints `NOT IMPLEMENTED` and exits with code 3 is a placeholder: it does nothing, and the [coverage page](./automation-coverage.mdx) marks its task as Missing or Partial.
 
-## Variable Loading
+## Variables
 
-PowerShell automation starts by loading the shared configuration, the master `infrastructure.yml`:
+Scripts take their values from `infrastructure.yml`, through the shared module:
 
 ```powershell
 Import-Module ./scripts/common/infrastructure/AzlInfrastructure.psm1
-$infra = Import-AzlInfrastructure -Path ./infrastructure.yml   # stops if the file has errors
+$infra = Import-AzlInfrastructure -Path ./infrastructure.yml    # stops when the file has errors
+Get-AzlInfrastructureValue -Infrastructure $infra -Path 'azure.location'
 ```
 
-The script resolves environment-specific values from the central source of truth instead of hard-coding them inline. A test fails the build when a script carries a value that a deployment chooses. A script parameter that is not registered in the master registry fails a test too.
+Rules the toolkit tests enforce:
 
-## Helper Usage
+- A script has no name, address, subscription or version of its own for the facts of an environment. A test fails the build when one is written into a script.
+- A script parameter that is not in the registry (`config/variables/schema/master-registry.yaml`) fails a test too.
+- A secret in the file is a reference (`keyvault://`, `env://`, `file://` or `command://`), read by one resolver, `AzlSecret.psm1`, at run time. No script prints one.
+- `-InfrastructureFile` is required. There is no default path, no environment variable and no search.
 
-Common helpers cover:
-
-- Loading and validating the infrastructure file (`AzlInfrastructure.psm1`)
-- Variable lookups by path (`Get-AzlInfrastructureValue`)
-- Resolving secret references: `keyvault://`, `env://`, `file://` and `command://` (`AzlSecret.psm1`)
-- Writing the Terraform and Ansible variable files (`config/variables/scripts/New-IacVariableFiles.ps1`)
-- Progress lines with an optional `-LogPath` file, and preflight validation
-
-## Execution Guidance
-
-Use PowerShell when you need:
-
-- Strong operational control over sequence and retries
-- Local execution on Windows-based management systems
-- Deep integration with Azure PowerShell modules
-- A wrapper layer around Terraform, Ansible, or Azure CLI tasks
-
-For the execution model used by the main delivery runbook, also see [How to Use This Runbook](../../implementation/02-how-to-use-this-runbook.mdx).
-
-## Entry Points for the Azure Local Deployment Flow
-
-These scripts take the master `infrastructure.yml` and run unchanged on a workstation or in a pipeline (PowerShell 7):
-
-| Script | Phase | Guide |
-|---|---|---|
-| `scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1` | Discovery, read only: the BMC hardware inventory (any maker), the Dell iDRAC discovery, the Azure tenant and the Active Directory inventory, into one report (`discovery-report.json`, `summary.md`). Exit code 0 every step succeeded, 1 a step failed, 2 bad input, including a file that cannot be read as YAML (nothing runs) | [Task 02: Hardware Discovery](../../implementation/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api.mdx) |
-| `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/Invoke-AzureLocalOsConfiguration.ps1` | OS configuration of every node: plan, apply, verify, one report | [Automated OS configuration](./os-configuration/automated-os-configuration.mdx) |
-| `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1` | The pre-cluster verification gate, read only: every prerequisite check before the ARM Validate, with a verdict the ARM run reads | [Pre-cluster verification gate](./arm-validate-deploy.mdx#pre-cluster-verification-gate) |
-| `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalArmDeployment.ps1` | Preconditions, ARM Validate, approval, ARM Deploy | [ARM Validate and Deploy](./arm-validate-deploy.mdx) |
-
-Each has a pipeline on GitHub Actions, GitLab CI and Azure DevOps that runs the script and nothing else: see [the route table](../02-cicd-pipelines/index.mdx#pipelines-of-the-deployment-route).
-
-## Repository Areas
-
-| Path | Purpose |
-|---|---|
-| `scripts/common/` | Shared helpers and reusable utilities |
-| `scripts/deploy/` | Deployment phase scripts. The generated [script status](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/script-status.md) page says which task has a real script |
-| `scripts/deploy/07-validation-handover/` | Validation checks, the deployment documentation and the customer transfer |
-| `config/variables/` | Shared configuration consumed by the scripts |
-
-## Example Exports
+Check the file before any run:
 
 ```powershell
-./config/variables/scripts/New-IacVariableFiles.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory D:\work\iac
+./scripts/common/infrastructure/Test-InfrastructureFile.ps1 -Path ./infrastructure.yml
 ```
 
-## Relationship to Other Guides
+It prints every finding and ends with exit code 0 when there is no error (warnings do not fail) and 1 when there is one. `-AsJson` writes the findings for another tool.
 
-- Use [Terraform Modules](./terraform.mdx) when PowerShell is orchestrating Terraform workflows
-- Use [Ansible Playbooks](./ansible.mdx) when PowerShell is driving or preparing Ansible execution
-- Use the [Implementation Guide](../../implementation/index.mdx) for the broader deployment sequence
+## Run it standalone from a management VM
 
----
+This is the whole sequence for one task. Replace the script with the one the task page names.
 
-## Navigation
+1. **Check the file.** Run `Test-InfrastructureFile.ps1` as above. Fix every error.
+2. **Sign in.** As yourself: `Connect-AzAccount -Tenant <tenant-id>` (or `az login --tenant <tenant-id>` for an `.azcli.ps1` script). Unattended: `./scripts/common/utilities/helpers/Connect-AzureSession.ps1 -InfrastructureFile ./infrastructure.yml -AsAutomationIdentity`. The task scripts never sign in themselves.
+3. **Preview.** Run the script with `-WhatIf`. It reads what exists and lists what it would do. Nothing changes.
+4. **Read the preview.** Check the names, the scope and the count of changes against what you expect.
+5. **Run it.** The same command without `-WhatIf`.
+6. **Read the result.** The exit code and the report. Run it again: the scripts are idempotent, and a second run reports what is already in place.
 
-| Previous | Up | Next |
-|----------|-----|------|
-| [Ansible Playbooks](./ansible.mdx) | [Part 3: Automation Guides](./index.mdx) | [ARM Validate and Deploy](./arm-validate-deploy.mdx) |
+```powershell
+$file = './infrastructure.yml'
+./scripts/common/infrastructure/Test-InfrastructureFile.ps1 -Path $file
+
+Connect-AzAccount -Tenant '<tenant-id>'
+
+$task = './scripts/deploy/02-azure-foundation/phase-01-landing-zones/full-deployment/task-03-create-resource-groups/powershell/Deploy-ResourceGroups.ps1'
+& $task -InfrastructureFile $file -WhatIf     # preview, nothing changes
+& $task -InfrastructureFile $file             # create
+& $task -InfrastructureFile $file             # again: reported as AlreadyExists
+```
+
+**Exit codes of a task script.** 0 the task is in place (done now, already there, or planned under `-WhatIf`). 1 an Azure call or a precondition failed. 2 a value of the file is missing or not usable. 3 a placeholder script. Each script's own help (`Get-Help <script> -Full`) lists its codes and the keys it reads.
+
+**Log file.** Most scripts take `-LogPath <file>` to append their progress lines. Keep it outside the toolkit checkout.
+
+### Orchestrators
+
+An orchestrator runs a whole phase in one command, with a read-only mode first. Use it instead of the single task scripts it covers.
+
+| Orchestrator | Covers | Modes | Exit codes | Guide |
+|---|---|---|---|---|
+| `scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1` | Discovery: the BMC hardware inventory, the Dell iDRAC discovery, the Azure tenant and Active Directory inventory. Read only | `-Scope`, `-WriteBack` | 0 all steps succeeded, 1 a step failed, 2 bad input | [Discovery](./discovery.mdx) |
+| `Invoke-AzureLocalOsConfiguration.ps1` | Part 4 Phase 03, tasks 01 to 16 | `-Mode Plan` or `Apply` | 0 every node converged, 1 a node failed or did not converge, 2 bad input or nothing reachable | [OS configuration](./os-configuration/automated-os-configuration.mdx) |
+| `Invoke-AzureLocalPreClusterVerification.ps1` | The prerequisite checks before the ARM Validate. Read only unless `-Fix` or `-InstallEnvironmentChecker` | `-Mode Plan` or `Verify` | 0 Plan done or verdict Pass, 1 verdict Fail or a run failure, 2 bad input, 3 a partial run | [Pre-cluster verification](./pre-cluster-verification.mdx) |
+| `Invoke-AzureLocalArmDeployment.ps1` | Part 4 Phase 05: preconditions, ARM Validate, approval, ARM Deploy | `-Mode Plan`, `Validate`, `Deploy`, `ValidateAndDeploy` | 0 the requested part succeeded, 1 a precondition or the deployment failed, 2 bad input | [ARM Validate and Deploy](./arm-validate-deploy.mdx) |
+| `Invoke-AzureLocalPostDeployment.ps1` | Part 4 Phase 06, the eleven tasks 01 to 11 (not task 12, GPUs) | `-Mode Plan` or `Apply`, `-Only`, `-From`, `-To` | 0 every selected step passed, was planned or skipped, 1 a step failed, 2 bad input or a refusal, 3 stopped after a step with warnings | [Phase automation map](./phase-automation-map.mdx) |
+
+The post-deployment orchestrator covers only the eleven Phase 06 tasks. Its steps, their order and what makes each apply are one table, `PostDeploymentSteps.psd1`, beside it.
+
+```powershell
+# OS configuration: plan first, read the report, then apply
+./scripts/deploy/04-cluster-deployment/phase-03-os-configuration/Invoke-AzureLocalOsConfiguration.ps1 `
+    -InfrastructureFile ./infrastructure.yml -Mode Plan -ReportDirectory ./osconfig-plan
+./scripts/deploy/04-cluster-deployment/phase-03-os-configuration/Invoke-AzureLocalOsConfiguration.ps1 `
+    -InfrastructureFile ./infrastructure.yml -Mode Apply -ReportDirectory ./osconfig-report
+
+# Pre-cluster verification, then the ARM run that reads its result
+./scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1 `
+    -InfrastructureFile ./infrastructure.yml -Mode Verify -OsConfigurationReport ./osconfig-report
+./scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalArmDeployment.ps1 `
+    -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -Mode Validate
+
+# Post-deployment: one task, plan then apply
+./scripts/deploy/04-cluster-deployment/phase-06-post-deployment/Invoke-AzureLocalPostDeployment.ps1 `
+    -InfrastructureFile ./infrastructure.yml -LogPath ./post-deployment -Mode Plan -Only task-08
+```
+
+Orchestrators that touch the nodes read the node login from the secret reference in the file, from Key Vault, with your Azure sign-in.
+
+## Run it from a pipeline
+
+A pipeline starts the same script with the same values. The values come from the repository variables that Task 05 of the CI/CD setup sets from your file, and the file itself is named by `AZL_INFRASTRUCTURE_FILE`.
+
+| Script | Pipeline |
+|---|---|
+| `Deploy-CicdRunners.ps1` (Part 1, Task 06) | `cicd-infra` |
+| `Invoke-AzlDiscoveryRun.ps1` | `discovery` |
+| `Invoke-AzureLocalOsConfiguration.ps1` | `os-configuration` |
+| `Invoke-AzureLocalPreClusterVerification.ps1` | `pre-cluster-verification` |
+| `Invoke-AzureLocalArmDeployment.ps1` | `arm-deployment` |
+| `Invoke-AzureLocalPostDeployment.ps1` | `post-deployment` |
+| `Test-AzureLocalClusterHealth.ps1`, `Test-ArcConnectivity.ps1`, `Test-NetworkConfiguration.ps1`, `Test-StoragePerformance.ps1` (Part 7) | `validation` |
+| `Get-AvailableSolutionUpdate.azcli.ps1` or `.ps1`, `Start-AzureLocalSolutionUpdate.ps1`, `Invoke-NodeMaintenanceReboot.ps1`, `Invoke-ClusterOperations.ps1` (Part 8) | `day2-check-updates`, `day2-update`, `day2-node-maintenance`, `day2-cluster-operations` |
+
+Each of these pipelines exists on GitHub Actions, GitLab CI and Azure DevOps. The [pipelines guide](../02-cicd-pipelines/index.mdx) has the setup, the run inputs of each and how to read the evidence. A plan job runs first and every change waits for an approval environment.
+
+**What no pipeline calls.** No pipeline runs any task script under `scripts/deploy/02-*`, `03-*`, `05-*` or `06-*`, or anything under `scripts/deferred` or `scripts/optional`. For those tasks the pipeline route is Terraform and Ansible (Part 2, Part 3 Active Directory, and the monitoring agent of Part 5), or there is none. Run those scripts standalone. The [coverage page](./automation-coverage.mdx) says which.
+
+## Validate the code
+
+These checks need no Azure sign-in and change nothing:
+
+```powershell
+Install-Module Pester -RequiredVersion 5.9.1 -Scope CurrentUser
+Invoke-Pester ./tests/azure-foundation -Output Detailed      # one topic
+Invoke-Pester ./tests -Output Minimal                        # all of them
+./scripts/tools/qa/Install-QADependencies.ps1
+./scripts/tools/qa/Test-PowerShellScripts.ps1                # PSScriptAnalyzer
+```
+
+Pester tests run offline and mock the Azure and node calls. A passing test shows that a script handles its inputs and its mocked answers. It does not show a deployment.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `The powershell-yaml module is required` | The module is not installed | `Install-Module powershell-yaml -Scope CurrentUser` |
+| `#Requires` error naming version 7 | The session is Windows PowerShell 5.1 | Start `pwsh` |
+| Exit code 2 and a message naming a key | A value of the file is missing, is not a GUID, or is the all-zero placeholder | Fix the key in `infrastructure.yml`, run `Test-InfrastructureFile.ps1` |
+| Exit code 1, not signed in or wrong tenant | No Az context, or a context for another tenant | `Connect-AzAccount -Tenant <tenant-id>`, then `Get-AzContext` |
+| Exit code 1, authorization failed | The identity lacks the role of the task | The role matrix is on [the deployment identity model](../../implementation/02-azure-foundation/deployment-identity-model.mdx) |
+| `NOT IMPLEMENTED` and exit code 3 | A placeholder script | Use another route for the task; the coverage page lists them |
+| A secret reference cannot be read | The account cannot read the Key Vault secret, or the vault is not listed under `key_vaults` | Key Vault Secrets User on the vault, and check the reference |
+| An orchestrator cannot reach the nodes | No route to the management addresses, or WinRM closed | Run from a host on the management network, or see the transport rules on [OS configuration](./os-configuration/automated-os-configuration.mdx) |
+| The ARM run refuses to start | No passing, current pre-cluster verification for the same file | Run the pre-cluster verification, see [its page](./pre-cluster-verification.mdx) |
+
+## Coverage by guide task
+
+The counts below are by Part of the Implementation guide. They come from the toolkit's [automation coverage matrix](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/automation-coverage.md) (150 rows). "Has a script" counts the rows whose task is run standalone by a script. Every task, its script, its status and what is missing is on the [coverage page](./automation-coverage.mdx).
+
+| Part | Rows | Complete | Partial | Missing | Manual by design | Run standalone by a script | Run in a pipeline by the script |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Part 1 | 6 | 6 | 0 | 0 | 0 | 6 | 1 |
+| Part 2 | 23 | 10 | 13 | 0 | 0 | 23 | 0 |
+| Part 3 | 14 | 4 | 9 | 0 | 1 | 12 | 4 |
+| Part 4 | 69 | 40 | 17 | 3 | 9 | 50 | 46 |
+| Part 5 | 19 | 1 | 18 | 0 | 0 | 19 | 0 |
+| Part 6 | 6 | 0 | 6 | 0 | 0 | 5 | 0 |
+| Part 7 | 7 | 5 | 2 | 0 | 0 | 7 | 5 |
+| Part 8 | 6 | 5 | 1 | 0 | 0 | 5 | 5 |
+| **All** | **150** | **71** | **66** | **3** | **10** | **127** | **61** |
+
+## Next
+
+- [Terraform](./terraform.mdx), [Ansible](./ansible.mdx) and [Bicep](./bicep.mdx) for the other routes
+- [Pipelines guide](../02-cicd-pipelines/index.mdx) to run the same scripts from a pipeline
+- [Coverage by guide task](./automation-coverage.mdx)
