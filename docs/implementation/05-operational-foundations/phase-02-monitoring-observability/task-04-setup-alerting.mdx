@@ -42,7 +42,7 @@ Azure Monitor alerts provide proactive notification when cluster health degrades
 | Requirement | Description | Validation |
 |-------------|-------------|------------|
 | Log Analytics Workspace | Data collection active | Queries return data |
-| HCI Insights | Enabled (Step 3) | Workbook shows data |
+| HCI Insights | Enabled ([Task 03](./task-03-enable-hci-insights.mdx)); needed for the log alert examples | Workbook shows data |
 | Notification Targets | Email addresses, Teams webhooks, etc. | Contact list prepared |
 | RBAC Permissions | Monitoring Contributor (or Contributor) on the resource group | Role assignment verified |
 
@@ -152,50 +152,25 @@ It creates only the action group, with one email receiver for each address of `o
 </TabItem>
 </Tabs>
 
-## Recommended Alert Rules
+## Alert Rules
 
-### Cluster Health Alerts
+The toolkit creates the action group only. There is no toolkit script for alert rules: create them in the Azure portal. Learn ([What is Azure Local monitoring?](https://learn.microsoft.com/en-us/azure/azure-local/concepts/monitoring-overview?view=azloc-2611)) describes four kinds of alert for Azure Local. Use them in this order:
 
-Create alerts based on HCI health events and metrics:
+| Alert type | What it is (Learn) | How to configure |
+|------------|--------------------|------------------|
+| Health alerts | The OS health service watches for more than 80 health issues and forwards them to Azure Monitor alerts. System generated, no extra cost, no Log Analytics and no rules to write. Turning them on installs the `AzureEdgeAlerts` extension. | [Configure health alerts](https://learn.microsoft.com/en-us/azure/azure-local/manage/health-alerts-via-azure-monitor-alerts?view=azloc-2611). On the instance, **Capabilities** > **Health alerts** > **Turn on**, then create an alert processing rule that adds your action group |
+| Recommended alerts | Predefined metric alerts, for example CPU percentage and available memory | [Enable recommended alert rules](https://learn.microsoft.com/en-us/azure/azure-local/manage/set-up-recommended-alert-rules?view=azloc-2611) |
+| Metric alerts | Customer defined, on the Azure Local metrics. Needs the `AzureEdgeTelemetryAndDiagnostics` extension | [Set up metric alerts](https://learn.microsoft.com/en-us/azure/azure-local/manage/setup-metric-alerts?view=azloc-2611) |
+| Log alerts | Customer defined, a Log Analytics query evaluated at a set frequency | [Set up log alerts](https://learn.microsoft.com/en-us/azure/azure-local/manage/setup-system-alerts?view=azloc-2611) |
 
-#### Alert 1: Node Health Critical
+Start with health alerts and the recommended alerts, point them at the action group from this task, and add custom rules only for a gap you find.
 
-```kusto
-// Alert when a cluster node reports unhealthy
-Event
-| where Source == "Microsoft-Windows-SDDC-Management"
-| where EventID == 3000
-| extend HealthData = parse_json(RenderedDescription)
-| where HealthData.HealthState != "Healthy"
-| project TimeGenerated, Computer, HealthState = tostring(HealthData.HealthState)
-```
+### Example Log Alert Queries
 
-| Setting | Value |
-|---------|-------|
-| **Alert Rule Name** | `Node Health - Critical` |
-| **Severity** | Sev 1 - Critical |
-| **Evaluation Frequency** | Every 5 minutes |
-| **Lookback Period** | 5 minutes |
-| **Threshold** | Greater than 0 |
-| **Action Group** | `ag-azl-{{SITE_CODE}}-critical` |
-
-#### Alert 2: Storage Volume Unhealthy
+These two queries are examples written for this runbook, not taken from Learn. They use the `Perf` table that the Insights rule fills (counters `Processor(_Total)\% Processor Time` and `Memory(*)\Available Bytes`). The thresholds are starting values to adjust. Run each query in the workspace first and confirm it returns rows.
 
 ```kusto
-// Alert on storage volume health issues
-Event
-| where Source == "Microsoft-Windows-SDDC-Management"
-| where EventID == 3002
-| extend VolumeData = parse_json(RenderedDescription)
-| where VolumeData.HealthStatus != "Healthy"
-| project TimeGenerated, VolumeName = tostring(VolumeData.Name), 
- HealthStatus = tostring(VolumeData.HealthStatus)
-```
-
-#### Alert 3: High CPU Utilization
-
-```kusto
-// Alert when CPU exceeds threshold
+// Average CPU above 90 percent over 5 minutes
 Perf
 | where ObjectName == "Processor" and CounterName == "% Processor Time"
 | where InstanceName == "_Total"
@@ -203,97 +178,42 @@ Perf
 | where AvgCPU > 90
 ```
 
-| Setting | Value |
-|---------|-------|
-| **Alert Rule Name** | `High CPU Utilization` |
-| **Severity** | Sev 2 - Warning |
-| **Threshold** | CPU > 90% for 15 minutes |
-
-#### Alert 4: Low Available Memory
-
 ```kusto
-// Alert when available memory drops below threshold
+// Less than 16 GB of memory available
 Perf
 | where ObjectName == "Memory" and CounterName == "Available Bytes"
 | extend AvailableGB = CounterValue / 1073741824
 | summarize AvgAvailableGB = avg(AvailableGB) by Computer, bin(TimeGenerated, 5m)
-| where AvgAvailableGB < 16 // Alert if less than 16 GB available
+| where AvgAvailableGB < 16
 ```
 
-### Create Alert Rule (Portal)
+Earlier versions of this page showed queries on Windows event IDs 3000 and 3002 with a JSON message body. Those event IDs and that message format are not confirmed for 2611 and were removed. Use the health alerts above for node and volume health.
 
-1. Navigate to **Azure Monitor** → **Alerts** → **Alert rules**
-2. Click **+ Create**
-3. Select **Scope**: Your Log Analytics workspace
-4. Configure **Condition**:
- - Signal type: **Custom log search**
- - Paste the KQL query
- - Set threshold logic
-5. Configure **Actions**: Select action group
-6. Configure **Details**:
- - Alert rule name
- - Severity
- - Resource group
-7. Click **Review + create** → **Create**
+### Create a Log Alert Rule (Portal)
 
-### PowerShell: Create Log Alert Rule
+1. In the Azure portal, go to **Monitor** > **Alerts** > **Create** > **Alert rule**.
+2. **Scope**: the Log Analytics workspace.
+3. **Condition**: signal type **Custom log search**, paste the query, set the threshold logic and the evaluation frequency.
+4. **Actions**: select the action group from this task.
+5. **Details**: name, severity and resource group, then **Review + create**.
 
-```powershell
-# Create a scheduled query rule for node health
-$workspace = Get-AzOperationalInsightsWorkspace `
- -ResourceGroupName "{{AZURE_RESOURCE_GROUP}}" `
- -Name "{{LOG_ANALYTICS_WORKSPACE_NAME}}"
-
-$actionGroup = Get-AzActionGroup `
- -ResourceGroupName "{{AZURE_RESOURCE_GROUP}}" `
- -Name "ag-azl-{{SITE_CODE}}-critical"
-
-$query = @"
-Event
-| where Source == "Microsoft-Windows-SDDC-Management"
-| where EventID == 3000
-| extend HealthData = parse_json(RenderedDescription)
-| where HealthData.HealthState != "Healthy"
-| summarize Count = count() by Computer
-"@
-
-# Note: Use New-AzScheduledQueryRule for full implementation
-Write-Host "Alert rule configuration prepared" -ForegroundColor Cyan
-Write-Host "Query: $query"
-Write-Host "Action Group: $($actionGroup.Id)"
-```
-
-## Recommended Alert Summary
-
-| Alert Name | Severity | Condition | Action |
-|------------|----------|-----------|--------|
-| Node Health Critical | Sev 1 | Node unhealthy event | Email + Teams |
-| Storage Volume Unhealthy | Sev 1 | Volume status != Healthy | Email + Teams |
-| High CPU Utilization | Sev 2 | CPU > 90% for 15 min | Email |
-| Low Available Memory | Sev 2 | Memory < 16 GB | Email |
-| VM Failed | Sev 2 | VM state = Failed | Email |
-| Storage Latency High | Sev 3 | Write latency > 100ms | Email |
-| Arc Connectivity Lost | Sev 1 | No heartbeat > 30 min | Email + Teams |
+To create the rule from PowerShell, use `New-AzScheduledQueryRule` (Az.Monitor). This page has no tested script for it.
 
 ## Validation
 
 ### Test Alert Rule
 
-1. Navigate to **Azure Monitor** → **Alerts** → **Alert rules**
-2. Select your alert rule
-3. Click **Test action group** to verify notifications work
+1. Go to **Azure Monitor** → **Alerts** → **Action groups**
+2. Select the action group of this task
+3. Select **Test action group** and send a test notification to confirm the addresses receive it
 
 ### Check Alert History
 
-```powershell
-# Get recent alerts
-Get-AzAlert -ResourceGroupName "{{AZURE_RESOURCE_GROUP}}" `
- -TimeRange "P1D" | # Last 24 hours
- Select-Object Name, Severity, MonitorCondition, ResolvedTime |
- Format-Table -AutoSize
-```
+In the portal, **Monitor** > **Alerts** shows fired alerts by severity (Learn: health alerts appear there). Command line access to fired alerts is in the `Az.AlertsManagement` module (`Get-AzAlert`). Run `Get-Command Get-AzAlert` and `Get-Help Get-AzAlert` before use: its parameters are not confirmed for 2611.
 
 ### Verify Action Group
+
+This query is an example for this runbook, not from Learn. It needs the Activity log to be sent to the workspace (not set up by this runbook); skip it if it is not.
 
 ```kusto
 // Check for alert notifications in Activity Log
@@ -312,20 +232,21 @@ AzureActivity
 | Email not received | Email in spam | Check spam folder, add to safe senders |
 | Action group error | Invalid webhook URL | Verify Teams/webhook URL format |
 | Alert fires repeatedly | Threshold too sensitive | Adjust threshold or aggregation period |
+| Health alerts do not arrive | Health alerts not turned on, or no alert processing rule with the action group | Turn on **Health alerts** on the instance and add the action group in an alert processing rule |
 
 ## Variables Reference
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `{{NOC_EMAIL}}` | Azure Local Cloud NOC email | `noc@azurelocal.cloud` |
-| `{{CUSTOMER_EMAIL}}` | Customer contact | `admin@customer.com` |
-| `{{TEAMS_WEBHOOK_URL}}` | Teams channel webhook | `https://outlook.office.com/webhook/...` |
+| `{{NOC_EMAIL}}` | Operations team email | `noc@example.com` |
+| `{{CUSTOMER_EMAIL}}` | Customer contact | `admin@example.com` |
+| `{{TEAMS_WEBHOOK_URL}}` | Teams channel webhook | `<teams-webhook-url>` |
 
 ## Next Steps
 
 After setting up alerting:
 
-1. ➡️ **[Task 6: Deploy OMIMSWAC Monitoring](./task-06-deploy-omimswac-monitoring.mdx)** — Hardware monitoring
+1. ➡️ **[Task 5: Deploy Windows Admin Center](./task-05-deploy-wac.mdx)** — parked, not a current focus. The next active work is [Phase 03: Backup and Disaster Recovery](../phase-03-backup-dr/index.mdx)
 2. Review alert rules weekly and adjust thresholds as needed
 3. Create runbooks for common alert responses
 4. Document escalation procedures for critical alerts
@@ -348,12 +269,6 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 | Previous | Up | Next |
 |----------|-----|------|
 | [← Task 03: HCI Insights](./task-03-enable-hci-insights.mdx) | [Phase 02: Monitoring & Observability](./index.mdx) | [Task 05: Deploy WAC →](./task-05-deploy-wac.mdx) |
-
----
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0.0 | 2026-03-24 | Azure Local Cloud | Initial release |
 
 ---
 

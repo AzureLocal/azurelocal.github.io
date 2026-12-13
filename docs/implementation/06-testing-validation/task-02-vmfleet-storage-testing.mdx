@@ -48,7 +48,7 @@ import TabItem from '@theme/TabItem';
 **VMFleet** is Microsoft's official storage load generation tool for Storage Spaces Direct (S2D) environments. It deploys a fleet of VMs across all cluster nodes, each running DiskSpd to generate I/O load. This creates a realistic, distributed storage workload to validate performance and establish baselines.
 
 :::tip Monitoring During Testing
-VMFleet includes a built-in real-time dashboard (`Watch-FleetCluster`). For historical data and visualization, use the **Azure Local Insights workbook** configured in [Phase 18: Monitoring & Observability](../05-operational-foundations/phase-02-monitoring-observability/task-03-enable-hci-insights.mdx). The Insights workbook provides IOPS, throughput, latency, and health metrics collected via Azure Monitor.
+VMFleet includes a built-in real-time dashboard (`Watch-FleetCluster`). For historical data and visualization, use the **Azure Local Insights workbook** configured in [Part 5, Phase 02: Monitoring & Observability, Task 03](../05-operational-foundations/phase-02-monitoring-observability/task-03-enable-hci-insights.mdx). The Insights workbook provides IOPS, throughput, latency, and health metrics collected via Azure Monitor.
 :::
 
 ### Purpose of This Step
@@ -113,6 +113,8 @@ Get-Command -Module VMFleet
 
 :::note Verify before use
 Microsoft Learn does not document the VMFleet module; its Azure Local architecture pages only link to the [VMFleet wiki](https://github.com/microsoft/diskspd/wiki/VMFleet). The cmdlet names above and in the steps below (including `Get-FleetVM`) were checked against that wiki, not against Learn. The module changes between releases, so run `Get-Command -Module VMFleet` on your installed version and confirm every name and parameter before you run a step.
+
+Where the names come from: the wiki lists the cmdlets `Install-Fleet`, `New-Fleet`, `Start-Fleet`, `Stop-Fleet`, `Remove-Fleet`, `Watch-FleetCluster`, `Measure-FleetCoreWorkload`, `Start-FleetSweep`, `Get-FleetVolumeEstimate` and `Get-FleetVM`. For parameters it documents only `New-Fleet -BaseVhd -AdminPass -ConnectUser -ConnectPass` and says `Install-Fleet` is a one-time setup done after you create the Collect volume by hand. The other parameters used on this page (`Install-Fleet -CollectVolumePath`, `New-Fleet -VMs`, `-DVDISO`) are not on the wiki list: confirm each with `Get-Help <cmdlet> -Full` before you use it. The version numbers in the table below are not confirmed; read yours with `Get-FleetVersion`.
 :::
 
 :::info VMFleet Version History
@@ -264,7 +266,7 @@ Get-VHD -Path $FleetVHD | Format-Table VhdFormat, VhdType, Size, FileSize
 # Install VMFleet infrastructure
 # This creates necessary folder structure and copies binaries
 
-Install-Fleet -CollectVolumePath "C:\ClusterStorage\Collect"
+Install-Fleet   # the wiki documents no parameters; confirm with Get-Help Install-Fleet -Full
 
 # Verify installation
 Get-ChildItem "C:\ClusterStorage\Collect" -Directory
@@ -296,7 +298,6 @@ New-Fleet -BaseVHD "C:\ClusterStorage\Collect\FleetImage.vhdx" `
  -VMs $TotalVMs `
  -AdminPass $AdminPassword `
  -ConnectPass $AdminPassword `
- -DVDISO $null # No additional ISO needed
 
 Write-Host "Created $TotalVMs VMFleet VMs across $TotalNodes nodes" -ForegroundColor Green
 ```
@@ -363,7 +364,7 @@ Watch-FleetCluster
 
 ### 4.3 Azure Monitor Integration
 
-If Azure Local Insights was configured in [Phase 18](../05-operational-foundations/phase-02-monitoring-observability/task-03-enable-hci-insights.mdx), you can monitor VMFleet testing through the Azure portal:
+If Azure Local Insights was configured in [Part 5, Phase 02, Task 03](../05-operational-foundations/phase-02-monitoring-observability/task-03-enable-hci-insights.mdx), you can monitor VMFleet testing through the Azure portal:
 
 #### Available Azure Workbooks During Testing
 
@@ -484,6 +485,8 @@ Start-FleetSweep -b 8k -t 4 -o 16 -w 30 -r -d 300
 Start-FleetSweep -b 4k -t 1 -o 1 -w 0 -r -d 300
 ```
 
+The switches in this block and the next table are DiskSpd switches. Whether `Start-FleetSweep` accepts them in this form is not confirmed: the wiki list names the cmdlet but documents no parameters here. Check `Get-Help Start-FleetSweep -Full` and the sweep examples of the wiki first.
+
 **DiskSpd Parameter Reference**:
 | Parameter | Description | Example |
 |-----------|-------------|--------|
@@ -499,8 +502,8 @@ Start-FleetSweep -b 4k -t 1 -o 1 -w 0 -r -d 300
 | `-rdpct` | Working set distribution | `-rdpct95/5:4/10:1/85` = hot/warm/cold |
 | `-g<n>i` | IOPS limit per thread | `-g750i` = 750 IOPS cap |
 
-:::note DiskSpd 2.2 Changes
-DiskSpd 2.2 (June 2024) includes changes to the async I/O loop that improve latency measurement at high queue depths. If comparing results to older tests, results may need rebaselining.
+:::note DiskSpd 2.2 Changes (not confirmed for 2611)
+The DiskSpd 2.2 release notes (June 2024) are quoted from memory of the DiskSpd project and were not re-checked: DiskSpd 2.2 includes changes to the async I/O loop that improve latency measurement at high queue depths. If comparing results to older tests, results may need rebaselining.
 :::
 
 ---
@@ -550,8 +553,8 @@ PERFORMANCE SUMMARY
 ================================================================================
 
 IOPS METRICS:
- Peak IOPS (4K Random Read): $($AllResults | Where-Object {$_.WriteIOPS -eq 0} | Measure-Object TotalIOPS -Maximum).Maximum
- Sustained IOPS (Mixed): $($AllResults | Measure-Object TotalIOPS -Average).Average | [math]::Round(0))
+ Peak IOPS (4K Random Read): $(($AllResults | Where-Object {$_.WriteIOPS -eq 0} | Measure-Object TotalIOPS -Maximum).Maximum)
+ Sustained IOPS (Mixed): $([math]::Round(($AllResults | Measure-Object TotalIOPS -Average).Average, 0))
  Minimum IOPS: $(($AllResults | Measure-Object TotalIOPS -Minimum).Minimum)
 
 THROUGHPUT METRICS:
@@ -572,7 +575,7 @@ Write-Host $Stats
 
 ### 6.3 Expected Performance Ranges
 
-Reference values for healthy Azure Local clusters:
+Planning figures for this runbook, not Microsoft numbers and not confirmed for 2611. They depend on drive model, count, network and resiliency. Use your own hardware vendor's figures for the acceptance criterion when you have them:
 
 | Configuration | Peak IOPS (4K) | Throughput (MB/s) | Latency (ms) |
 |---------------|----------------|-------------------|--------------|
@@ -588,7 +591,9 @@ Performance varies based on drive type, count, and configuration. Use these as r
 
 ### 6.4 Understanding Result Columns
 
-The `result.tsv` file from `Measure-FleetCoreWorkload` contains detailed metrics:
+The result file of `Measure-FleetCoreWorkload` contains detailed metrics. The column names below are not confirmed for your VMFleet version: read the header of your own file first.
+
+(The file name `result.tsv` is also unconfirmed.)
 
 | Column | Description |
 |--------|-------------|
@@ -637,7 +642,7 @@ Get-FleetVM | Format-Table Name, State
 # Remove all fleet VMs and configurations
 # WARNING: This deletes all fleet VMs and their disks
 
-Remove-Fleet -Force
+Remove-Fleet   # confirm the parameters with Get-Help Remove-Fleet -Full (-Force is not on the wiki list)
 
 # Verify removal
 $RemainingFleet = Get-VM -Name "Fleet*" -ErrorAction SilentlyContinue
@@ -691,9 +696,9 @@ BASELINE PERFORMANCE METRICS:
 | Workload Profile | IOPS | Throughput | Avg Latency |
 |------------------|------|------------|-------------|
 | Peak (4K Random) | XXX,XXX | X,XXX MB/s | X.X ms |
-| General (8K Mixed) | XXX,XXX | X,XXX MB/s | X.X ms |
+| General (4K Mixed) | XXX,XXX | X,XXX MB/s | X.X ms |
 | VDI (8K 80/20) | XXX,XXX | X,XXX MB/s | X.X ms |
-| SQL (64K Seq) | XXX,XXX | X,XXX MB/s | X.X ms |
+| SQL (8K OLTP / 32K Log) | XXX,XXX | X,XXX MB/s | X.X ms |
 
 HEALTH DURING TEST:
  Storage Pool Status: Healthy

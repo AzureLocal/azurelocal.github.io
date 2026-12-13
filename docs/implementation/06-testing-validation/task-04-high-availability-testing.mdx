@@ -91,6 +91,10 @@ $ReportHeader | Out-File -FilePath $ReportFile -Encoding UTF8
 
 ### 1.2 Create Test VMs
 
+:::note These are unmanaged Hyper-V VMs
+The VMs below are created with Hyper-V and failover clustering cmdlets, not from Azure. They are not Azure Local VMs enabled by Azure Arc: they do not appear in Azure and no NSG applies to them. That is acceptable for testing cluster failover. Learn's guidance for production VMs is to create them from the Azure interfaces; delete these test VMs when the testing ends (see the Part 6 index).
+:::
+
 ```powershell
 # Create dedicated test VMs for HA testing
 $TestVMs = @(
@@ -99,7 +103,7 @@ $TestVMs = @(
  @{Name="TEST-LNX-01"; OS="Linux"; CPU=2; MemoryGB=4; DiskGB=40}
 )
 
-$ClusterStorage = "C:\ClusterStorage\UserStorage_1"
+$ClusterStorage = "C:\ClusterStorage\<csv-folder-name>"   # a CSV with free space
 $VMPath = "$ClusterStorage\TestVMs"
 $VHDPath = "$ClusterStorage\Library" # Location of template VHDs
 
@@ -135,7 +139,7 @@ foreach ($VM in $TestVMs) {
  -VHDPath $NewVHD `
  -MemoryStartupBytes ($VM.MemoryGB * 1GB) `
  -Generation 2 `
- -SwitchName "ConvergedSwitch"
+ -SwitchName "<vm-switch-name>"   # Get-VMSwitch on the node
  
  # Configure VM
  Set-VM -Name $VMName `
@@ -340,6 +344,8 @@ Resume-ClusterNode -Name $NodeToDrain -Failback Immediate
 ## Part 4: Unplanned Failover Simulation
 
 ### 4.1 Simulate Node Failure (Cluster Service Stop)
+
+Stopping the cluster service is a graceful stop, not a power loss. For a harder test, power the node off through its management controller (iDRAC) instead, and record which method you used in the report. The 30-second wait below is a fixed pause, not a measured failover time: read the failover time from the cluster log or the VM state change.
 
 ```powershell
 "`n" + "="*80 | Add-Content $ReportFile
@@ -592,7 +598,7 @@ Write-Host $Summary
 
 | Test | Expected Result | Status |
 |------|-----------------|--------|
-| Live migration completes | < 5 seconds | ☐ |
+| Live migration completes | < 5 seconds (target set by this runbook, not a Microsoft figure) | ☐ |
 | Quick migration completes | < 30 seconds | ☐ |
 | Node drain completes | All VMs evacuate | ☐ |
 | Unplanned failover | VMs restart on surviving nodes | ☐ |
