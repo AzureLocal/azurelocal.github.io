@@ -104,6 +104,22 @@ The `msFVE-RecoveryInformation` permission must be set with PowerShell; the Acti
 Microsoft Learn 2611 states that, starting with version 2604, domain joining before deployment is supported. If you choose to domain join, you must add the deployment user to the local Administrators group. If you do not, the machines are joined to a domain automatically during the Azure portal deployment. If you pre-join, add the computer to the correct OU (the one created by this task), because moving computer objects to a different OU after deployment is not supported. See the phase 02 OS installation runbooks.
 :::
 
+### Where the nodes' computer objects go
+
+The toolkit route joins the nodes to the domain in Phase 03 (OS configuration, or ZTP), before the cluster deployment, so the computer objects exist before the deployment starts. Two keys under `identity.active_directory.join_options` say where they go:
+
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `join_options.node_placement` | `cluster_ou` | `cluster_ou`: the join puts each node in `ou_path`. `default_container`: the join does not use `ou_path`; the objects stay in the default Computers container and the deployment decides where they go. |
+| `join_options.allow_ou_move` | `false` | `true`: a machine that is already joined to this domain but sits in another OU is moved into `ou_path` before the deployment. `false`: it is reported as blocked and left where it is. A machine that is already part of a cluster is never moved, whatever this says. |
+
+Two pre-cluster checks read the result (see [pre-cluster verification](../../04-cluster-deployment/phase-05-cluster-deployment/index.mdx)):
+
+- **ID-AD-007** checks that the LCM user holds the delegated rights on the OU that Learn lists, including create and delete computer objects.
+- **ID-AD-008** checks that the computer objects of the nodes and the cluster that already exist are in the OU. With `node_placement: cluster_ou` a node outside the OU fails the check; with `default_container` it passes, because the deployment, not the join, then decides where the objects go.
+
+Moving computer objects to a different OU **after** the deployment is not supported (Learn, *Prepare Active Directory for Azure Local deployment*). Learn does not say that a machine joined before the deployment must be moved into the OU first. If you want the objects in the dedicated OU, choose `cluster_ou` so the join puts them there, and decide this before the join; do not plan to move them later.
+
 ## Preflight check
 
 Run this read-only check before `New-HciAdObjectsPreCreation`. It validates the names against the rules above and warns if the OU already exists.
@@ -151,6 +167,7 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | `identity.active_directory.lcm_user.username`, `.password` | The LCM user. The password is a secret reference, read in memory only |
 | `identity.active_directory.create_parent_ous` | Schema 5.6.28. Whether `Set-ADConfiguration.ps1` creates the parent OUs of `ou_path` that are missing, from the domain down, before it calls `New-HciAdObjectsPreCreation`. Microsoft's cmdlet creates only the OU itself and stops when its parent does not exist. A parent that exists is never changed, and no group policy setting is made on a parent the script creates. Default `false`: a missing parent stops the script with exit code 1 and nothing is created |
 | `identity.active_directory.precreate_computer_objects` | Schema 5.6.23. Whether `Set-ADConfiguration.ps1` creates the computer objects of the machines (`nodes[].name`) and of the cluster (`cluster.name`) in the OU before the deployment. Microsoft Learn allows this instead of letting the deployment create them (Custom Active Directory configuration for your Azure Local instance; Prestage cluster computer objects). The cluster object is created disabled. Default `false`: the domain join of the OS configuration and the deployment create the objects |
+| `identity.active_directory.join_options.node_placement`, `.allow_ou_move` | Schema 5.6.40 and 5.5. Where the domain join puts the nodes' computer objects, and whether a machine already joined elsewhere is moved. See [Where the nodes' computer objects go](#where-the-nodes-computer-objects-go) |
 
 ---
 
