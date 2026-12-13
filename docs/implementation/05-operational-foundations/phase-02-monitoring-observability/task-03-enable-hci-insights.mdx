@@ -35,7 +35,7 @@ import TabItem from '@theme/TabItem';
 
 **Status**: Active
 
-Azure Local Insights provides a rich, pre-built Azure Monitor Workbook that visualizes cluster health, node status, storage performance, and VM state. Enabling Insights automatically installs the Azure Monitor Agent (if not already present) and configures the required Data Collection Rules for HCI-specific telemetry.
+Azure Local Insights provides a rich, pre-built Azure Monitor Workbook that visualizes cluster health, node status, storage performance, and VM state. Enabling Insights in the portal installs the Azure Monitor Agent on all nodes (if not already present) and creates a default data collection rule (DCR) for the telemetry Insights needs (Learn). In this runbook the agent is installed first, in [Task 02](./task-02-configure-azure-monitor-agent.mdx).
 
 ## Prerequisites
 
@@ -44,6 +44,7 @@ Azure Local Insights provides a rich, pre-built Azure Monitor Workbook that visu
 | Log Analytics Workspace | Created in Step 1 | Workspace accessible |
 | Azure Monitor Agent | Installed on cluster nodes (Step 2) | Extension status: Succeeded |
 | Arc-Enabled Cluster | Azure Local cluster registered | Portal shows cluster resource |
+| Managed identity | The managed identity of the Azure resource is enabled (Learn lists it as an Insights prerequisite; see [enhanced management](https://learn.microsoft.com/en-us/azure/azure-local/manage/azure-enhanced-management-managed-identity?view=azloc-2611)) | Cluster resource shows the identity |
 | RBAC Permissions | Monitoring Contributor (or Contributor) on the resource group | Role assignment verified |
 
 ## Values from infrastructure.yml
@@ -66,7 +67,7 @@ HCI Insights collects data from specific Windows Event Log channels and performa
 |-----------|--------|---------|
 | Health Events | `Microsoft-Windows-Health/Operational` | Node and component health status |
 | SDDC Events | `Microsoft-Windows-SDDC-Management/Operational` | Cluster management events |
-| Memory | `Memory\Available Bytes` | Memory utilization |
+| Memory | `Memory(*)\Available Bytes` | Memory utilization |
 | Network | `Network Interface(*)\Bytes Total/sec` | Network throughput |
 | CPU | `Processor(_Total)\% Processor Time` | CPU utilization |
 | RDMA | `RDMA Activity(*)\RDMA Inbound/Outbound Bytes/sec` | Storage network performance |
@@ -86,16 +87,16 @@ HCI Insights collects data from specific Windows Event Log channels and performa
 #### Step 3.2: Configure Data Collection Rule
 
 1. On the **Insights configuration** page:
- - Select an existing DCR from the dropdown, OR
+ - Select an existing DCR from the dropdown (Insights creates a default one if none exists; recommended), OR
  - Click **Create New** to create a dedicated Insights DCR
 
-2. For **New DCR**:
+2. For **New DCR** (Learn strongly recommends that you do not create your own rule: the rule Insights creates includes a special data stream Insights needs. Use **Create New** only when Insights has not created one):
 
 | Setting | Value |
 |---------|-------|
 | **Subscription** | `{{AZURE_SUBSCRIPTION_NAME}}` |
-| **DCR Name** | `AzureStackHCI-{{CLUSTER_NAME}}-dcr` |
-| **Data Collection Endpoint** | `dce-{{SITE_CODE}}-azl-01` |
+| **DCR Name** | A name of your choice; Insights adds the prefix `AzureStackHCI-` to the rules it creates |
+| **Data Collection Endpoint** | The endpoint of [Task 01](./task-01-configure-log-analytics-workspace.mdx) (`operations.monitoring.data_collection_endpoint`) |
 
 3. Click **Review + create**
 
@@ -196,7 +197,6 @@ The workbook displays:
 - **RDMA performance** for storage traffic
 - **Storage latency** for CSV volumes
 
-#
 :::info Toolkit Reference
 Scripts for this task are located in the [azurelocal-toolkit](https://github.com/AzureLocal/azurelocal-toolkit) repository under scripts/deploy/ in the appropriate task folder.
 :::
@@ -207,7 +207,7 @@ Scripts for this task are located in the [azurelocal-toolkit](https://github.com
 
 The procedures in this task use the methods shown in the tabs above. The toolkit is PowerShell 7 only and has no Bash scripts. A few tasks that act on Azure also have an Azure CLI script written in PowerShell. The [script status](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/script-status.md) page of the toolkit lists which task has which script.
 
-## Navigation Tabs
+## Workbook Tabs
 
 | Tab | Content |
 |-----|---------|
@@ -240,7 +240,7 @@ foreach ($node in $nodes) {
 
 ### Verify Data Collection
 
-Run these queries in Log Analytics to confirm data is flowing:
+Run these queries in Log Analytics to confirm data is flowing. The queries are a starting point written for this runbook, not taken from Learn: the `Event` table and its `Source` column are standard, but check the names against the data your rule collects (not confirmed for 2611). Learn says to wait up to one hour after you configure Insights.
 
 ```kusto
 // Check Health events
@@ -257,19 +257,6 @@ Event
 | summarize count() by Computer
 ```
 
-### Sample Health Query
-
-```kusto
-// Cluster health summary
-Event
-| where Source == "Microsoft-Windows-SDDC-Management"
-| where EventID == 3000 // Server health event
-| where TimeGenerated > ago(24h)
-| extend ParsedData = parse_json(RenderedDescription)
-| project TimeGenerated, Computer, HealthState = ParsedData.HealthState
-| summarize LatestHealth = arg_max(TimeGenerated, *) by Computer
-```
-
 ## Troubleshooting
 
 | Issue | Possible Cause | Resolution |
@@ -278,7 +265,7 @@ Event
 | No data in workbook | DCR not associated | Verify DCR associations in Monitor → DCRs |
 | `Enable-HciInsights.ps1` stops: the rule is not ready for Insights | A counter, a channel or the workspace destination was removed from the rule, or the file names another rule | On the instance, **Capabilities**, **Insights**, **Update** (Learn: Update Insights), or name the rule Insights created in `operations.monitoring.data_collection_rule` |
 | Stale data (>15 min old) | Agent connectivity issue | Check `azcmagent show` on nodes |
-| Missing health events | Event log channel not enabled | Verify Windows Event Log settings |
+| Missing health events | Event log channel not enabled, or removed from the rule | Verify the channels on the node (below) and in the rule |
 | Cluster shows "Other" status | Recent Arc reconnection | Wait for next health check cycle |
 
 ### Event Log Verification
@@ -326,12 +313,6 @@ After enabling HCI Insights:
 | Previous | Up | Next |
 |----------|-----|------|
 | [← Task 02: Azure Monitor Agent](./task-02-configure-azure-monitor-agent.mdx) | [Phase 02: Monitoring & Observability](./index.mdx) | [Task 04: Setup Alerting →](./task-04-setup-alerting.mdx) |
-
----
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0.0 | 2026-03-24 | Azure Local Cloud | Initial release |
 
 ---
 
