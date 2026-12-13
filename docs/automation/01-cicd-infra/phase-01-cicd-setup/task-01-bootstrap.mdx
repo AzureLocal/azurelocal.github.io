@@ -65,7 +65,7 @@ The script reads the `devops` section (platform, URL, organization, project, `au
 APP_NAME="azurelocal-cicd"
 SUBSCRIPTION_IDS=("subscription-id-1" "subscription-id-2")
 
-# Create app registration with a 2-year secret
+# Create the app registration (no secret is created)
 az ad app create --display-name "$APP_NAME"
 APP_ID=$(az ad app list --display-name "$APP_NAME" --query "[0].appId" -o tsv)
 
@@ -73,7 +73,7 @@ APP_ID=$(az ad app list --display-name "$APP_NAME" --query "[0].appId" -o tsv)
 az ad sp create --id "$APP_ID"
 
 # Sign in with a federated credential (OIDC); add it for your platform, see the OIDC steps of this task.
-# Never create a client secret. If OIDC is not possible, use a certificate kept in Key Vault.
+# Never create a client secret. The only method of the toolkit is OIDC (a federated credential).
 
 # Get tenant ID
 TENANT_ID=$(az account show --query "tenantId" -o tsv)
@@ -82,7 +82,7 @@ echo "ARM_CLIENT_ID:     $APP_ID"
 echo "ARM_TENANT_ID:     $TENANT_ID"
 ```
 
-> **Important:** With the default `devops.authentication.method: oidc` there is no secret to save: the pipeline signs in with a federated credential (OIDC). The toolkit's CI/CD scripts also accept `devops.authentication.method: client_secret`, which is not recommended: `New-CicdBootstrap.ps1` then creates a client secret and stores it only in Key Vault under the reference in `devops.authentication.client_secret` (a `keyvault://<vault>/<secret>` reference; the file fails validation without it), and does not rotate it. The deployment identity script of Part 2 refuses a secret.
+> **Important:** `devops.authentication.method` is `oidc` and nothing else: there is no secret to save, because the pipeline signs in with a federated credential (OIDC). The toolkit creates and stores no client secret. A file that asks for one (`devops.authentication.method: client_secret`, or the key `devops.authentication.client_secret`) is refused: `New-CicdBootstrap.ps1` and `New-CicdBootstrap.azcli.ps1` print a message that names the key, end with exit code 2, and create and read nothing. Remove the key and set `method: oidc`. The deployment identity script of Part 2 refuses a secret too.
 
 ### Step 2: Assign RBAC Roles
 
@@ -235,9 +235,9 @@ Requires: PowerShell 7.
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`.
 
-It does the Azure side of the PowerShell script and makes the same objects: the app registration and service principal (`azure.automation_identity.name`), the federated credentials of the platform (with `devops.authentication.method: client_secret` it creates a client secret stored only in a `keyvault://` reference instead; not recommended), the role assignments on each subscription, and the `Microsoft.Compute` and `EncryptionAtHost` registrations. It creates nothing on GitHub, GitLab or Azure DevOps (tasks 02 to 05 do) and does not sign in. It is idempotent, and `-Platform` overrides `devops.platform`.
+It does the Azure side of the PowerShell script and makes the same objects: the app registration and service principal (`azure.automation_identity.name`), the federated credentials of the platform (never a client secret), the role assignments on each subscription, and the `Microsoft.Compute` and `EncryptionAtHost` registrations. It creates nothing on GitHub, GitLab or Azure DevOps (tasks 02 to 05 do) and does not sign in. It is idempotent, and `-Platform` overrides `devops.platform`.
 
-Limits: every Azure call is an `az` command. Sign-in is a federated credential (OIDC) first (`devops.authentication.method: oidc`, the default). The `client_secret` method is accepted and not recommended; a certificate is not a `devops.authentication.method` value.
+Limits: every Azure call is an `az` command. Sign-in is a federated credential (OIDC), the only value of `devops.authentication.method`. A file that asks for `client_secret` is refused with exit code 2 before anything is created or read; a certificate is not a `devops.authentication.method` value.
 
 #### Run
 
