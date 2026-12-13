@@ -68,18 +68,19 @@ A script that cannot find a module stops and names it. The pipelines install the
 |---|---|
 | `scripts/deploy/<part>/<phase>/<task>/powershell/` | One folder per guide task, mirroring the Implementation guide. The task script is here |
 | `scripts/deploy/<part>/<phase>/<task>/azurecli/` | The Azure CLI variant of the task. It is still a PowerShell 7 script (`*.azcli.ps1`) that calls `az` |
+| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/` | `Invoke-DhcpReservationsIdrac-Orchestrated.ps1` (task 01, iDRAC interfaces) and `Invoke-DhcpReservationsMgmt-Orchestrated.ps1` (task 03, management NICs). Each writes the request for the network team (`-Target Customer`, the default) or creates the reservations on a Windows DHCP Server (`-Target WindowsDhcp -DhcpServer <name>`), with `-Plan` or `-WhatIf` to preview. Their tests are mocked only: they have never been run against a real DHCP server. The FortiGate tab of the task page is not implemented. The scope ID defaults to the network address of the CIDR in `infrastructure.yml`, so for a partial scope pass `-ScopeId` |
 | `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/` | `Invoke-AzureLocalOsConfiguration.ps1`, the orchestrator of Phase 03 |
 | `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/` | `Invoke-AzureLocalPreClusterVerification.ps1` and `Invoke-AzureLocalArmDeployment.ps1` |
-| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/` | `Invoke-AzureLocalPostDeployment.ps1` and its step table `PostDeploymentSteps.psd1` |
+| `scripts/deploy/04-cluster-deployment/phase-06-post-deployment/` | `Invoke-AzureLocalPostDeployment.ps1` and its step table `PostDeploymentSteps.psd1`; task 12 (Prepare GPUs) is `task-12-prepare-gpus/powershell/Set-AzureLocalGpuPreparation.ps1`, manual by design, which the orchestrator lists in its report and does not run. It takes `-Mode Check` (default, read only) or `-Mode Prepare`, and has been tested with mocks only |
 | `scripts/common/` | Shared modules: `infrastructure` (reads and validates the file), `secrets`, `remoting`, `discovery`, `arm-deployment`, `node-configuration`, `post-deployment`, `sdn`, `sbe`, `cicd-infra` and others |
 | `scripts/deferred/`, `scripts/optional/` | Backup and DR, Windows Admin Center, OMIMSWAC, network device logging, PIM and Conditional Access, paid Defender plans. No pipeline calls them |
 | `scripts/tools/qa/` | Checks for the code itself: `Test-PowerShellScripts.ps1`, `Test-TerraformCode.ps1`, `Test-AnsibleCode.ps1`, `Test-BicepCode.ps1` |
 | `config/variables/` | The registry, the schema, the templates and the examples |
 | `tests/<topic>/*.Tests.ps1` | Pester 5 tests, one folder per topic |
 
-Which task folders hold a real script is in the toolkit's generated [script status](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/script-status.md) page: of 118 task folders, 84 have a PowerShell script and 34 do not.
+Which task folders hold a real script is in the toolkit's generated [script status](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/script-status.md) page: of 119 task folders, 87 have a PowerShell script and 32 do not. The empty ones hold only a `.gitkeep`; for Part 4 Phase 03 tasks 01 to 11 the OS configuration orchestrator does the work.
 
-**Script names.** `Invoke-<Thing>-Orchestrated.ps1` runs a task across several machines from a management server. `*.azcli.ps1` is the Azure CLI variant. A script that prints `NOT IMPLEMENTED` and exits with code 3 is a placeholder: it does nothing, and the [coverage page](./automation-coverage.mdx) marks its task as Missing or Partial.
+**Script names.** `Invoke-<Thing>-Orchestrated.ps1` runs a task across several machines from a management server. `*.azcli.ps1` is the Azure CLI variant. A script that prints `NOT IMPLEMENTED` and exits with code 3 is a placeholder: it does nothing, and the [coverage page](./automation-coverage.mdx) marks its task as Partial. No placeholder is left in `scripts/deploy`; the ten that remain are in `scripts/deferred` (backup, site recovery, disaster recovery, backup and DR validation, network device logging, Windows Admin Center, OMIMSWAC).
 
 ## Variables
 
@@ -129,7 +130,7 @@ $task = './scripts/deploy/02-azure-foundation/phase-01-landing-zones/full-deploy
 & $task -InfrastructureFile $file             # again: reported as AlreadyExists
 ```
 
-**Exit codes of a task script.** 0 the task is in place (done now, already there, or planned under `-WhatIf`). 1 an Azure call or a precondition failed. 2 a value of the file is missing or not usable. 3 a placeholder script. Each script's own help (`Get-Help <script> -Full`) lists its codes and the keys it reads.
+**Exit codes of a task script.** 0 the task is in place (done now, already there, or planned under `-WhatIf`). 1 an Azure call or a precondition failed. 2 a value of the file is missing or not usable. 3 a placeholder script (only those in `scripts/deferred`). Each script's own help (`Get-Help <script> -Full`) lists its codes and the keys it reads.
 
 **Log file.** Most scripts take `-LogPath <file>` to append their progress lines. Keep it outside the toolkit checkout.
 
@@ -143,7 +144,7 @@ An orchestrator runs a whole phase in one command, with a read-only mode first. 
 | `Invoke-AzureLocalOsConfiguration.ps1` | Part 4 Phase 03, tasks 01 to 16 | `-Mode Plan` or `Apply` | 0 every node converged, 1 a node failed or did not converge, 2 bad input or nothing reachable | [OS configuration](./os-configuration/automated-os-configuration.mdx) |
 | `Invoke-AzureLocalPreClusterVerification.ps1` | The prerequisite checks before the ARM Validate. Read only unless `-Fix` or `-InstallEnvironmentChecker` | `-Mode Plan` or `Verify` | 0 Plan done or verdict Pass, 1 verdict Fail or a run failure, 2 bad input, 3 a partial run | [Pre-cluster verification](./pre-cluster-verification.mdx) |
 | `Invoke-AzureLocalArmDeployment.ps1` | Part 4 Phase 05: preconditions, ARM Validate, approval, ARM Deploy | `-Mode Plan`, `Validate`, `Deploy`, `ValidateAndDeploy` | 0 the requested part succeeded, 1 a precondition or the deployment failed, 2 bad input | [ARM Validate and Deploy](./arm-validate-deploy.mdx) |
-| `Invoke-AzureLocalPostDeployment.ps1` | Part 4 Phase 06, the eleven tasks 01 to 11 (not task 12, GPUs) | `-Mode Plan` or `Apply`, `-Only`, `-From`, `-To` | 0 every selected step passed, was planned or skipped, 1 a step failed, 2 bad input or a refusal, 3 stopped after a step with warnings | [Phase automation map](./phase-automation-map.mdx) |
+| `Invoke-AzureLocalPostDeployment.ps1` | Part 4 Phase 06, the eleven tasks 01 to 11 (not task 12, GPUs: run `Set-AzureLocalGpuPreparation.ps1` by hand) | `-Mode Plan` or `Apply`, `-Only`, `-From`, `-To` | 0 every selected step passed, was planned or skipped, 1 a step failed, 2 bad input or a refusal, 3 stopped after a step with warnings | [Phase automation map](./phase-automation-map.mdx) |
 
 The post-deployment orchestrator covers only the eleven Phase 06 tasks. Its steps, their order and what makes each apply are one table, `PostDeploymentSteps.psd1`, beside it.
 
@@ -209,7 +210,7 @@ Pester tests run offline and mock the Azure and node calls. A passing test shows
 | Exit code 2 and a message naming a key | A value of the file is missing, is not a GUID, or is the all-zero placeholder | Fix the key in `infrastructure.yml`, run `Test-InfrastructureFile.ps1` |
 | Exit code 1, not signed in or wrong tenant | No Az context, or a context for another tenant | `Connect-AzAccount -Tenant <tenant-id>`, then `Get-AzContext` |
 | Exit code 1, authorization failed | The identity lacks the role of the task | The role matrix is on [the deployment identity model](../../implementation/02-azure-foundation/deployment-identity-model.mdx) |
-| `NOT IMPLEMENTED` and exit code 3 | A placeholder script | Use another route for the task; the coverage page lists them |
+| `NOT IMPLEMENTED` and exit code 3 | A placeholder script (only in `scripts/deferred`) | Use another route for the task; the coverage page lists them |
 | A secret reference cannot be read | The account cannot read the Key Vault secret, or the vault is not listed under `key_vaults` | Key Vault Secrets User on the vault, and check the reference |
 | An orchestrator cannot reach the nodes | No route to the management addresses, or WinRM closed | Run from a host on the management network, or see the transport rules on [OS configuration](./os-configuration/automated-os-configuration.mdx) |
 | The ARM run refuses to start | No passing, current pre-cluster verification for the same file | Run the pre-cluster verification, see [its page](./pre-cluster-verification.mdx) |
