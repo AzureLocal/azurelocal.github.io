@@ -2,268 +2,320 @@
 title: "GitLab CI/CD Pipeline"
 sidebar_label: "GitLab CI/CD"
 sidebar_position: 2
-description: "GitLab CI/CD pipeline configuration for Azure Local"
+description: "The twelve toolkit pipelines on GitLab CI/CD: setup in order (runner, identity, federated credential, variables, protected environments and approvals), every pipeline with its inputs, how to run it and how to read its evidence, the known limits (stage files that declare their own stages), and the parity table."
+category: "Reference"
+scope: "The GitLab CI/CD pipelines of the Azure Local toolkit"
+purpose: "Set up GitLab once, run any of the twelve pipelines, and read what each one produced"
+author: "Azure Local Cloud"
+created: 2026-04-03
+updated: 2026-12-13
+version: "2.0.0"
+tags:
+  - azure-local
+  - automation
+  - gitlab-ci
+keywords:
+  - GitLab CI
+  - id_tokens
+  - OIDC
+  - protected environments
+  - resource_group
+status: "Active"
 ---
 
 # GitLab CI/CD Pipeline
 
 [![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+[![GitLab](https://img.shields.io/badge/Platform-GitLab-FC6D26?style=flat-square&logo=gitlab)](https://gitlab.com)
 
 > **DOCUMENT CATEGORY**: Reference
-> **SCOPE**: GitLab CI/CD pipeline configuration
-> **PURPOSE**: Document the primary GitLab delivery pipeline for Azure Local deployments
-> **MASTER REFERENCE**: [GitLab CI/CD Documentation](https://docs.gitlab.com/ee/ci/)
+> **SCOPE**: The GitLab CI/CD pipeline files of the toolkit, `pipelines/gitlab/`
+> **PURPOSE**: Set up GitLab, run each pipeline, read its evidence
+> **MASTER REFERENCE**: [pipelines/README.md in the toolkit](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/pipelines/README.md)
 
 **Status**: Active
 
----
+The [Pipelines Guide](./index.mdx) explains the design that all three platforms share and the setup tasks of Part 1. This page is the GitLab view. The same pipelines on the other platforms are on [GitHub Actions](./github-actions.mdx) and [Azure DevOps](./azure-devops-pipelines.mdx).
 
-## Overview
+:::note No pipeline has been run on GitLab
+The toolkit tests the pipeline files (structure, parity, the approval refusals, that no deployment value is in a file). No run on a real GitLab project is recorded, because every script is proven by hand first (owner directive D124). Read this page as the design, not as a record of runs. The [test projects](../03-automation-guides/test-projects.mdx) are written to produce that evidence.
+:::
 
-GitLab CI/CD is the primary pipeline platform for Azure Local deployments. The pipeline uses modular stage includes, manual approvals between phases, and artifact passing between jobs. **No value of a deployment is written in a pipeline file**: every value a job needs is a key of `infrastructure.yml`, and Task 05 of the CI/CD setup sets it on the project as a CI/CD variable ([Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx)). Run Task 05 again after you change the file.
+**No value of a deployment is written in a pipeline file.** Every value is a key of `infrastructure.yml`. Task 05 of the CI/CD setup sets it on the project as a CI/CD variable ([Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx)). Run Task 05 again after you change the file.
 
-## Pipeline Architecture
-
-```
-validate → plan → deploy-foundation → configure-onprem → configure-operations
-```
-
-| Stage | Tool | Runner | Trigger |
-|---|---|---|---|
-| **validate** | Terraform validate, Ansible lint, config validation | The tag in `AZL_RUNNER_LABEL` | Automatic |
-| **plan** | Terraform plan | The tag in `AZL_RUNNER_LABEL` | Automatic |
-| **deploy-foundation** | Terraform apply, output export | The tag in `AZL_RUNNER_LABEL` | Manual approval |
-| **configure-onprem** | Ansible playbooks 05, 01, 02, 03 (domain controllers, AD preparation, OS configuration, Arc registration) | Self-hosted | Manual, in the approval environment of `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` |
-| **configure-operations** | Ansible playbook 04 (monitoring) | Self-hosted | Manual, in the approval environment of `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` |
-
-The Ansible plays change machines, so the configure stages use the same protected environment as `terraform:apply`, the same as on GitHub. While `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` is empty their jobs are not created, and `configure-onprem-approval-environment-not-set` and `configure-operations-approval-environment-not-set` fail and say why.
-
-The Azure Local cluster itself is deployed by the [ARM Validate and Deploy pipeline](#arm-validate-and-deploy-pipeline) below, not by this chain. The earlier `deploy-cluster` stage is gone.
-
-## Pipeline Structure
+## How the files are organised
 
 ```
 pipelines/gitlab/
-├── .gitlab-ci.yml                  # Master pipeline definition (includes stages/*.yml)
-├── Use-AzlGitLabTool.ps1           # Installs the tool versions of devops.pipelines.tool_versions
-├── os-configuration.gitlab-ci.yml  # OS configuration (plan, manual confirm of a wipe, manual apply)
+├── .gitlab-ci.yml                   # The Terraform and Ansible chain; includes four stage files and deploy-cicd-infra.yml
+├── Use-AzlGitLabTool.ps1            # Installs the tool versions of devops.pipelines.tool_versions
+├── os-configuration.gitlab-ci.yml   # OS configuration: plan, confirm of a wipe, apply (declares its own stages)
 └── stages/
-    ├── validate.yml                # Terraform validate, Ansible lint, infrastructure file check, Terraform plan
-    ├── deploy-foundation.yml       # Terraform apply, outputs
-    ├── configure-onprem.yml        # Playbooks 05, 01, 02, 03
-    ├── configure-operations.yml    # Playbook 04
-    ├── deploy-cicd-infra.yml       # The runners (runs with CICD_INFRA=true)
-    ├── discovery.yml               # Discovery (a pipeline of its own)
-    ├── pre-cluster-verification.yml # The check before the ARM Validate (a pipeline of its own)
-    ├── arm-deployment.yml          # ARM Validate and Deploy (a pipeline of its own)
-    ├── post-deployment.yml         # Post-deployment, Phase 06 (a pipeline of its own)
-    ├── validation.yml              # Validation before the handover (a pipeline of its own)
-    ├── day2-check-updates.yml      # Day 2: check for updates, on a schedule (a pipeline of its own)
-    ├── day2-update.yml             # Day 2: start the solution update (a pipeline of its own)
-    ├── day2-node-maintenance.yml   # Day 2: one node through maintenance (a pipeline of its own)
-    └── day2-cluster-operations.yml # Day 2: cluster operations (a pipeline of its own)
+    ├── validate.yml, deploy-foundation.yml, configure-onprem.yml, configure-operations.yml   # the chain
+    ├── deploy-cicd-infra.yml        # The runners (runs with CICD_INFRA=true); included by .gitlab-ci.yml
+    ├── discovery.yml, pre-cluster-verification.yml, arm-deployment.yml, post-deployment.yml
+    └── validation.yml, day2-check-updates.yml, day2-update.yml, day2-node-maintenance.yml, day2-cluster-operations.yml
 ```
 
-`.gitlab-ci.yml` includes only the stages of the Terraform and Ansible chain and `deploy-cicd-infra.yml`. `discovery.yml`, `pre-cluster-verification.yml`, `arm-deployment.yml`, `post-deployment.yml`, `validation.yml` and the four `day2-*.yml` files declare their own stages, so they are **not** included from `.gitlab-ci.yml`: include each from a pipeline file of its own (`include: local: pipelines/gitlab/stages/<file>`), or copy it.
+:::caution Stage files that declare their own stages
+`.gitlab-ci.yml` includes only the four files of the Terraform and Ansible chain and `deploy-cicd-infra.yml`. `os-configuration.gitlab-ci.yml`, `discovery.yml`, `pre-cluster-verification.yml`, `arm-deployment.yml`, `post-deployment.yml`, `validation.yml` and the four `day2-*.yml` files each declare their own `stages:` and their own `workflow:`. They are **not** included from `.gitlab-ci.yml`, whose stage list belongs to the chain: each is a pipeline of its own that you include from a pipeline file of its own (`include: local: pipelines/gitlab/stages/<file>`) or copy. This is how the toolkit's main branch is written; the toolkit has no single entry file that offers all twelve pipelines yet.
+:::
 
-The reusable templates `templates/terraform-plan-apply.yml` and `templates/ansible-playbook.yml` are gone: each job is one `pwsh` block of its own.
+## Set it up once, in order
 
-## Configuration
+| Step | What | How |
+|---|---|---|
+| 1 | The runner | [Step 1](#step-1-the-runner) |
+| 2 | The identity and its federated credential | [Task 01](../01-cicd-infra/phase-01-cicd-setup/task-01-bootstrap.mdx), [step 2](#step-2-the-identity-and-its-federated-credential) |
+| 3 | The project and its settings | [Task 02](../01-cicd-infra/phase-01-cicd-setup/task-02-create-project.mdx) and [Task 03](../01-cicd-infra/phase-01-cicd-setup/task-03-configure-project.mdx) |
+| 4 | The protected environments with approval rules | [Task 04](../01-cicd-infra/phase-01-cicd-setup/task-04-create-environments.mdx), [step 4](#step-4-protected-environments-and-approvals) |
+| 5 | The CI/CD variables | [Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx), [step 5](#step-5-the-variables) |
+| 6 | Add the pipeline files | [Step 6](#step-6-add-the-pipeline-files) |
 
-### CI/CD Variables
+### Step 1: the runner {#step-1-the-runner}
 
-Task 05 sets each variable below from its key as a project CI/CD variable (scope `*`; the sign-in values also per environment). The pipeline files hold no runner tag, environment name, tool version, infrastructure file path or sign-in method of their own.
+The on-premises jobs run on the general self-hosted GitLab Runner: the entry of `devops.runners[]` tagged with the value of `AZL_RUNNER_LABEL` (`devops.pipelines.runner_label`). Task 06 deploys the runners. Every job of the toolkit selects its runner by the tag `AZL_RUNNER_LABEL`; the toolkit does not document a hosted-runner first run for GitLab as it does for GitHub and Azure DevOps. The runner needs:
+
+- A route to the cluster nodes (WinRM, TCP 5985 or 5986) and the domain controllers (LDAP 389, Kerberos 88); discovery also needs HTTPS (443) to the BMC addresses
+- PowerShell 7 (every job script is a `pwsh` block) and Python at `devops.pipelines.tool_versions.python` (`python<version>` on PATH)
+- Outbound HTTPS to the PowerShell Gallery, PyPI and `releases.hashicorp.com`, unless the tool versions are installed
+- A Windows host with the Failover Clustering PowerShell module for the validation and day 2 pipelines, and the service account of the runner as an administrator of the cluster for them
+- A maximum job timeout that allows 1500 minutes for the ARM Validate and Deploy jobs
+
+**Tool versions.** GitLab has no installer action, so each job dot-sources `pipelines/gitlab/Use-AzlGitLabTool.ps1`: `-Tool Terraform` uses the Terraform on PATH when it is the pinned version and otherwise downloads that release; `-Tool Ansible` creates a virtual environment with the pinned Python and installs `ansible-core` and `ansible-lint`; `-Tool Modules` installs the PowerShell modules (powershell-yaml, Az, Az.KeyVault) at the pinned versions. The script holds no version of its own; a missing version or a failed install fails the job.
+
+### Step 2: the identity and its federated credential {#step-2-the-identity-and-its-federated-credential}
+
+The pipelines sign in as a **service principal with a federated credential (OIDC)**. No secret is stored. A file that asks for a client secret is refused by Tasks 01 and 05 with exit code 2, and a managed identity of the runner is not a sign-in method of the pipelines.
+
+GitLab issues an ID token to the job when the job asks for one with `id_tokens`. Every toolkit pipeline file asks for `ARM_OIDC_TOKEN` with the audience `api://AzureADTokenExchange`, and the jobs use it with `Connect-AzAccount -FederatedToken`; Terraform runs with `ARM_USE_OIDC=true`. Create the credential on the app registration with the **Other issuer** scenario:
+
+| Field | Value |
+|---|---|
+| Issuer | The URL of your GitLab (`devops.url`), exactly as the token's `iss` claim |
+| Subject | `project_path:<group>/<project>:ref_type:branch:ref:<default branch>`, the default `sub` of a GitLab ID token |
+| Audience | `api://AzureADTokenExchange` |
+
+GitLab's token lifetime is the job timeout when one is set, otherwise five minutes ([ID token authentication](https://docs.gitlab.com/ci/secrets/id_token_authentication/)), so every job of the toolkit that runs long sets a timeout. Rules from Microsoft Learn: issuer and subject must match exactly, an app takes at most 20 federated credentials, and a wrong subject is saved without an error and fails only at the first token exchange. Whether Microsoft Entra can reach a GitLab on a private network to fetch its keys is not stated on the pages read for this guide; confirm with the first sign-in.
+
+The default subject carries the branch and not the environment, so Microsoft Entra cannot tell a job in a protected environment from one outside it by the subject alone.
+
+### Step 4: protected environments and approvals {#step-4-protected-environments-and-approvals}
+
+Every job that changes something runs in the protected environment named by an `AZL_ENVIRONMENT_*` variable and is a **manual** job: someone allowed to deploy to that environment plays it. GitLab deployment approvals are available in the Premium and Ultimate tiers. An approval does not start the job: after it, someone runs the job manually. By default the person who started the pipeline cannot approve their own deployment ([Deployment approvals](https://docs.gitlab.com/ci/environments/deployment_approvals/)).
+
+| Variable | Key | Guards |
+|---|---|---|
+| `AZL_ENVIRONMENT_OS_CONFIGURATION` | `devops.pipelines.environments.os_configuration` | `os-configuration-apply` |
+| `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE` | `.os_configuration_clear_storage` | `os-configuration-confirm-storage-wipe` |
+| `AZL_ENVIRONMENT_ARM_DEPLOYMENT` | `.arm_deployment` | `arm-deploy`, `pre-cluster-verify-changes` |
+| `AZL_ENVIRONMENT_CICD_INFRA` | `.cicd_infra` | `cicd-infra:apply` |
+| `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` | `.terraform_deployment` | `terraform:apply` and the configure jobs |
+| `AZL_ENVIRONMENT_OPERATIONS` | `.operations` | `post-deployment-apply`, the validation load test, the day 2 apply jobs |
+
+**An empty variable refuses to run.** While the variable is empty the job that changes something is not created, and a job named `<pipeline>-approval-environment-not-set` fails with a message that names the variable and its key and sends nothing to any machine. The read-only jobs run as before.
+
+:::warning Keep the approval environment out of reach of the run form
+A person who starts a pipeline by hand can override a variable in the run form, `AZL_ENVIRONMENT_*` included. Restrict who may set pipeline variables (**Settings, CI/CD, Variables**, the minimum role to use pipeline variables) and protect the environment.
+:::
+
+### Step 5: the variables {#step-5-the-variables}
+
+Task 05 sets each as a project CI/CD variable (scope `*`; the sign-in values also per environment). The pipeline files hold no runner tag, environment name, tool version, infrastructure file path or sign-in method.
 
 | Variable | Key in `infrastructure.yml` |
 |---|---|
-| `ARM_CLIENT_ID` | `azure.automation_identity.client_id` (else the app registration Task 01 made) |
-| `ARM_TENANT_ID` | `azure.tenant_id` |
-| `ARM_SUBSCRIPTION_ID` | `azure.subscription_id` |
-| `AZL_AUTH_METHOD` | `devops.authentication.method` (`oidc` first, a certificate in Key Vault second, never a secret) |
+| `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID` | `azure.automation_identity.client_id`, `azure.tenant_id`, `azure.subscription_id` |
+| `AZL_AUTH_METHOD` | `devops.authentication.method`: `oidc`, the only method |
 | `TF_BACKEND_RG`, `TF_BACKEND_SA`, `TF_BACKEND_CONTAINER`, `TF_BACKEND_KEY` | `devops.state.resource_group`, `.storage_account`, `.container`, `.azure_local_key` |
-| `AZL_RUNNER_LABEL` | `devops.pipelines.runner_label` (one of `devops.runners[].labels` of the general runner) |
-| `AZL_ENVIRONMENT_OS_CONFIGURATION`, `AZL_ENVIRONMENT_ARM_DEPLOYMENT`, `AZL_ENVIRONMENT_CICD_INFRA`, `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`, `AZL_ENVIRONMENT_OPERATIONS` | `devops.pipelines.environments.*` (`operations` guards every validation and day 2 job that changes the cluster) |
-| `AZL_INFRASTRUCTURE_FILE` | `devops.pipelines.infrastructure_file` |
-| `AZL_HANDOFF_PATH` | `devops.pipelines.handoff_path` |
-| `AZL_TERRAFORM_VERSION`, `AZL_PYTHON_VERSION`, `AZL_ANSIBLE_CORE_VERSION`, `AZL_ANSIBLE_LINT_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_KEYVAULT_VERSION` | `devops.pipelines.tool_versions.terraform`, `.python`, `.ansible_core`, `.ansible_lint`, `.az_powershell`, `.powershell_yaml`, `.az_keyvault` |
+| `AZL_RUNNER_LABEL` | `devops.pipelines.runner_label` |
+| `AZL_ENVIRONMENT_*` | `devops.pipelines.environments.*` |
+| `AZL_INFRASTRUCTURE_FILE`, `AZL_HANDOFF_PATH` | `devops.pipelines.infrastructure_file`, `devops.pipelines.handoff_path` |
+| `AZL_TERRAFORM_VERSION`, `AZL_PYTHON_VERSION`, `AZL_ANSIBLE_CORE_VERSION`, `AZL_ANSIBLE_LINT_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_KEYVAULT_VERSION` | `devops.pipelines.tool_versions.*` |
 | `AZL_RUNNER_SSH_PUBLIC_KEY` | `devops.runners[].admin_ssh_public_key` of the Linux runner |
 
-Nothing else is set by hand: the earlier `DOMAIN_ADMIN_PASSWORD`, `CLUSTER_NAME` and `CLUSTER_RESOURCE_GROUP` variables are gone. The Ansible roles read the LCM and DSRM passwords from Key Vault on the controller, and the cluster values come from the infrastructure file.
+Nothing else is set by hand. The Ansible roles read the LCM and DSRM passwords from Key Vault on the controller. Every `terraform init` passes the four `TF_BACKEND_*` variables to the azurerm backend with Microsoft Entra sign-in (`use_azuread_auth=true`); the apply job keeps no `terraform.tfstate` as an artifact. Every Terraform and Ansible job writes its inputs from the infrastructure file first, into `IAC_DIRECTORY` outside the checkout, and removes them after the job.
 
-**No change without an approval environment.** Every job of the toolkit's pipelines that changes something runs in the protected environment named by an `AZL_ENVIRONMENT_*` variable. While that variable is empty, the job does not run without an approval. Instead a refusal job runs: `<pipeline>-approval-environment-not-set` (for example `day2-update-approval-environment-not-set` or `arm-approval-environment-not-set`). It fails with a message that names the variable and its `devops.pipelines.environments.*` key, and nothing is sent to any machine. This holds for the OS configuration, CI/CD infrastructure, Terraform, ARM deployment, validation (the storage load test) and day 2 pipelines. The read-only jobs run as before. It is the same rule as the Azure DevOps stage `ApprovalEnvironmentNotSet`.
+### Step 6: add the pipeline files {#step-6-add-the-pipeline-files}
 
-**Sign-in.** With `oidc` each job signs in with the GitLab ID token `ARM_OIDC_TOKEN` (`id_tokens`, audience `api://AzureADTokenExchange`, the federated credential Task 01 made): `Connect-AzAccount -FederatedToken`, Terraform `ARM_USE_OIDC=true`. Never a client secret. A managed identity of the runner is not a sign-in method of the pipelines.
+Copy `pipelines/gitlab/` to your project (the toolkit's pipelines are samples to copy or include), keep `Use-AzlGitLabTool.ps1` beside them, and include the stage file of each pipeline you use as the caution above describes. Commit the changed files in a merge request.
 
-**State.** Every `terraform init` passes the four `TF_BACKEND_*` variables to the azurerm backend, with Microsoft Entra sign-in to the storage account (`use_azuread_auth=true`). The state stays in the backend: the apply job keeps no `terraform.tfstate` as an artifact, because a state file holds secrets.
+## How to run a pipeline
 
-**Variable files.** Every Terraform and Ansible job writes its inputs from the infrastructure file first, with `config/variables/scripts/New-IacVariableFiles.ps1 -InfrastructureFile <file> -OutputDirectory $IAC_DIRECTORY` (a directory outside the checkout, removed after the job). Terraform plans with `-var-file=$IAC_DIRECTORY/terraform/azure-local/terraform.tfvars.json`; the Ansible jobs copy `hosts.yml`, `group_vars` and `host_vars` into `src/ansible/inventory` (git-ignored there) and run with `-i inventory/hosts.yml`. The files hold subscription IDs and names, so they are never committed or kept as artifacts.
+Every pipeline file has `workflow: rules:` that create a pipeline only from the web form or the API: `$CI_PIPELINE_SOURCE =~ /^(web|api)$/`, never from a push or a merge request. `web` is a pipeline started with **New pipeline** in the project, and `api` one started through the pipelines API ([Job rules](https://docs.gitlab.com/ci/jobs/job_rules/)). The check for updates also accepts `schedule`.
 
-### Tool versions
+1. **Build, Pipelines, New pipeline**, choose the branch, add the variables of the pipeline (the form offers the ones the file declares), **Run pipeline**.
+2. **Plan first.** Run the read-only mode, read the plan job's log and artifacts, then start again with the mode that changes. The manual job waits in its protected environment until someone allowed there plays it.
+3. **One run at a time.** The changing jobs use `resource_group`, so jobs that share a resource group do not run at the same time ([Resource groups](https://docs.gitlab.com/ci/resource_groups/)). The day 2 and post-deployment jobs share `azure-local-day2-changes`; `cicd-infra` uses `azure-local-cicd-infra`.
 
-GitLab has no installer action or task, so each job dot-sources `pipelines/gitlab/Use-AzlGitLabTool.ps1` at the start of its `pwsh` block:
+Exit codes are the same on every platform: 0 passed, planned or skipped; 1 a check or step failed; 2 bad input or a refusal; 3 the run stopped after warnings or a partial run.
 
-```powershell
-. ./pipelines/gitlab/Use-AzlGitLabTool.ps1 -Tool Terraform -TerraformVersion $env:AZL_TERRAFORM_VERSION
-```
+## The twelve pipelines
 
-| `-Tool` | What it does |
-|---|---|
-| `Terraform` | Uses `terraform` from PATH when it is that version; otherwise downloads that release from releases.hashicorp.com and puts it first in PATH |
-| `Ansible` | Creates a virtual environment with `python<PythonVersion>`, installs `ansible-core==<AnsibleCoreVersion>` and, when given, `ansible-lint==<AnsibleLintVersion>` |
-| `Modules` | Installs each PowerShell module whose version is given (powershell-yaml, Az, Az.KeyVault) from the PowerShell Gallery, unless that version is there |
+### 1. cicd-infra {#cicd-infra-pipeline}
 
-The script holds no version of its own; a missing version or a failed download or install fails the job.
+**File**: `stages/deploy-cicd-infra.yml`, included by `.gitlab-ci.yml`. Runs when the pipeline starts with `CICD_INFRA=true`. Jobs: `cicd-infra:validate`, `cicd-infra:plan` (init, validate and plan, the plan saved; a timeout of one hour), `cicd-infra:apply` (manual, in the environment of `AZL_ENVIRONMENT_CICD_INFRA`), `cicd-infra-approval-environment-not-set`. **Evidence:** the saved plan the approver reviews, kept for a day. **Limit:** its jobs select the runner by the tag in `AZL_RUNNER_LABEL`; the toolkit documents no hosted first run on GitLab.
 
-### Runner Requirements
+### 2. discovery {#discovery-pipeline}
 
-The **configure-onprem** and **configure-operations** stages require the general self-hosted GitLab Runner (the one in `devops.runners[]`, tagged with `AZL_RUNNER_LABEL`) with:
-
-- **Network access**: WinRM (5986), LDAP (389), Kerberos (88) to on-premises infrastructure
-- **Software**: PowerShell 7 (every job script is a `pwsh` block) and Python at the version `devops.pipelines.tool_versions.python` (`python<version>` on PATH)
-- **Outbound HTTPS** to the PowerShell Gallery, PyPI and releases.hashicorp.com, unless the tool versions are already installed
-
-### Stage Details
-
-#### Validate Stage
-- `terraform:validate` — `terraform init -backend=false`, `terraform validate` and `terraform fmt -check`
-- `ansible:lint` — `ansible-lint playbooks/ roles/` and `ansible-playbook --syntax-check playbooks/site.yml`
-- `config:validate` — Checks the infrastructure file in `AZL_INFRASTRUCTURE_FILE` with `scripts/common/infrastructure/Test-InfrastructureFile.ps1` before anything is generated from it
-
-#### Plan Stage
-- `terraform:plan` — Writes the variable files, then `terraform plan -out=tfplan` with the generated `terraform.tfvars.json`; the plan is passed to the apply job
-
-#### Deploy Foundation Stage
-- `terraform:apply` — Applies the plan, manual job in the environment in `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`
-- `terraform:outputs` — Exports outputs as a JSON artifact for downstream stages
-
-#### Configure On-Prem Stage (sequential with manual approvals)
-- `management:vms` — `playbooks/05-management-vms.yml` (the domain controllers, first)
-- `ad:preparation` — `playbooks/01-ad-preparation.yml` (on the first domain controller)
-- `os:configuration` — `playbooks/02-os-configuration.yml`, which runs `Invoke-AzureLocalOsConfiguration.ps1` on the runner with `-e azurelocal_os_configuration_infrastructure_file=<AZL_INFRASTRUCTURE_FILE>` (PowerShell 7, powershell-yaml, Az and Az.KeyVault)
-- `arc:registration` — `playbooks/03-arc-registration.yml`
-
-#### Configure Operations Stage
-- `monitoring:setup` — `playbooks/04-monitoring-setup.yml`
-
-The chain ends at Configure Operations, as on GitHub and Azure DevOps. The GitLab-only Validate Deployment stage (a policy and Defender for Cloud summary no other platform had) is removed: one design on the three platforms (owner directive D126). The post-deployment checks are the validation pipeline below.
-
-**Started by hand.** Every GitLab pipeline file of the toolkit has `workflow: rules: - if: '$CI_PIPELINE_SOURCE =~ /^(web|api)$/'`: GitLab creates a pipeline only from the web form or the API, never from a push or a merge request, as GitHub starts it with `workflow_dispatch` and Azure DevOps with `trigger: none` and `pr: none`. The one exception is the check for updates, whose rule is `/^(schedule|web|api)$/` so that its project schedule can start it.
-
-## OS Configuration Pipeline
-
-**File**: `pipelines/gitlab/os-configuration.gitlab-ci.yml` (include it from `.gitlab-ci.yml`, or copy it). It runs `Invoke-AzureLocalOsConfiguration.ps1` and nothing else.
-
-| Stage | Job type | Description |
-|---|---|---|
-| `plan` | Automatic | Read only. Publishes the plan report and the wipe list (the disks that would be wiped on each node when `os_configuration.clear_storage` is true) as artifacts |
-| `confirm` | **Manual** | The second approval of a storage wipe: `os-configuration-confirm-storage-wipe`, in the protected environment of `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE` (`devops.pipelines.environments.os_configuration_clear_storage`). GitLab creates the jobs before the plan runs, so the job exists in every run that can apply; when `os_configuration.clear_storage` is false it says nothing is wiped and ends. While that variable is empty, `os-configuration-storage-wipe-approval-environment-not-set` takes its place and fails when the master file would wipe. The same two approvals as GitHub and Azure DevOps (D126) |
-| `apply` | **Manual** | Someone allowed to run protected jobs reads the plan job's log and artifacts, then plays it, after the second approval of a wipe. `resource_group` keeps two runs from working on the cluster at once |
-
-Variables: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD` (`oidc` through `id_tokens`), `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OS_CONFIGURATION` (the approval environment of the apply job), `AZL_INFRASTRUCTURE_FILE`, `AZL_HANDOFF_PATH` (a handoff file or a directory of `*.ztp-handoff.json`, or the artifact of the ZTP pipeline through `needs:`) and the tool versions `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`, all set by Task 05. The transport and the storage wipe come from the master file (`os_configuration.remoting.transport`, `os_configuration.clear_storage`); the pipeline overrides neither. No secret is stored in the file: the nodes' local administrator password is read from the Key Vault named by `identity.local_admin.password`. The runner needs a route to the nodes' management network for PowerShell remoting (WinRM), or `-Transport ArcRunCommand` for a site with no route. See [Automated OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx).
-
-## Discovery Pipeline
-
-**File**: `pipelines/gitlab/stages/discovery.yml`. It declares its own stage (`discovery`), so include it from a pipeline file of its own, **not** from `.gitlab-ci.yml`. It runs `scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1` and nothing else.
-
-| Job | Stage | Description |
-|---|---|---|
-| `discovery` | `discovery` | Read only, no approval job: nothing in the run changes a BMC, a node, Azure or Active Directory. `resource_group` allows one discovery at a time |
-
-Run variables (the web form offers them):
+**File**: `stages/discovery.yml`. Runs `Invoke-AzlDiscoveryRun.ps1`. One job, `discovery`, read only with no approval, `resource_group` allows one at a time.
 
 | Variable | Meaning |
 |---|---|
-| `DISCOVERY_SCOPE` | `all` (default: hardware inventory, Azure tenant and Active Directory), `hardware` (any maker, standard Redfish API), `dell` (Dell iDRAC only, with the proposal for `nodes[]`), `tenant` or `directory` |
-| `DISCOVERY_MANAGEMENT_PORT` | Scope `dell`: the management port of every node, by suggested name or MAC. Empty: the MAC already in the file |
-| `DISCOVERY_WRITE_BACK` | `true`, scope `dell`: put the serial numbers and MAC addresses found into a **copy** of the master file, in the artifacts (`write-back/`). The file in the repository is not changed and nothing is committed: review the copy and commit it through a merge request |
-| `DISCOVERY_INCLUDE_RBAC` | `true`, scope `tenant`: also record the role assignments |
+| `DISCOVERY_SCOPE` | `all` (default), `hardware`, `dell`, `tenant`, `directory` |
+| `DISCOVERY_MANAGEMENT_PORT` | Scope `dell`: the management port of every node, by suggested name or MAC |
+| `DISCOVERY_WRITE_BACK` | `true`, scope `dell`: serial numbers and MAC addresses go into a **copy** of the master file in the artifacts (`write-back/`); nothing is committed, review it and commit it through a merge request |
+| `DISCOVERY_INCLUDE_RBAC` | `true`, scope `tenant`: also record role assignments |
 
-The job keeps `discovery-report.json`, `summary.md` and a folder per step as artifacts (`when: always`, so also when a step fails; kept for 30 days) and prints `summary.md` in the log. The job fails when a step fails.
+**Evidence:** `discovery-report.json`, `summary.md` and a folder per step as artifacts (`when: always`, kept 30 days); `summary.md` is printed in the log. **Limits:** the identity needs Reader on the subscriptions of the tenant inventory and Get on the Key Vault secrets of the BMC login (never in a variable); the runner needs a route to the BMC addresses, and the `directory` step needs the ActiveDirectory module on a domain-joined runner.
 
-Project CI/CD variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`, `AZL_RUNNER_LABEL`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The identity needs Reader on the subscriptions of the tenant inventory and Get on the Key Vault secrets of the BMC login. The BMC login is never in the file or in a project variable: it is the secret reference in `infrastructure.yml` (`hardware.bmc`, or `nodes[].bmc`), read from Key Vault at run time with the Azure sign-in of the job. The runner needs a route to the BMC addresses (HTTPS, TCP 443) and, for the `directory` step, the ActiveDirectory module (RSAT) on a domain-joined runner.
+### 3. os-configuration {#os-configuration-pipeline}
 
-## Pre-cluster Verification Pipeline
+**File**: `os-configuration.gitlab-ci.yml` (its own stages). Runs `Invoke-AzureLocalOsConfiguration.ps1`.
 
-**File**: `pipelines/gitlab/stages/pre-cluster-verification.yml`. It declares its own stage (`pre-cluster-verification`), so include it from a pipeline file of its own, **not** from `.gitlab-ci.yml`. It runs `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1` and nothing else. Run it after the OS configuration and before the ARM Validate: the ARM run refuses to go on without a passing, current result of it for the same master file.
+| Stage | Job type | What it does |
+|---|---|---|
+| `plan` | automatic | Read only. Publishes the plan report and the wipe list as artifacts |
+| `confirm` | **manual** | `os-configuration-confirm-storage-wipe`, the second approval of a wipe, in the environment of `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE`. GitLab creates the jobs before the plan runs, so the job exists in every run that can apply; when `os_configuration.clear_storage` is false it says nothing is wiped and ends. While the variable is empty, `os-configuration-storage-wipe-approval-environment-not-set` takes its place and fails when the file would wipe |
+| `apply` | **manual** | Played by someone allowed in the environment of `AZL_ENVIRONMENT_OS_CONFIGURATION`, after reading the plan job's log and artifacts, and after the second approval of a wipe |
 
-| Job | Description |
+Run variables: `APPROVED_BOOTSTRAP`, `CONFIRM_WIPE_DEPLOYED_CLUSTER`. `AZL_HANDOFF_PATH` is a handoff file, a directory of `*.ztp-handoff.json`, or the artifact of the ZTP pipeline through `needs:`. The transport and the wipe come from the master file. **Limits:** the runner needs a route to the nodes' management network. See [Automated OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx).
+
+### 4. pre-cluster-verification {#pre-cluster-verification-pipeline}
+
+**File**: `stages/pre-cluster-verification.yml` (its own stage). Runs `Invoke-AzureLocalPreClusterVerification.ps1`. The ARM run refuses to go on without a passing, current result for the same master file.
+
+| Job | What it does |
 |---|---|
-| `pre-cluster-verify` | Read only. `PRECLUSTER_MODE` `Plan` (what would be checked, offline) or `Verify` (every check, against Azure, Active Directory and the nodes) |
-| `pre-cluster-verify-changes` | Runs **instead of** the first when `PRECLUSTER_FIX` or `PRECLUSTER_INSTALL_ENVIRONMENT_CHECKER` is `true`. A **manual** job in the protected environment in `AZL_ENVIRONMENT_ARM_DEPLOYMENT` (`devops.pipelines.environments.arm_deployment`): someone allowed to run jobs there plays it. `PRECLUSTER_FIX` registers the mandatory resource providers that are not registered (Azure side only). `PRECLUSTER_INSTALL_ENVIRONMENT_CHECKER` puts the Environment Checker on the nodes for this run and removes it again |
+| `pre-cluster-verify` | Read only. `Plan` (offline) or `Verify` (every check) |
+| `pre-cluster-verify-changes` | Instead of the first when `PRECLUSTER_FIX` or `PRECLUSTER_INSTALL_ENVIRONMENT_CHECKER` is `true`. **Manual**, in the environment of `AZL_ENVIRONMENT_ARM_DEPLOYMENT`. `PRECLUSTER_FIX` registers mandatory resource providers that are not registered (Azure side only); the other puts the Environment Checker on the nodes for the run and removes it |
 
-Run variables: `PRECLUSTER_MODE` (default `Plan`), `OS_CONFIGURATION_REPORT` (GitLab fetches another pipeline's artifact only through `needs: pipeline:` or `needs: project:`, so add that to the jobs), `HANDOFF_FILE`, `PRECLUSTER_ACCEPT_SKIPPED` (ids of checks that may stay Skipped, comma separated; the report records that you accepted them), `PRECLUSTER_ALLOW_REVALIDATE`, `PRECLUSTER_FIX`, `PRECLUSTER_INSTALL_ENVIRONMENT_CHECKER`. Project CI/CD variables: the same as the discovery pipeline, plus `AZL_ENVIRONMENT_ARM_DEPLOYMENT`. The identity needs Reader for the checks (Owner or Contributor for `PRECLUSTER_FIX`).
+Run variables: `PRECLUSTER_MODE` (`Plan` default, `Verify`), `OS_CONFIGURATION_REPORT` (GitLab fetches another pipeline's artifact only through `needs: pipeline:` or `needs: project:`, so add that to the jobs), `HANDOFF_FILE`, `PRECLUSTER_ACCEPT_SKIPPED` (ids that may stay Skipped; the report records it), `PRECLUSTER_ALLOW_REVALIDATE`, `PRECLUSTER_FIX`, `PRECLUSTER_INSTALL_ENVIRONMENT_CHECKER`. **Evidence:** artifacts `report.json`, `summary.md` and the event feed (30 days); the job fails when the verdict is not Pass (exit code 1, or 3 for a partial run). **Limits:** the job passes no `-ReportDirectory`: the ARM run reads `deployment.pre_cluster_verification_report_directory`, else `arm-report/verification/live`, not the artifact, so run both on the same runner or share that folder. The identity needs Reader (Owner or Contributor for `PRECLUSTER_FIX`). Details: [Pre-cluster verification check](../03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-check).
 
-:::warning Keep the approval environment out of reach of the run form
-A person who starts a GitLab pipeline by hand can override a variable in the run form, `AZL_ENVIRONMENT_ARM_DEPLOYMENT` included. Restrict who may set pipeline variables (project **Settings > CI/CD > Variables**, the minimum role to use pipeline variables) and protect the environment.
-:::
+### 5. arm-deployment {#arm-deployment-pipeline}
 
-**The job fails when the verdict is not Pass** (exit code 1: a Failed or Skipped check blocks; 3: a partial run). It keeps `report.json`, `summary.md` and the event feed as artifacts (kept for 30 days) and prints `summary.md` in the log.
+**File**: `stages/arm-deployment.yml` (stages `arm-plan`, `arm-validate`, `arm-deploy`). Runs `Invoke-AzureLocalArmDeployment.ps1`.
 
-:::warning The ARM run reads a folder, not the artifact
-The job passes no `-ReportDirectory`. The script writes its result where the ARM run reads it: `deployment.pre_cluster_verification_report_directory`, else `arm-report/verification/live` in the environment data folder of the master file. The artifact is only a copy. Run the ARM pipeline on the same runner, or set `deployment.pre_cluster_verification_report_directory` to a folder both runs reach.
-:::
+| Job | What it does |
+|---|---|
+| `arm-preconditions` | Read only. Parameters and every precondition. Always runs |
+| `arm-validate` | When `ARM_MODE` is `Validate` or `ValidateAndDeploy` |
+| `arm-deploy` | **Manual**, in the environment of `AZL_ENVIRONMENT_ARM_DEPLOYMENT`. Re-checks every precondition and that these parameters validated. `ARM_RESUME=true` resubmits a failed Deploy |
 
-The runner needs a route to the nodes (WinRM, TCP 5985 or 5986), to a domain controller (LDAP, TCP 389) and to the DNS servers of the file. A check the runner cannot ask is Skipped with its reason, and a Skipped check blocks the verdict until you accept its id. Details: [Pre-cluster verification check](../03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-check).
+Run variables: `ARM_MODE` (`Plan` default, `Validate`, `ValidateAndDeploy`, `Deploy`), `OS_CONFIGURATION_REPORT`, `HANDOFF_FILE`, `ARM_RESUME`, `ARM_ACKNOWLEDGE`. **Limits:** the Validate and Deploy jobs have a fixed upper bound of 1500 minutes (the registry maximum of the two timeout keys, 1440, plus 60), because a job timeout is read before any variable exists on this platform; the runner's own maximum job timeout must allow it. The script's own wait is the real limit. Details: [ARM Validate and Deploy automation](../03-automation-guides/arm-validate-deploy.mdx).
 
-## ARM Validate and Deploy Pipeline
+### 6. post-deployment {#post-deployment-pipeline}
 
-**File**: `pipelines/gitlab/stages/arm-deployment.yml`. It declares its own stages (`arm-plan`, `arm-validate`, `arm-deploy`), so include it from a pipeline file of its own, **not** from `.gitlab-ci.yml`, whose stage list belongs to the Terraform and Ansible pipeline above.
+**File**: `stages/post-deployment.yml` (stages `post-deployment-validate`, `-plan`, `-apply`). Runs `Invoke-AzureLocalPostDeployment.ps1`, the eleven tasks of [Phase 06](../../implementation/04-cluster-deployment/phase-06-post-deployment/index.mdx).
 
-| Job | Stage | Description |
-|---|---|---|
-| `arm-preconditions` | `arm-plan` | Read only. Parameters and every precondition. Always runs |
-| `arm-validate` | `arm-validate` | Runs when `ARM_MODE` is `Validate` or `ValidateAndDeploy` |
-| `arm-deploy` | `arm-deploy` | **Manual** job in the protected environment in `AZL_ENVIRONMENT_ARM_DEPLOYMENT` (`devops.pipelines.environments.arm_deployment`). It re-checks every precondition and that these parameters validated. `ARM_RESUME=true` resubmits a failed Deploy |
+| Job | What it does |
+|---|---|
+| `post-deployment-validate` | Read only. `Test-InfrastructureFile.ps1` |
+| `post-deployment-plan` | Read only. `-Mode Plan`, every step with `-WhatIf` |
+| `post-deployment-apply` | **Manual**, for `POST_DEPLOYMENT_MODE` `Apply`, in the environment of `AZL_ENVIRONMENT_OPERATIONS`. Holds `azure-local-day2-changes` |
+| `post-deployment-approval-environment-not-set` | Instead of apply while the variable is empty |
 
-Project CI/CD variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_ARM_DEPLOYMENT`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. Run variables (the web form offers them): `ARM_MODE` (`Plan`, `Validate`, `ValidateAndDeploy`, `Deploy`; default `Plan`), `OS_CONFIGURATION_REPORT` (GitLab fetches another pipeline's artifact only through `needs: pipeline:` or `needs: project:`), `HANDOFF_FILE`, `ARM_ACKNOWLEDGE`. The Validate and Deploy jobs have a fixed upper bound of 1500 minutes (the registry maximum of `deployment.validate_timeout_minutes` and `deployment.deploy_timeout_minutes`, 1440, plus 60); the runner's own maximum job timeout must allow it. Details: [ARM Validate and Deploy automation](../03-automation-guides/arm-validate-deploy.mdx).
+Run variables: `POST_DEPLOYMENT_MODE` (`Plan` default, `Apply`), `POST_DEPLOYMENT_ONLY`, `POST_DEPLOYMENT_FROM`, `POST_DEPLOYMENT_TO`, `POST_DEPLOYMENT_CONTINUE_ON_WARNING` (default `false`). **To run one task:** `Plan` with `POST_DEPLOYMENT_ONLY` set to the task, read it, then `Apply` with the same value. **Evidence:** `post-deployment-plan` and `post-deployment-report`. **Limits:** SDN enabled by Azure Arc cannot be undone, so the script refuses the run (exit code 2, plan included) unless the file carries `sdn.acknowledge_maintenance_window` (and `sdn.acknowledge_dns_record` with static DNS). Task 12 (GPUs) has no step. See [the Pipelines Guide](./index.mdx#post-deployment-pipeline-phase-06).
 
-## Post-Deployment Pipeline
+### 7. The Terraform and Ansible chain {#terraform-ansible-chain}
 
-**File**: `pipelines/gitlab/stages/post-deployment.yml`. It declares its own stages (`post-deployment-validate`, `post-deployment-plan`, `post-deployment-apply`), so include it from a pipeline file of its own, **not** from `.gitlab-ci.yml`. Run it after the ARM deployment succeeded. It runs `Invoke-AzureLocalPostDeployment.ps1`, the eleven tasks of [Phase 06](../../implementation/04-cluster-deployment/phase-06-post-deployment/index.mdx) in one run, and nothing else.
+**Files**: `.gitlab-ci.yml` with `stages/validate.yml`, `deploy-foundation.yml`, `configure-onprem.yml`, `configure-operations.yml`. Stages: validate, plan, deploy-foundation, configure-onprem, configure-operations. Inputs: none.
 
-| Job | Stage | Description |
-|---|---|---|
-| `post-deployment-validate` | `post-deployment-validate` | Read only. `Test-InfrastructureFile.ps1` checks the master file. Always runs |
-| `post-deployment-plan` | `post-deployment-plan` | Read only. `-Mode Plan`: every selected step with `-WhatIf`. Always runs after the validate job; the person who plays the apply job reads its report |
-| `post-deployment-apply` | `post-deployment-apply` | **Manual** job for `POST_DEPLOYMENT_MODE` `Apply`, in the protected environment in `AZL_ENVIRONMENT_OPERATIONS` (`devops.pipelines.environments.operations`). `-Mode Apply`, the same selection. It holds the `resource_group` `azure-local-day2-changes` with the update, the node maintenance and the other changes to the cluster |
-| `post-deployment-approval-environment-not-set` | `post-deployment-apply` | Runs for `Apply` while `AZL_ENVIRONMENT_OPERATIONS` is empty, instead of the apply job: it fails with a message that names the variable, and nothing is changed |
+| Stage | Jobs |
+|---|---|
+| validate | `terraform:validate`, `ansible:lint`, `config:validate` (`Test-InfrastructureFile.ps1` on `AZL_INFRASTRUCTURE_FILE`) |
+| plan | `terraform:plan` (writes the variable files, saves the plan) |
+| deploy-foundation | `terraform:apply` (manual, in the environment of `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`), `terraform:outputs` |
+| configure-onprem | `management:vms` (05), `ad:preparation` (01), `os:configuration` (02), `arc:registration` (03), manual, in the same environment |
+| configure-operations | `monitoring:setup` (04) |
 
-Run variables (the web form offers them): `POST_DEPLOYMENT_MODE` (`Plan` or `Apply`, default `Plan`), `POST_DEPLOYMENT_ONLY` (steps or tasks, comma-separated, for example `task-05` or `storage-paths`), `POST_DEPLOYMENT_FROM` and `POST_DEPLOYMENT_TO` (a range), `POST_DEPLOYMENT_CONTINUE_ON_WARNING` (`false` or `true`). Empty selection variables run every step the file turns on. Project CI/CD variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OPERATIONS`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The artifacts are `post-deployment-plan` and `post-deployment-report`. How to run one task, the SDN check and the exit codes: [Post-Deployment Pipeline](./index.mdx#post-deployment-pipeline-phase-06).
+While the environment variable is empty the configure jobs are not created and `configure-onprem-approval-environment-not-set` and `configure-operations-approval-environment-not-set` fail and say why. The cluster itself is deployed by the ARM pipeline, not by this chain. **Evidence:** the saved plan and the outputs as job artifacts.
 
-## Validation and Day 2 Pipelines
-Five pipelines run the scripts of Part 7 and Part 8 of the implementation guide, each the command an operator runs by hand and nothing else. Each file declares its own stage: include it from a pipeline file of its own (`include: local: pipelines/gitlab/stages/<file>`), **not** from `.gitlab-ci.yml`. How to run each script by hand and in a pipeline: [Run the Validation in a Pipeline](../../implementation/07-validation-handover/run-validation-in-a-pipeline.mdx) and [Run Day 2 Operations in a Pipeline](../../implementation/08-day2-operations/run-day2-in-a-pipeline.mdx).
+### 8. validation {#validation-pipeline}
 
-| File | Read-only job (no approval) | Manual job (approval) | Run variables |
+**File**: `stages/validation.yml`. `validation-read-only` runs the four Part 7 scripts (the storage script without its load test); `validation-storage-performance` runs `Test-StoragePerformance.ps1 -RunPerformanceTest` only when asked, manual, in the `operations` environment, after the read-only job passed. Run variable: `VALIDATION_RUN_PERFORMANCE_TEST` (default `false`). **The load test is not read only:** it writes and reads a scratch file on every cluster shared volume; run it in a maintenance window, never during an update. See [Run the Validation in a Pipeline](../../implementation/07-validation-handover/run-validation-in-a-pipeline.mdx).
+
+### 9 to 12. The day 2 pipelines {#validation-and-day-2-pipelines}
+
+| File | Read-only job | Manual job (approval) | Run variables |
 |---|---|---|---|
-| `pipelines/gitlab/stages/validation.yml` | `validation-read-only`: the four validation scripts; the storage script without its load test | `validation-storage-performance`: `Test-StoragePerformance.ps1 -RunPerformanceTest`, only when asked, after the read-only job passed | `VALIDATION_RUN_PERFORMANCE_TEST` (default `false`) |
-| `pipelines/gitlab/stages/day2-check-updates.yml` | `day2-check-updates-azure` (Azure CLI, no node access) or `day2-check-updates-cluster` (PowerShell remoting) | none | `UPDATECHECK_SOURCE` (`azure`, the default, or `cluster`) |
-| `pipelines/gitlab/stages/day2-update.yml` | `day2-update-plan`: `Start-AzureLocalSolutionUpdate.ps1 -WhatIf` | `day2-update-apply`: `PrepareOnly` or `Install` | `DAY2UPDATE_ACTION` (`Plan`, `PrepareOnly`, `Install`), `DAY2UPDATE_MODE` (`AfterDeployment`, `OnDemand`) |
-| `pipelines/gitlab/stages/day2-node-maintenance.yml` | `day2-node-maintenance-plan`: the node is checked against `nodes[]` with `-RequireNodeInFile`, then `-WhatIf` | `day2-node-maintenance-apply`: `Reboot` or `Resume` (`-ResumeOnly`) | `MAINTENANCE_NODE` (one node), `MAINTENANCE_ACTION` (`Plan`, `Reboot`, `Resume`) |
-| `pipelines/gitlab/stages/day2-cluster-operations.yml` | `day2-cluster-operations-read` (`HealthCheck`, `Alerts`, `Capacity`), or `day2-cluster-operations-plan` (`-WhatIf`) for a change | `day2-cluster-operations-apply`: `MaintenanceMode`, `LiveMigrate` or `Rebalance` | `OPERATIONS_ACTION`, `OPERATIONS_NODE`, `OPERATIONS_ENABLE` |
+| `stages/day2-check-updates.yml` | `day2-check-updates-azure` or `day2-check-updates-cluster` | none | `UPDATECHECK_SOURCE` (`azure` default, `cluster`) |
+| `stages/day2-update.yml` | `day2-update-plan` (`-WhatIf`) | `day2-update-apply`: `PrepareOnly` or `Install` | `DAY2UPDATE_ACTION` (`Plan` default, `PrepareOnly`, `Install`), `DAY2UPDATE_MODE` (`AfterDeployment` default, `OnDemand`) |
+| `stages/day2-node-maintenance.yml` | `day2-node-maintenance-plan` (node checked against `nodes[]`, then `-WhatIf`) | `day2-node-maintenance-apply`: `Reboot` or `Resume` | `MAINTENANCE_NODE` (one node), `MAINTENANCE_ACTION` (`Plan` default, `Reboot`, `Resume`) |
+| `stages/day2-cluster-operations.yml` | `day2-cluster-operations-read` (`HealthCheck`, `Alerts`, `Capacity`) or `-plan` (`-WhatIf`) | `day2-cluster-operations-apply`: `MaintenanceMode`, `LiveMigrate`, `Rebalance` | `OPERATIONS_ACTION` (default `HealthCheck`), `OPERATIONS_NODE`, `OPERATIONS_ENABLE` (default `false`) |
 
 - **Plan first.** The manual job needs the read-only job and is offered only when it succeeded.
-- **One approval environment.** Every manual job runs in the protected environment named by `AZL_ENVIRONMENT_OPERATIONS` (`devops.pipelines.environments.operations`). Someone allowed to run jobs there plays it. Approval rules on a protected environment need GitLab Premium or above.
-- **One change at a time.** Every manual job has the `resource_group` `azure-local-day2-changes`, so two changes never run on the cluster together. The read-only jobs hold no lock.
-- **One node per run.** The node variable is checked against `nodes[]` with `-RequireNodeInFile`. A name the file does not list ends the job with exit code 2 before anything is sent.
-- **A failed script fails the job.** The report, plan or log is kept as an artifact even then (`when: always`).
-- **Start.** The jobs start only from the web form or the API (the check for updates also from its project schedule), never from a push or a merge request (`workflow: rules:`).
+- **One change at a time.** Every manual job has the `resource_group` `azure-local-day2-changes`. The read-only jobs hold no lock.
+- **One node per run.** The node is checked against `nodes[]` with `-RequireNodeInFile`; a name the file does not list ends the job with exit code 2 before anything is sent.
+- **The account.** The scripts connect as the account the runner runs as, which must be an administrator of the cluster. No pipeline passes `-Credential` or holds a password.
+- **The schedule.** GitLab keeps a schedule in the project, not in the file. Task 05 creates or updates the schedule `Azure Local day 2: check for updates` on the default branch with the cron expression of `devops.pipelines.schedules.check_for_updates` (UTC, default `17 4 * * *`) and deactivates it when the key is empty. A scheduled pipeline takes the Azure view. The job fails (exit code 1) when the cluster needs attention; GitLab's notification of a failed pipeline is the alert.
 
-Project CI/CD variables set by Task 05: `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OPERATIONS`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`. The check for updates (source `azure`) and the node maintenance also sign in to Azure (`ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`); the node maintenance also reads `AZL_AZ_POWERSHELL_VERSION` and `AZL_AZ_KEYVAULT_VERSION`. The other pipelines do not sign in to Azure.
+See [Run Day 2 Operations in a Pipeline](../../implementation/08-day2-operations/run-day2-in-a-pipeline.mdx).
 
-**The account.** The scripts connect to the cluster as the account the runner runs as, which must be an administrator of the cluster. No pipeline passes `-Credential` or holds a password. The node maintenance reads the node login from its secret reference in `infrastructure.yml` (`identity.local_admin`), from Key Vault, with the Azure sign-in of the job. The validation needs the Failover Clustering PowerShell module (RSAT Failover Clustering Tools) on the runner, so a Windows runner. The Azure view of the check for updates needs the Azure CLI on the runner.
+## How to read the evidence
 
-**The schedule.** GitLab keeps a schedule in the project, not in the file (**CI/CD > Schedules**). Task 05 creates or updates the schedule `Azure Local day 2: check for updates` for the default branch, with the cron expression of `devops.pipelines.schedules.check_for_updates` (UTC, default `17 4 * * *`: every day at 04:17), and deactivates it when the key is empty. The same key schedules GitHub and Azure DevOps (D126). A scheduled pipeline takes the Azure view, the default of `UPDATECHECK_SOURCE`. The job fails when the cluster needs attention (exit code 1), so GitLab's notification of a failed pipeline is the alert. The report is the artifact `day2-update-check`.
+Read in this order: the pipeline page and job log, the plan or report artifacts, then the full log. GitLab publishes the reports as job artifacts, in the folder the pipeline's `REPORT_DIRECTORY` or `*_LOG_DIRECTORY` variable names, with `when: always` so also after a failure. Retention is 30 days for reports and a day for a saved plan (the toolkit's own limits, set in the files). The artifact names match the other platforms: `discovery-report`, `os-configuration-plan`, `os-configuration-report`, `pre-cluster-verification`, `arm-deployment-*`, `post-deployment-plan`, `post-deployment-report`, `validation-reports`, `day2-update-check`, the day 2 plan and log artifacts. The audit trail is the pipeline history (who started it and with which variables), the deployment approval record of the environment, and the artifacts.
 
-**While `AZL_ENVIRONMENT_OPERATIONS` is empty, nothing is changed.** A run that would change something fails in the refusal job of its pipeline (`post-deployment-approval-environment-not-set`, `validation-approval-environment-not-set`, `day2-update-approval-environment-not-set`, `day2-node-maintenance-approval-environment-not-set` or `day2-cluster-operations-approval-environment-not-set`), with a message that names the variable, and nothing is sent to any machine.
+## Known limits
 
-:::warning Keep the approval environment out of reach of the run form
-A person who starts a pipeline by hand can override a variable in the run form, `AZL_ENVIRONMENT_OPERATIONS` included. Restrict who may set pipeline variables (project **Settings > CI/CD > Variables**, the minimum role to use pipeline variables) and protect the environment.
-:::
+| Limit | Detail |
+|---|---|
+| Not run on GitLab yet | See the note at the top |
+| Standalone stage files | Eleven of the twelve pipelines declare their own stages and are not included from `.gitlab-ci.yml`; include each from a pipeline file of its own |
+| Premium for approvals | Deployment approvals are a Premium and Ultimate feature; without them a manual job still needs someone to play it, but the approval rule does not exist |
+| Approvals do not start jobs | After an approval someone plays the job |
+| Run form can override variables | Restrict who may set pipeline variables |
+| Cross-pipeline artifacts | `OS_CONFIGURATION_REPORT` for another pipeline needs `needs: pipeline:` or `needs: project:` added to the jobs |
+| Job timeout | The ARM jobs have a fixed bound of 1500 minutes; the runner's maximum must allow it |
+| Schedule is a project setting | Task 05 creates it; check **Build, Pipeline schedules** |
+| ID token lifetime | The token expires with the job timeout (five minutes when none is set), so every job sets one; whether the Azure token outlasts a three-hour Deploy is not documented by the toolkit |
 
-## Repository
+## Parity with the other platforms
 
-Source: `azurelocal-toolkit/pipelines/gitlab/`
+| Pipeline | GitLab CI file | GitHub Actions file | Azure DevOps file | Approval before a change |
+|---|---|---|---|---|
+| cicd-infra | `stages/deploy-cicd-infra.yml` | `cicd-infra.yml` | `cicd-infra.yml` | `cicd_infra` |
+| discovery | `stages/discovery.yml` | `discovery.yml` | `discovery.yml` | none |
+| os-configuration | `os-configuration.gitlab-ci.yml` | `os-configuration.yml` | `os-configuration.yml` | `os_configuration`, `os_configuration_clear_storage` |
+| pre-cluster-verification | `stages/pre-cluster-verification.yml` | `pre-cluster-verification.yml` | `pre-cluster-verification.yml` | `arm_deployment`, two changes only |
+| arm-deployment | `stages/arm-deployment.yml` | `arm-deployment.yml` | `arm-deployment.yml` | `arm_deployment` |
+| post-deployment | `stages/post-deployment.yml` | `post-deployment.yml` | `post-deployment.yml` | `operations` |
+| azure-local-deploy | `.gitlab-ci.yml` with `stages/*.yml` | `azure-local-deploy.yml` | `azure-local-deploy.yml` | `terraform_deployment` |
+| validation | `stages/validation.yml` | `validation.yml` | `validation.yml` | `operations`, load test only |
+| day2-check-updates | `stages/day2-check-updates.yml` | `day2-check-updates.yml` | `day2-check-updates.yml` | none |
+| day2-update, node-maintenance, cluster-operations | `stages/day2-*.yml` | `day2-*.yml` | `day2-*.yml` | `operations` |
+
+| Where the platforms differ | GitLab CI | GitHub Actions | Azure DevOps |
+|---|---|---|---|
+| Second approval of a storage wipe | manual job in every run that can apply; ends at once when nothing is wiped | job only when the file wipes | stage only when the file wipes |
+| OS configuration report to the ARM run | a path, plus `needs:` | by run ID | by pipeline and run ID |
+| Default branch | `$CI_DEFAULT_BRANCH` | `github.event.repository.default_branch` | `AZL_DEFAULT_BRANCH` |
+| Tool installation | `Use-AzlGitLabTool.ps1` | setup actions | installer tasks |
+| Schedule | project schedule | cron line in the file | cron line in the file |
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `<pipeline>-approval-environment-not-set` fails | The `AZL_ENVIRONMENT_*` project variable is empty | Set the key under `devops.pipelines.environments`, run Task 05 again |
+| The sign-in fails | The credential's issuer or subject does not match the token | Compare the GitLab URL and the `project_path:...` subject with the credential; a new credential can need a few minutes |
+| A manual job does not start | Nobody allowed in the protected environment played it | Play it, after the approval if the environment has an approval rule |
+| A pipeline is not created from a push | By design: only `web`, `api` (and `schedule` for the check for updates) | Start it from **New pipeline** |
+| The ARM job cannot find the pre-cluster result | It ran on another runner | Same runner, or a shared report directory |
+| A schedule does not fire | The schedule is a project setting | Run Task 05; check **Build, Pipeline schedules** |
+
+## Sources
+
+Official pages used on this page:
+
+- [Configure an app to trust an external identity provider (Microsoft Entra)](https://learn.microsoft.com/entra/workload-id/workload-identity-federation-create-trust)
+- [Use ID tokens to authenticate with third-party services (GitLab Docs)](https://docs.gitlab.com/ci/secrets/id_token_authentication/)
+- [Deployment approvals (GitLab Docs)](https://docs.gitlab.com/ci/environments/deployment_approvals/)
+- [Specify when jobs run with rules, CI_PIPELINE_SOURCE (GitLab Docs)](https://docs.gitlab.com/ci/jobs/job_rules/)
+- [workflow:rules (GitLab Docs)](https://docs.gitlab.com/ci/yaml/workflow/)
+- [Resource groups (GitLab Docs)](https://docs.gitlab.com/ci/resource_groups/)
+- Toolkit: `pipelines/README.md`, `pipelines/PARITY.md` and the files of `pipelines/gitlab/` on the `main` branch
 
 ---
 

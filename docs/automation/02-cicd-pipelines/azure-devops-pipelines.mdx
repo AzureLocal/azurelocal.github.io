@@ -2,258 +2,234 @@
 title: "Azure DevOps Pipelines"
 sidebar_label: "Azure DevOps"
 sidebar_position: 4
-description: "Azure DevOps pipeline configurations for Azure Local"
+description: "The twelve toolkit pipelines on Azure DevOps: setup in order (agent pool, service connection with workload identity federation, variables and the two settings files, environments with approvals and checks), every pipeline with its parameters, how to run it and how to read its evidence, the known limits, and the parity table."
+category: "Reference"
+scope: "The Azure DevOps pipelines of the Azure Local toolkit"
+purpose: "Set up Azure DevOps once, run any of the twelve pipelines, and read what each one produced"
+author: "Azure Local Cloud"
+created: 2026-04-03
+updated: 2026-12-13
+version: "2.0.0"
+tags:
+  - azure-local
+  - automation
+  - azure-devops
+keywords:
+  - Azure DevOps
+  - Azure Pipelines
+  - workload identity federation
+  - environments
+  - approvals and checks
+status: "Active"
 ---
 
 # Azure DevOps Pipelines
 
 [![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
 [![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+[![Azure DevOps](https://img.shields.io/badge/Platform-Azure%20DevOps-0078D7?style=flat-square&logo=azuredevops)](https://dev.azure.com)
 
-> **DOCUMENT CATEGORY**: Reference 
-> **SCOPE**: Azure DevOps CI/CD pipeline configurations 
-> **PURPOSE**: Document Azure DevOps pipelines for Azure Local deployments 
-> **MASTER REFERENCE**: [Azure DevOps Documentation](https://learn.microsoft.com/en-us/azure/devops/)
+> **DOCUMENT CATEGORY**: Reference
+> **SCOPE**: The Azure DevOps pipelines of the toolkit, `pipelines/azure-devops/`
+> **PURPOSE**: Set up Azure DevOps, run each pipeline, read its evidence
+> **MASTER REFERENCE**: [pipelines/README.md in the toolkit](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/pipelines/README.md)
 
 **Status**: Active
 
----
+The [Pipelines Guide](./index.mdx) explains the design that all three platforms share and the setup tasks of Part 1. This page is the Azure DevOps view. The same pipelines on the other platforms are on [GitHub Actions](./github-actions.mdx) and [GitLab CI/CD](./gitlab-cicd.mdx).
 
-## Overview
+:::note No pipeline has been run on Azure DevOps
+The toolkit tests the pipeline files (structure, parity, the approval refusals, that no deployment value is in a file). No run on a real organization is recorded, because every script is proven by hand first (owner directive D124). Read this page as the design, not as a record of runs.
+:::
 
-Azure DevOps Pipelines configuration for Azure Local deployments. This is a sample equivalent of the primary GitLab CI/CD pipeline, adapted for Azure Pipelines with service connections, environment approvals, and the Terraform task extension.
+## What is different on Azure DevOps
 
-## Pipeline
+Azure DevOps resolves the pool, the service connection and the variable group when it compiles the pipeline. A template expression sees the variables defined in YAML files and the predefined variables, and **not** variables stored on the pipeline, in a library, or given when you start a run ([Template expressions](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/template-expressions?view=azure-devops)). So every Azure DevOps pipeline of the toolkit includes two YAML files of the repository and reads these values from them as compile-time variables, with the same names GitHub and GitLab read as variables:
 
-**File**: `pipelines/azure-devops/azure-local-deploy.yml`
-
-### Stages
-
-| Stage | Agent Pool | Approval | Description |
-|---|---|---|---|
-| `Validate` | `AZL_AGENT_POOL` for the check of the master file (`Test-InfrastructureFile.ps1`, job `CheckInfrastructureFile`); `ubuntu-latest` for Terraform validate and Ansible lint | None | The master file, Terraform validate, Ansible lint (the same three checks as GitHub and GitLab) |
-| `Plan` | `ubuntu-latest` | None | Writes the variable files, Terraform plan with artifact (default branch only) |
-| `DeployFoundation` | `AZL_AGENT_POOL` | The environment named by `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` | Terraform apply |
-| `ConfigureOnPrem` | `AZL_AGENT_POOL` | The environment named by `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` | Playbooks 05 (domain controllers), 01 (AD preparation), 02 (OS configuration), 03 (Arc registration) |
-| `ConfigureOperations` | `AZL_AGENT_POOL` | The environment named by `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` | Playbook 04 (monitoring) |
-| `ApprovalEnvironmentNotSet` | `AZL_AGENT_POOL` | None | Exists **instead of** the three stages above while `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` is empty. It fails after the plan with a message that names the file to edit. Nothing is changed |
-
-**No value of a deployment is written in the pipeline file, and none is a run parameter (D126).** The pipeline names no pool, environment, service connection, variable group, infrastructure file or tool version. Azure DevOps resolves the pool, the service connection and the variable group when it compiles the pipeline, and a template expression sees only the variables of the YAML files, not those stored in a library or on the pipeline ([Template expressions](https://learn.microsoft.com/azure/devops/pipelines/process/template-expressions)), so every Azure DevOps pipeline of the toolkit includes two YAML files of the repository and reads these values from them as compile-time variables, with the same names GitHub and GitLab read as variables:
-
-| Variable of `pipelines/azure-devops/variables/pipeline-settings.yml` | Value from `infrastructure.yml` |
-|---|---|
-| `AZL_AGENT_POOL` | `devops.runners[].pool` of the general runner |
-| `AZL_SERVICE_CONNECTION` | `devops.pipelines.service_connection` |
-| `AZL_VARIABLE_GROUP` (also written as the `- group:` entry of the file) | `devops.pipelines.variable_group`: the repository group, which Task 05 writes besides one group per environment |
-| `AZL_INFRASTRUCTURE_FILE` | `devops.pipelines.infrastructure_file` |
-| `AZL_HANDOFF_PATH` | `devops.pipelines.handoff_path` |
-
-[Task 05 of the CI/CD setup](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx) writes this file and `approval-environments.yml` from `infrastructure.yml`; commit both in a pull request and run Task 05 again after you change the file. The toolkit ships them empty, and Azure DevOps refuses to compile a pipeline with an empty pool, so nothing runs before they are written. No run form asks for these values, a scheduled run needs none, and whoever queues a run cannot change them. Start the pipeline by hand (`trigger: none`), like the same pipeline on GitHub and GitLab. The parameters left are choices of one run (mode, nodes, steps, resume, an artifact run ID) and default to the safe choice (`Plan`, `all`, `false`, `none`).
-
-The Plan stage runs only on the default branch, `AZL_DEFAULT_BRANCH` of the variable group (`devops.repository.default_branch`), because Azure DevOps has no predefined variable with the default branch. Every Terraform and Ansible job writes its inputs from the infrastructure file first (`config/variables/scripts/New-IacVariableFiles.ps1`); Terraform plans with the generated `terraform.tfvars.json`, and the Ansible jobs copy `hosts.yml`, `group_vars` and `host_vars` into `src/ansible/inventory` (git-ignored there). Playbook 02 runs `Invoke-AzureLocalOsConfiguration.ps1` on the agent with `-e azurelocal_os_configuration_infrastructure_file=<AZL_INFRASTRUCTURE_FILE>`.
-
-The Terraform init steps pass the state settings of the variable group to the backend: `TF_BACKEND_RG`, `TF_BACKEND_SA`, `TF_BACKEND_CONTAINER` and `TF_BACKEND_KEY` (`devops.state.azure_local_key`).
-
-### Triggers
-
-```yaml
-trigger: none
-```
-
-## Setup
-
-### 1. Service Connection
-
-[Task 05 of the CI/CD setup](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx) creates the Azure Resource Manager service connection with workload identity federation (no client secret), named by `devops.pipelines.service_connection` (for example `contoso-azure-local`). Task 01 puts the same name in the subject of the federated credential. To create it by hand:
-
-1. Project Settings → Service connections → New → Azure Resource Manager
-2. Select workload identity federation
-3. Name: the value of `devops.pipelines.service_connection`
-4. Scope: Target subscription
-
-### 2. Variable Group
-
-Task 05 also creates the variable group named by `devops.pipelines.variable_group` (for example `contoso-azure-credentials`), one per entry of `devops.environments[]`, named `<name>-<environment>`. It holds:
-
-| Variable | Secret | Description |
+| File in `pipelines/azure-devops/variables/` | Holds | Written by |
 |---|---|---|
-| `ARM_CLIENT_ID` | No | Service Principal ID |
-| `ARM_TENANT_ID` | No | Tenant ID |
-| `ARM_SUBSCRIPTION_ID` | No | Subscription ID |
-| `TF_BACKEND_RG` | No | Terraform state resource group (`devops.state.resource_group`) |
-| `TF_BACKEND_SA` | No | Terraform state storage account (`devops.state.storage_account`) |
-| `TF_BACKEND_CONTAINER` | No | Terraform state container (`devops.state.container`, default `tfstate`) |
-| `TF_BACKEND_KEY` | No | Terraform state file (`devops.state.azure_local_key`) |
-| `AZL_AUTH_METHOD` | No | `devops.authentication.method` (`oidc` first, a certificate in Key Vault second, never a secret) |
-| `AZL_TERRAFORM_VERSION`, `AZL_PYTHON_VERSION`, `AZL_ANSIBLE_CORE_VERSION`, `AZL_ANSIBLE_LINT_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_KEYVAULT_VERSION` | No | `devops.pipelines.tool_versions.terraform`, `.python`, `.ansible_core`, `.ansible_lint`, `.az_powershell`, `.powershell_yaml`, `.az_keyvault` |
-| `AZL_DEFAULT_BRANCH` | No | `devops.repository.default_branch` |
-| `AZL_RUNNER_SSH_PUBLIC_KEY` | No | `devops.runners[].admin_ssh_public_key` of the Linux runner |
+| `pipeline-settings.yml` | `AZL_AGENT_POOL`, `AZL_SERVICE_CONNECTION`, `AZL_VARIABLE_GROUP` (also the `- group:` entry), `AZL_INFRASTRUCTURE_FILE`, `AZL_HANDOFF_PATH` | Task 05, from `devops.runners[].pool`, `devops.pipelines.service_connection`, `.variable_group`, `.infrastructure_file`, `.handoff_path` |
+| `approval-environments.yml` | The `AZL_ENVIRONMENT_*` names of the approval environments | Task 05, from `devops.pipelines.environments.*` |
 
-Sign-in follows `AZL_AUTH_METHOD`: with `oidc` the service connection uses workload identity federation (made by Task 05) and the scripts read `$env:idToken`; use a certificate in Key Vault second. Never a client secret. A managed identity of the agent is not a sign-in method of the pipelines.
+The toolkit ships both **empty**, because no value of a deployment is written in the toolkit, and Azure DevOps refuses to compile a pipeline with an empty pool, so nothing runs before Task 05 has written them. Commit them in a pull request. When you copy a pipeline to your repository, copy the `variables` folder with it.
 
-Both keys are required on Azure DevOps. Before schema 5.6.27 the names were fixed (`AzureLocal-ServiceConnection`, `azurelocal-secrets`, `azure-credentials`, `azurelocal-os-configuration`); set the keys to the names you already use to keep them.
+## Set it up once, in order
 
-### 3. Approval environments {#approval-environments}
-
-In every pipeline on this page, a stage that changes a system is a deployment job in an environment with an Approvals check. Each pipeline takes the name of its environment from a variable of `pipelines/azure-devops/variables/approval-environments.yml`. This is a YAML file of the repository. Each pipeline includes it (`- template: variables/approval-environments.yml`) and reads it when the pipeline is compiled.
-
-**The approval environment is not a run parameter.** A deployment job in an environment with no check runs without an approval. With a run parameter, the person who queues a run could type the name of such an environment. A template expression sees only the variables of YAML files. It does not see the variables stored on the pipeline, in a library or given in the run form ([Template expressions](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/template-expressions)). So the queuer cannot choose the environment.
-
-| Variable of `approval-environments.yml` | Value from `infrastructure.yml` | Pipeline and stage |
+| Step | What | How |
 |---|---|---|
-| `AZL_ENVIRONMENT_OS_CONFIGURATION` | `devops.pipelines.environments.os_configuration` | `os-configuration.yml`, stage `Apply` |
-| `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE` | `devops.pipelines.environments.os_configuration_clear_storage` | `os-configuration.yml`, stage `ConfirmStorageWipe` |
-| `AZL_ENVIRONMENT_ARM_DEPLOYMENT` | `devops.pipelines.environments.arm_deployment` | `arm-deployment.yml`, stage `Deploy`; `pre-cluster-verification.yml`, stage `VerifyWithChanges` |
-| `AZL_ENVIRONMENT_CICD_INFRA` | `devops.pipelines.environments.cicd_infra` | `cicd-infra.yml`, stage `Apply` (when `apply` is on) |
-| `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` | `devops.pipelines.environments.terraform_deployment` | `azure-local-deploy.yml`, stages `DeployFoundation`, `ConfigureOnPrem` and `ConfigureOperations` |
-| `AZL_ENVIRONMENT_OPERATIONS` | `devops.pipelines.environments.operations` | `day2-update.yml`, `day2-node-maintenance.yml`, `day2-cluster-operations.yml` and `post-deployment.yml`, stage `Apply`; `validation.yml`, stage `StoragePerformance` |
+| 1 | The agent pool and agents | [Step 1](#step-1-the-agent-pool) |
+| 2 | The identity and the service connection | [Task 01](../01-cicd-infra/phase-01-cicd-setup/task-01-bootstrap.mdx), [step 2](#step-2-the-service-connection-and-its-federated-credential) |
+| 3 | The project and its settings | [Task 02](../01-cicd-infra/phase-01-cicd-setup/task-02-create-project.mdx) and [Task 03](../01-cicd-infra/phase-01-cicd-setup/task-03-configure-project.mdx) |
+| 4 | The environments with approvals and checks | [Task 04](../01-cicd-infra/phase-01-cicd-setup/task-04-create-environments.mdx), [step 4](#approval-environments) |
+| 5 | The variable group and the two settings files | [Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx), [step 5](#step-5-variables-and-settings-files) |
+| 6 | Copy the pipelines and create each pipeline from its YAML file | [Step 6](#step-6-create-the-pipelines) |
 
-The toolkit ships the variables empty, because no value of a deployment is written in the toolkit. [Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx) writes the value of each one from `infrastructure.yml` (D126); commit the file in a pull request. The names are the same as the GitHub repository variables and the GitLab project variables of the same purpose. When you copy a pipeline to your own repository, copy `approval-environments.yml` with it.
+### Step 1: the agent pool {#step-1-the-agent-pool}
 
-**While a variable is empty, the stages that change something do not exist.** A run that would change something fails in the stage `ApprovalEnvironmentNotSet` with a message that names the file, and nothing is changed. For the storage wipe of the OS configuration, the stage `ConfirmStorageWipe` fails instead and `Apply` does not run. The stages that only read (`Validate`, `Plan`, `Preconditions`, `Verify`) run as before and have no environment.
+Create the agent pool that `devops.runners[].pool` names (required on Azure DevOps, there is no default pool): **Organization settings, Agent pools, Add pool**, type Self-hosted, then register an agent with on-premises network access. The first run of `cicd-infra` uses the Microsoft-hosted image because no agent exists yet (parameter `runner` set to `hosted`). The agent needs:
 
-Each value must be an entry of `devops.environments[]` with `approval_required: true`. Task 04 of the CI/CD setup creates these environments. To create one by hand:
+- A route to the cluster nodes (WinRM, TCP 5985 or 5986) and the domain controllers (LDAP 389, Kerberos 88); discovery also needs HTTPS (443) to the BMC addresses
+- PowerShell 7, `Az.Accounts` and `Az.KeyVault`, and Python at the pinned version
+- A Windows agent with the Failover Clustering PowerShell module for the validation and day 2 pipelines, run as an account that is an administrator of the cluster
+- For the Terraform pipelines, the Terraform extension from the marketplace (`TerraformInstaller@1`, `TerraformTaskV4@4`), which the toolkit's README lists as a requirement
 
-1. Pipelines → Environments → New environment → the name from the file
-2. Approvals and checks → add an Approvals check with required reviewers
-3. Add an Exclusive lock check, so that two runs never work on the same system at once
-4. Add a Branch control check: allowed branches `refs/heads/<your default branch>`, with "Verify branch protection" on
+### Step 2: the service connection and its federated credential {#step-2-the-service-connection-and-its-federated-credential}
 
-Add the checks before the first run.
+The pipelines sign in through an **Azure Resource Manager service connection that uses workload identity federation**. No client secret is stored, and a file that asks for one is refused by Tasks 01 and 05 with exit code 2. A managed identity of the agent is not a sign-in method of the pipelines. Task 05 creates the service connection, named by `devops.pipelines.service_connection` (for example `contoso-azure-local`); Task 01 puts the same name in the subject of the federated credential. The scripts read `$env:idToken`.
 
-**Why the Branch control check is needed.** The run form lets the person who queues a run choose the branch, and the pipeline is compiled from that branch, with that branch's copy of `approval-environments.yml`. Someone who can push a branch could change the file there. The checks of an environment or a service connection are set in Azure DevOps, not in YAML, so a branch cannot change them. Add the same Branch control check to the service connection and the agent pool the pipelines use. Also limit the pipeline permissions of each environment and service connection to the toolkit's pipelines.
+To do it by hand (Microsoft Learn: [manually set up a workload identity service connection](https://learn.microsoft.com/azure/devops/pipelines/release/configure-workload-identity)):
 
-### 4. Self-Hosted Agent Pool
+1. In the project, **Project settings, Service connections, New service connection, Azure Resource Manager**, identity type **App registration or managed identity (manual)**, credential **Workload identity federation**.
+2. Enter the service connection name, the cloud environment and the tenant ID. Azure DevOps generates the **Issuer** and the **Subject identifier**. Copy both and keep the connection as a draft.
+3. On the app registration (**Certificates & secrets, Federated credentials, Add credentials, Other issuer**), paste the issuer and subject, type *Explicit subject identifier*, and save.
+4. Grant the app its roles in Azure, then **Finish setup** and **Verify and save** in Azure DevOps.
 
-Create the agent pool that `devops.runners[].pool` names (required on Azure DevOps; there is no default pool):
+Do not grant access permission to all pipelines; authorize each pipeline individually. Microsoft Learn notes that issuer and subject must match exactly, and that a mismatch shows only when authentication fails.
 
-1. Organization Settings → Agent pools → Add pool
-2. Pool type: Self-hosted, Name: the pool name from the file
-3. Register an agent with on-premises network access
+:::caution The issuer
+Microsoft Learn states that workload identity federation service connections that use the Azure DevOps issuer (`https://vstoken.dev.azure.com`) are deprecated and retire on 1 July 2027, that new connections use the Microsoft Entra issuer (`https://login.microsoftonline.com/`) by default, and that existing ones are converted in the service connection list. Copy the issuer and subject from the service connection itself rather than from a table, and check whether the toolkit's Task 01 and the [Pipelines Guide](./index.mdx#the-identity-and-its-federated-credential-step-1) still write the old issuer. Whether they do is not documented; this is a doc correction to confirm.
+:::
 
-### 5. Terraform Extension
+### Step 4: environments, approvals and checks {#approval-environments}
 
-Install the Terraform extension from the marketplace:
+A stage that changes a system is a deployment job in an **environment** with an **Approvals** check. Approvals and checks are not defined in the YAML file: users who edit the pipeline file cannot change them, and resource owners manage them in the web interface ([Approvals and checks](https://learn.microsoft.com/azure/devops/pipelines/process/approvals)). Each pipeline takes the name of its environment from a variable of `approval-environments.yml`, bound when the pipeline is compiled.
 
-1. Organization Settings → Extensions → Browse marketplace
-2. Search "Terraform" → Install "Terraform by Microsoft DevLabs"
+**The approval environment is not a run parameter.** An environment that does not exist is created by Azure Pipelines in some cases, with no checks ([Environments](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/environments?view=azure-devops)). If the environment were a run parameter, whoever queues a run could type a name with no check. So the queuer cannot choose it.
 
-## Key Features
+| Variable of `approval-environments.yml` | Key | Pipeline and stage |
+|---|---|---|
+| `AZL_ENVIRONMENT_OS_CONFIGURATION` | `devops.pipelines.environments.os_configuration` | `os-configuration.yml`, `Apply` |
+| `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE` | `.os_configuration_clear_storage` | `os-configuration.yml`, `ConfirmStorageWipe` |
+| `AZL_ENVIRONMENT_ARM_DEPLOYMENT` | `.arm_deployment` | `arm-deployment.yml`, `Deploy`; `pre-cluster-verification.yml`, `VerifyWithChanges` |
+| `AZL_ENVIRONMENT_CICD_INFRA` | `.cicd_infra` | `cicd-infra.yml`, `Apply` (when `apply` is on) |
+| `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT` | `.terraform_deployment` | `azure-local-deploy.yml`, `DeployFoundation`, `ConfigureOnPrem`, `ConfigureOperations` |
+| `AZL_ENVIRONMENT_OPERATIONS` | `.operations` | `post-deployment.yml`, `day2-update.yml`, `day2-node-maintenance.yml`, `day2-cluster-operations.yml`, stage `Apply`; `validation.yml`, stage `StoragePerformance` |
 
-- **Service Connections**: Azure auth via ARM service connection (no secrets in pipeline)
-- **Terraform Task v4**: Native Terraform task with backend auto-configuration
-- **Environment Approvals**: Approvals between stages, on the environments named in `approval-environments.yml`
-- **Variable Groups**: One place for the sign-in identifiers, the state settings and the tool versions (no secret is stored: sign-in is a federated credential)
-- **Deployment Strategy**: `runOnce` strategy for controlled rollouts
+Each value must be an entry of `devops.environments[]` with `approval_required: true`; Task 04 creates the environments. To create one by hand: **Pipelines, Environments, New environment**, then **Approvals and checks** and add:
 
-## OS Configuration Pipeline
+1. An **Approvals** check with the required reviewers.
+2. An **Exclusive lock** check, so two runs never work on the same system at once. The pipelines set `lockBehavior: sequential`, so every run takes the lock in turn instead of cancelling the older ones (the default `runLatest` lets only the latest run acquire it).
+3. A **Branch control** check with the allowed branch `refs/heads/<your default branch>` (the check requires fully qualified branch names) and branch protection verified.
 
-**File**: `pipelines/azure-devops/os-configuration.yml` (create a pipeline from the existing YAML file; no trigger). It runs `Invoke-AzureLocalOsConfiguration.ps1` and nothing else.
+Add the checks before the first run. The run form lets the person who queues a run choose the branch, and the pipeline is compiled from that branch with that branch's copy of the settings files, so someone who can push a branch could change them there. Checks are set in Azure DevOps, not in YAML, so a branch cannot change them. Add the same Branch control check to the service connection and the agent pool, and limit the pipeline permissions of each environment and service connection to the toolkit's pipelines.
 
-| Stage | Description |
+**While a variable is empty, the stages that change something do not exist.** A run that would change something fails in the stage `ApprovalEnvironmentNotSet` with a message that names the file, and nothing is changed. For the storage wipe the stage `ConfirmStorageWipe` fails instead and `Apply` does not run. The stages that only read run as before.
+
+### Step 5: variables and settings files {#step-5-variables-and-settings-files}
+
+Task 05 creates the variable group named by `devops.pipelines.variable_group` (for example `contoso-azure-credentials`), and one group per entry of `devops.environments[]` named `<name>-<environment>`. None of them holds a secret.
+
+| Variable | Key in `infrastructure.yml` |
 |---|---|
-| `Plan` | Read only. Publishes the plan report and the wipe list as the build artifact `os-configuration-plan` |
-| `ConfirmStorageWipe` | Runs only when the mode is Apply **and** `clear_storage` is true: a second, separate approval (the same on GitHub and GitLab, D126) after reading the wipe list, in the environment named by `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE` (`devops.pipelines.environments.os_configuration_clear_storage`). While that variable is empty, this stage fails in the run that would wipe, and `Apply` does not run |
-| `Apply` | Runs for mode Apply, after a reviewer of the environment named by `AZL_ENVIRONMENT_OS_CONFIGURATION` approves (`devops.pipelines.environments.os_configuration`) |
-| `ApprovalEnvironmentNotSet` | Exists for mode Apply **instead of** `ConfirmStorageWipe` and `Apply` while `AZL_ENVIRONMENT_OS_CONFIGURATION` is empty. It fails after the plan with a message that names the file to edit. Nothing is changed |
+| `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID` | `azure.automation_identity.client_id`, `azure.tenant_id`, `azure.subscription_id` |
+| `AZL_AUTH_METHOD` | `devops.authentication.method`: `oidc`, the only method |
+| `TF_BACKEND_RG`, `TF_BACKEND_SA`, `TF_BACKEND_CONTAINER`, `TF_BACKEND_KEY` | `devops.state.resource_group`, `.storage_account`, `.container` (default `tfstate`), `.azure_local_key` |
+| `AZL_TERRAFORM_VERSION`, `AZL_PYTHON_VERSION`, `AZL_ANSIBLE_CORE_VERSION`, `AZL_ANSIBLE_LINT_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_KEYVAULT_VERSION` | `devops.pipelines.tool_versions.*` |
+| `AZL_DEFAULT_BRANCH` | `devops.repository.default_branch` (Azure DevOps has no predefined variable with the default branch) |
+| `AZL_RUNNER_SSH_PUBLIC_KEY` | `devops.runners[].admin_ssh_public_key` of the Linux runner |
 
-Both approval environments are variables of `pipelines/azure-devops/variables/approval-environments.yml`, not run parameters (see [3. Approval environments](#approval-environments)). Set up a self-hosted agent pool with PowerShell 7, `Az.Accounts` and `Az.KeyVault` and a route to the nodes' management subnet; an Azure Resource Manager service connection with workload identity federation; and add Approvals (and an Exclusive lock) to the environments. The pool, the service connection, the variable group, the infrastructure file and the handoff path (`none` for an ISO-installed cluster) are the variables of `pipeline-settings.yml` that Task 05 writes, not run parameters. The run choices `mode`, `nodes`, `steps`, `handoff_pipeline_id`, `handoff_run_id`, `approved_bootstrap` and `confirm_wipe_deployed_cluster` default to `Plan`, `all`, `none` and `false`. See [Automated OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx).
+Before schema 5.6.27 the names were fixed; `devops.pipelines.service_connection` and `.variable_group` are now required keys, so set them to the names you already use to keep them. Run Task 05 again after you change the file, and commit the changed settings files.
 
-## Discovery Pipeline
+### Step 6: create the pipelines {#step-6-create-the-pipelines}
 
-**File**: `pipelines/azure-devops/discovery.yml` (create a pipeline from the existing YAML file; no trigger). It runs `scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1` and nothing else.
+Copy `pipelines/azure-devops/` including `variables/` to your repository. For each pipeline, **Pipelines, New pipeline, Existing Azure Pipelines YAML file**. Every pipeline has `trigger: none` (and `pr: none` where it is declared), so none starts from a push. Authorize each pipeline on the service connection, the pool and the environments one by one.
 
-| Stage | Description |
-|---|---|
-| `Discover` | Read only, no approval environment: nothing in the run changes a BMC, a node, Azure or Active Directory. Publishes the report as the build artifact `discovery-report` and `summary.md` as the run summary. Two runs never run together: the stage sets `lockBehavior: sequential`, so the second waits its turn |
+## How to run a pipeline
 
-The infrastructure file, the pool, the service connection and the variable group are the variables of `pipeline-settings.yml` that Task 05 writes (D126), not run parameters. Run choices:
+**Pipelines, the pipeline, Run pipeline**, fill the parameters. The approval environments and the infrastructure file are not parameters, and whoever queues a run cannot change them. The parameters left are choices of one run and default to the safe choice (`Plan`, `all`, `false`, `none`); only the node has no default.
+
+**The same recipe for every pipeline that changes something:** run the read-only mode first, read the run summary, then run it again with the mode that changes, on the same commit. The approved stage waits for the Approvals check and starts only when the read-only stage succeeded.
+
+Exit codes are the same on every platform: 0 passed, planned or skipped; 1 a check or step failed; 2 bad input or a refusal; 3 the run stopped after warnings or a partial run.
+
+## The twelve pipelines
+
+### 1. cicd-infra {#cicd-infra-pipeline}
+
+**File**: `cicd-infra.yml`. Stages `Validate` (Terraform format, validate, the module test with mocked providers, the master file check), `Plan` (nothing changes; keeps `cicd-infra-plan`), `Apply` (in the environment of `AZL_ENVIRONMENT_CICD_INFRA`), `ApprovalEnvironmentNotSet`. Parameters: `runner` (`hosted` default for the first run, `self-hosted`), `apply` (default `false`). **Evidence:** the artifact `cicd-infra-plan`, the plan the approver reviewed.
+
+### 2. discovery {#discovery-pipeline}
+
+**File**: `discovery.yml`. Runs `Invoke-AzlDiscoveryRun.ps1`. One stage, `Discover`, read only with no approval; it sets `lockBehavior: sequential`.
 
 | Parameter | Meaning |
 |---|---|
-| `scope` | `all` (default: hardware inventory, Azure tenant and Active Directory), `hardware` (any maker, standard Redfish API), `dell` (Dell iDRAC only, with the proposal for `nodes[]`), `tenant` or `directory` |
-| `management_port` | Scope `dell`: the management port of every node, by suggested name or MAC. `none` (default): the MAC already in the file |
-| `write_back` | Scope `dell`: put the serial numbers and MAC addresses found into a **copy** of the master file, in the artifact (`write-back/`). The file in the repository is not changed and nothing is committed: review the copy and commit it through a pull request |
-| `include_rbac` | Scope `tenant`: also record the role assignments |
+| `scope` | `all` (default), `hardware`, `dell`, `tenant`, `directory` |
+| `management_port` | Scope `dell`: the management port of every node. `none` (default): the MAC already in the file |
+| `write_back` | Scope `dell`: serial numbers and MAC addresses go into a **copy** of the master file in the artifact (`write-back/`); nothing is committed, review it and commit it in a pull request |
+| `include_rbac` | Scope `tenant`: also record role assignments |
 
-The artifact holds `discovery-report.json`, `summary.md` and a folder per step. It is published even when a step fails; the run fails when a step fails. The service connection needs Reader on the subscriptions of the tenant inventory and Key Vault Secrets User on the vault of the BMC login. The variable group holds no BMC password: the login is the secret reference in `infrastructure.yml` (`hardware.bmc`, or `nodes[].bmc`), read from Key Vault at run time. The agent needs a route to the BMC addresses (HTTPS, TCP 443) and, for the `directory` step, the ActiveDirectory module (RSAT) on a domain-joined agent.
+**Evidence:** the artifact `discovery-report` (`discovery-report.json`, `summary.md`, a folder per step), published even when a step fails, and `summary.md` as the run summary. **Limits:** the service connection needs Reader on the subscriptions of the tenant inventory and Key Vault Secrets User on the vault of the BMC login; the login is only a secret reference in the file. The agent needs a route to the BMC addresses and, for `directory`, the ActiveDirectory module (RSAT) on a domain-joined agent.
 
-## Pre-cluster Verification Pipeline
+### 3. os-configuration {#os-configuration-pipeline}
 
-**File**: `pipelines/azure-devops/pre-cluster-verification.yml` (create a pipeline from the existing YAML file; no trigger). It runs `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1` and nothing else. Run it after the OS configuration and before the ARM Validate: the ARM run refuses to go on without a passing, current result of it for the same master file.
+**File**: `os-configuration.yml`. Runs `Invoke-AzureLocalOsConfiguration.ps1`.
 
-| Stage | Description |
+| Stage | What it does |
 |---|---|
-| `Verify` | Read only. Mode `Plan` (what would be checked, offline) or `Verify` (every check, against Azure, Active Directory and the nodes) |
-| `VerifyWithChanges` | Runs **instead of** `Verify` when the parameter `fix` or `install_environment_checker` is set: a deployment job in the approval environment named by the variable `AZL_ENVIRONMENT_ARM_DEPLOYMENT` (`devops.pipelines.environments.arm_deployment`); add an Approvals check to it. `fix` registers the mandatory resource providers that are not registered (Azure side only). `install_environment_checker` puts the Environment Checker on the nodes for this run and removes it again at the end |
-| `ApprovalEnvironmentNotSet` | Runs **instead of** `VerifyWithChanges` when `fix` or `install_environment_checker` is set but `AZL_ENVIRONMENT_ARM_DEPLOYMENT` is empty. It fails with a message that names the file to edit. Nothing is changed |
+| `Plan` | Read only. Publishes the artifact `os-configuration-plan` (plan report and wipe list) |
+| `ConfirmStorageWipe` | Mode Apply and `clear_storage` true: the second, separate approval, in the environment of `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE`. While that variable is empty it fails in the run that would wipe, and `Apply` does not run |
+| `Apply` | Mode Apply, after the Approvals check of `AZL_ENVIRONMENT_OS_CONFIGURATION` |
+| `ApprovalEnvironmentNotSet` | Instead of the two stages above while `AZL_ENVIRONMENT_OS_CONFIGURATION` is empty |
 
-**The approval environment is not a run parameter.** As in every pipeline on this page that changes something, it is a variable of `pipelines/azure-devops/variables/approval-environments.yml`: here `AZL_ENVIRONMENT_ARM_DEPLOYMENT`, the same as the ARM deployment pipeline (see [3. Approval environments](#approval-environments)). The toolkit ships the variable empty: write the name once, in a pull request ([Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx) lists the value). While it is empty, the read-only `Verify` stage runs as before, and a `fix` or `install_environment_checker` run fails in `ApprovalEnvironmentNotSet` and changes nothing.
+Parameters: `mode` (`Plan` default, `Apply`), `handoff_pipeline_id` and `handoff_run_id` (a ZTP run; default `none`), `nodes` and `steps` (default `all`), `approved_bootstrap`, `confirm_wipe_deployed_cluster` (default `false`). The handoff path is `none` for an ISO-installed cluster. **Evidence:** `os-configuration-plan`, then `os-configuration-report`. See [Automated OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx).
 
-The result of a run replaces the one before, so the stages `Verify` and `VerifyWithChanges` set `lockBehavior: sequential`: two runs of the same stage never run together and the second waits. `lockBehavior` decides how runs behave when they meet an Exclusive lock check; set at the pipeline level, it also makes the Exclusive lock on the approval environment queue the runs instead of cancelling the older ones.
+### 4. pre-cluster-verification {#pre-cluster-verification-pipeline}
 
-The infrastructure file, the pool, the service connection and the variable group are the variables of `pipeline-settings.yml` that Task 05 writes (D126), not run parameters. Run choices: `mode` (default `Plan`), `os_configuration_pipeline_id` and `os_configuration_run_id` (the artifact `os-configuration-report` of an OS configuration run) or `os_configuration_report` (a repository path), `handoff_file`, `accept_skipped` (ids of checks that may stay Skipped, comma separated; the report records that you accepted them), `allow_revalidate`, `fix`, `install_environment_checker`. The text choices default to `none`, the switches to `false`.
+**File**: `pre-cluster-verification.yml`. Runs `Invoke-AzureLocalPreClusterVerification.ps1`. The ARM run refuses to go on without a passing, current result for the same master file.
 
-**The run fails when the verdict is not Pass** (exit code 1: a Failed or Skipped check blocks; 3: a partial run). Each stage publishes `report.json`, `summary.md` and the event feed as the build artifact `pre-cluster-verification` and `summary.md` as the run summary.
+| Stage | What it does |
+|---|---|
+| `Verify` | Read only. `Plan` (offline) or `Verify` (every check) |
+| `VerifyWithChanges` | Instead of `Verify` when `fix` or `install_environment_checker` is set, in the environment of `AZL_ENVIRONMENT_ARM_DEPLOYMENT`. `fix` registers mandatory resource providers that are not registered (Azure side only); the other puts the Environment Checker on the nodes for the run |
+| `ApprovalEnvironmentNotSet` | Instead of `VerifyWithChanges` when one of the two is set and the variable is empty |
+
+Both stages set `lockBehavior: sequential` because the result of a run replaces the one before. Parameters: `mode` (`Plan` default, `Verify`), `os_configuration_pipeline_id`, `os_configuration_run_id` (an OS configuration run's artifact) or `os_configuration_report` (a repository path), `handoff_file`, `accept_skipped`, all default `none`; `allow_revalidate`, `fix`, `install_environment_checker` default `false`. **Evidence:** the build artifact `pre-cluster-verification` (`report.json`, `summary.md`, the event feed). The run fails when the verdict is not Pass.
 
 :::warning The ARM run reads a folder, not the artifact
-The pipeline passes no `-ReportDirectory`. The script writes its result where the ARM run reads it: `deployment.pre_cluster_verification_report_directory`, else `arm-report/verification/live` in the environment data folder of the master file. The artifact is only a copy. Run the ARM pipeline on the same agent, or set `deployment.pre_cluster_verification_report_directory` to a folder both runs reach.
+The pipeline passes no `-ReportDirectory`. The script writes its result where the ARM run reads it: `deployment.pre_cluster_verification_report_directory`, else `arm-report/verification/live` in the environment data folder of the master file. The artifact is only a copy. Run the ARM pipeline on the same agent, or point that key at a folder both runs reach.
 :::
 
-The service connection needs Reader for the checks (Owner or Contributor for `fix`) and Key Vault Secrets User on the vaults of the local administrator and the LCM user. The agent needs a route to the nodes (WinRM, TCP 5985 or 5986), to a domain controller (LDAP, TCP 389) and to the DNS servers of the file. A check the agent cannot ask is Skipped with its reason, and a Skipped check blocks the verdict until you accept its id. Details: [Pre-cluster verification check](../03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-check).
+The service connection needs Reader (Owner or Contributor for `fix`) and Key Vault Secrets User on the vaults of the local administrator and the LCM user. Details: [Pre-cluster verification check](../03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-check).
 
-## ARM Validate and Deploy Pipeline
+### 5. arm-deployment {#arm-deployment-pipeline}
 
-**File**: `pipelines/azure-devops/arm-deployment.yml`.
+**File**: `arm-deployment.yml`. Stages `Preconditions` (read only, always), `Validate` (mode `Validate`, `ValidateAndDeploy`), `Deploy` (mode `ValidateAndDeploy`, `Deploy`; in the environment of `AZL_ENVIRONMENT_ARM_DEPLOYMENT`, re-checks every precondition; `resume` resubmits a failed Deploy), `ApprovalEnvironmentNotSet`. Parameters: `mode` (`Plan` default, `Validate`, `ValidateAndDeploy`, `Deploy`), `osConfigurationPipelineId` and `osConfigurationRunId` (default `none`) or `osConfigurationReport`, `handoffFile`, `resume`, `acknowledgeKnownIssues`. **Evidence:** `arm-deployment-plan`, `arm-deployment-validate`, `arm-deployment-deploy`. **Limits:** the Validate and Deploy jobs have a fixed upper bound of 1500 minutes (the registry maximum of the timeout keys, 1440, plus 60), because a job timeout is read before any variable exists; the script's own wait is the real limit. Details: [ARM Validate and Deploy automation](../03-automation-guides/arm-validate-deploy.mdx).
 
-| Stage | Description |
-|---|---|
-| `Preconditions` | Read only. Parameters and every precondition. Always runs |
-| `Validate` | Runs for mode Validate and ValidateAndDeploy |
-| `Deploy` | Runs for mode ValidateAndDeploy and Deploy. A deployment job in the environment named by `AZL_ENVIRONMENT_ARM_DEPLOYMENT` of `pipelines/azure-devops/variables/approval-environments.yml` (`devops.pipelines.environments.arm_deployment`); add an Approvals check to that environment (Pipelines, Environments, Approvals and checks). It re-checks every precondition and that these parameters validated. `resume` resubmits a failed Deploy |
-| `ApprovalEnvironmentNotSet` | Exists for mode ValidateAndDeploy and Deploy **instead of** `Deploy` while `AZL_ENVIRONMENT_ARM_DEPLOYMENT` is empty. It fails with a message that names the file to edit. Nothing is deployed |
+### 6. post-deployment {#post-deployment-pipeline}
 
-The infrastructure file, the service connection, the variable group and the pool are the variables of `pipeline-settings.yml` that Task 05 writes (D126), and the approval environment is not a run parameter either (see [3. Approval environments](#approval-environments)). Run choices: `mode` (default `Plan`), `osConfigurationPipelineId` and `osConfigurationRunId` (the OS configuration report artifact, default `none`) or `osConfigurationReport`, `handoffFile`, `resume`, `acknowledgeKnownIssues`. The Validate and Deploy jobs have a fixed upper bound of 1500 minutes (the registry maximum of `deployment.validate_timeout_minutes` and `deployment.deploy_timeout_minutes`, 1440, plus 60), because a job timeout is read before any variable exists; the script's own wait is the real limit. Details: [ARM Validate and Deploy automation](../03-automation-guides/arm-validate-deploy.mdx).
+**File**: `post-deployment.yml`. Runs `Invoke-AzureLocalPostDeployment.ps1`, the eleven tasks of [Phase 06](../../implementation/04-cluster-deployment/phase-06-post-deployment/index.mdx). Stages `Validate` (read only), `Plan` (`-Mode Plan`, every step with `-WhatIf`; the approver reads its summary), `Apply` (mode `Apply`, in the environment of `AZL_ENVIRONMENT_OPERATIONS`, `lockBehavior: sequential` so it does not run beside an update or a node reboot), `ApprovalEnvironmentNotSet`. Parameters: `mode` (`Plan` default, `Apply`), `only`, `from`, `to` (default `none`: every step the file turns on), `continue_on_warning` (default `false`). **Evidence:** `post-deployment-plan`, `post-deployment-report`. **Limits:** SDN enabled by Azure Arc cannot be undone; the script refuses the run (exit code 2, plan included) unless the file carries `sdn.acknowledge_maintenance_window` (and `sdn.acknowledge_dns_record` with static DNS). See [the Pipelines Guide](./index.mdx#post-deployment-pipeline-phase-06).
 
-## Post-Deployment Pipeline
+### 7. azure-local-deploy (Terraform and Ansible) {#azure-local-deploy-pipeline}
 
-**File**: `pipelines/azure-devops/post-deployment.yml`. Run it after the ARM deployment succeeded. It runs `Invoke-AzureLocalPostDeployment.ps1`, the eleven tasks of [Phase 06](../../implementation/04-cluster-deployment/phase-06-post-deployment/index.mdx) in one run, and nothing else. No trigger (`trigger: none`).
+**File**: `azure-local-deploy.yml`. Stages `Validate` (the master file on the agent pool; Terraform validate and Ansible lint on `ubuntu-latest`), `Plan` (writes the variable files, Terraform plan with artifact, default branch only), `DeployFoundation`, `ConfigureOnPrem` (playbooks 05, 01, 02, 03), `ConfigureOperations` (playbook 04), all three in the environment of `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`, and `ApprovalEnvironmentNotSet`. Parameters: none. The Plan stage runs only on the default branch (`AZL_DEFAULT_BRANCH`). The cluster is deployed by the ARM pipeline, not by this chain. The Terraform init steps pass the `TF_BACKEND_*` settings to the backend. **Evidence:** the plan artifact and the Terraform outputs.
 
-| Stage | Description |
-|---|---|
-| `Validate` | Read only. `Test-InfrastructureFile.ps1` checks the master file. Always runs |
-| `Plan` | Read only. `-Mode Plan`: every selected step with `-WhatIf`. Always runs after `Validate`; its summary is what the approver reads |
-| `Apply` | Runs for the parameter `mode` `Apply`. A deployment job in the environment named by `AZL_ENVIRONMENT_OPERATIONS` of `pipelines/azure-devops/variables/approval-environments.yml` (`devops.pipelines.environments.operations`); add an Approvals check and an Exclusive lock to that environment. `-Mode Apply`, the same selection. `lockBehavior: sequential` keeps it from running beside an update or a node reboot |
-| `ApprovalEnvironmentNotSet` | Exists for `Apply` **instead of** `Apply` while `AZL_ENVIRONMENT_OPERATIONS` is empty. It fails with a message that names the file to edit. Nothing is changed |
+### 8. validation {#validation-pipeline}
 
-Run choices: `mode` (`Plan` or `Apply`, default `Plan`), `only` (steps or tasks, comma-separated, for example `task-05` or `storage-paths`; default `none`), `from` and `to` (a range; default `none`), `continue_on_warning` (default off). `none` for all three selection parameters runs every step the file turns on. The infrastructure file, the service connection, the variable group and the pool are the variables of `pipeline-settings.yml` that Task 05 writes (D126); the approval environment is not a run parameter (see [3. Approval environments](#approval-environments)). The artifacts are `post-deployment-plan` and `post-deployment-report`. How to run one task, the SDN check and the exit codes: [Post-Deployment Pipeline](./index.mdx#post-deployment-pipeline-phase-06).
+**File**: `validation.yml`. Stage `Validate` runs the four Part 7 scripts (the storage script without its load test); stage `StoragePerformance` runs `Test-StoragePerformance.ps1 -RunPerformanceTest` only when asked, in the `operations` environment, after `Validate` passed. Parameter: `run_performance_test` (default `false`). The load test writes and reads a scratch file on every cluster shared volume: run it in a maintenance window, never during an update. **Evidence:** `validation-reports`, `storage-performance-report`. See [Run the Validation in a Pipeline](../../implementation/07-validation-handover/run-validation-in-a-pipeline.mdx).
 
-## Validation and Day 2 Pipelines
-Five pipelines run the scripts of Part 7 and Part 8 of the implementation guide, each the command an operator runs by hand and nothing else. Create a pipeline from each existing YAML file; none has a trigger (`trigger: none`). How to run each script by hand and in a pipeline: [Run the Validation in a Pipeline](../../implementation/07-validation-handover/run-validation-in-a-pipeline.mdx) and [Run Day 2 Operations in a Pipeline](../../implementation/08-day2-operations/run-day2-in-a-pipeline.mdx).
+### 9 to 12. The day 2 pipelines {#validation-and-day-2-pipelines}
 
-| File | Read-only stage (no approval) | Approved stage | Run choices |
+| File | Read-only stage | Approved stage | Parameters (defaults) |
 |---|---|---|---|
-| `pipelines/azure-devops/validation.yml` | `Validate`: the four validation scripts; the storage script without its load test | `StoragePerformance`: `Test-StoragePerformance.ps1 -RunPerformanceTest`, only when asked, after `Validate` passed | `run_performance_test` (default off) |
-| `pipelines/azure-devops/day2-check-updates.yml` | `CheckAzure` (Azure CLI, no node access) or `CheckCluster` (PowerShell remoting) | none | `source` (`azure`, the default, or `cluster`) |
-| `pipelines/azure-devops/day2-update.yml` | `Plan`: `Start-AzureLocalSolutionUpdate.ps1 -WhatIf` | `Apply`: `PrepareOnly` or `Install` | `action` (default `Plan`), `update_mode` (default `AfterDeployment`) |
-| `pipelines/azure-devops/day2-node-maintenance.yml` | `Plan`: the node is checked against `nodes[]` with `-RequireNodeInFile`, then `-WhatIf` | `Apply`: `Reboot` or `Resume` (`-ResumeOnly`) | `node` (one node), `action` (default `Plan`) |
-| `pipelines/azure-devops/day2-cluster-operations.yml` | `ReadOnly` (`HealthCheck`, `Alerts`, `Capacity`), or `Plan` (`-WhatIf`) for a change | `Apply`: `MaintenanceMode`, `LiveMigrate` or `Rebalance` | `action`, `node`, `enable` |
+| `day2-check-updates.yml` | `CheckAzure` or `CheckCluster` | none | `source` (`azure`, `cluster`; default `azure`) |
+| `day2-update.yml` | `Plan` (`-WhatIf`) | `Apply`: `PrepareOnly` or `Install` | `action` (`Plan`), `update_mode` (`AfterDeployment`, `OnDemand`) |
+| `day2-node-maintenance.yml` | `Plan` (node checked against `nodes[]`, then `-WhatIf`) | `Apply`: `Reboot` or `Resume` | `node` (required), `action` (`Plan`) |
+| `day2-cluster-operations.yml` | `ReadOnly` (`HealthCheck`, `Alerts`, `Capacity`) or `Plan` | `Apply`: `MaintenanceMode`, `LiveMigrate`, `Rebalance` | `action` (`HealthCheck`), `node` (`none`), `enable` (`false`) |
 
 - **Plan first.** The approved stage depends on the read-only stage and starts only when it succeeded.
-- **One approval environment.** Every approved stage is a deployment job in the environment named by `AZL_ENVIRONMENT_OPERATIONS` of `pipelines/azure-devops/variables/approval-environments.yml` (`devops.pipelines.environments.operations`), bound when the pipeline is compiled (see [3. Approval environments](#approval-environments)). While it is empty, a run that would change something fails in the stage `ApprovalEnvironmentNotSet` and changes nothing; the read-only stages run as before. The Branch control check of [3. Approval environments](#approval-environments) applies to this environment too.
-- **One change at a time.** `lockBehavior: sequential` on the pipeline and on the approved stage, and the Exclusive lock check of the one `operations` environment. That check is what keeps an update and a node reboot apart. The read-only stages hold no lock.
-- **One node per run.** The parameter `node` is checked against `nodes[]` with `-RequireNodeInFile`. A name the file does not list ends the run with exit code 2 before anything is sent. `AZL_INFRASTRUCTURE_FILE` of the settings file on the branch names the file, so the node check trusts the files of that branch: keep the infrastructure files under review (a branch policy on the protected default branch), and run the changing pipelines from that branch.
-- **A failed script fails the run.** The report, plan or log is published as a pipeline artifact even then.
+- **One change at a time.** `lockBehavior: sequential` on the pipeline and the approved stage, and the Exclusive lock check of the one `operations` environment, keep an update and a node reboot apart. The read-only stages hold no lock.
+- **One node per run.** The node is checked against `nodes[]` with `-RequireNodeInFile`; a name the file does not list ends the run with exit code 2. The settings file on the branch names the master file, so the node check trusts the files of that branch: keep them under review with a branch policy on the protected default branch and run the changing pipelines from it.
+- **The account.** The scripts connect as the account the agent runs as, which must be an administrator of the cluster. The node maintenance reads the node login from its secret reference (`identity.local_admin`) in Key Vault through the service connection. The service connection needs Azure Stack HCI Administrator or Reader on the cluster resource for the Azure view of the check for updates.
+- **Evidence:** `day2-update-check`, `day2-update-plan` and `-log`, `day2-node-maintenance-plan` and `-log`, `day2-cluster-operations`, `-plan` and `-log`.
 
-The infrastructure file, the pool and the variable group come from `pipeline-settings.yml` in every pipeline, and the service connection in `day2-check-updates.yml` and `day2-node-maintenance.yml`, the two that sign in to Azure; none is a run parameter (D126). The variable group gives `AZL_POWERSHELL_YAML_VERSION`, and for the node maintenance also `AZL_AZ_POWERSHELL_VERSION` and `AZL_AZ_KEYVAULT_VERSION`. For the check for updates (source `azure`) the service connection needs Azure Stack HCI Administrator or Reader on the cluster resource. For the node maintenance it needs Key Vault Secrets User on the vaults of the local administrator and the LCM user.
-
-**The account.** The scripts connect to the cluster as the account the agent runs as, which must be an administrator of the cluster. No pipeline passes `-Credential` or holds a password. The node maintenance reads the node login from its secret reference in `infrastructure.yml` (`identity.local_admin`), from Key Vault, through the service connection. The validation needs the Failover Clustering PowerShell module (RSAT Failover Clustering Tools) on the agent, so a Windows agent. The Azure view of the check for updates needs the Azure CLI on the agent.
+See [Run Day 2 Operations in a Pipeline](../../implementation/08-day2-operations/run-day2-in-a-pipeline.mdx).
 
 ### The schedule of the check for updates {#day2-schedule}
 
-The check for updates fails the run when the cluster needs attention (exit code 1), so Azure DevOps' notification of a failed build is the alert. The report is the pipeline artifact `day2-update-check`. Its schedule is the key `devops.pipelines.schedules.check_for_updates`: a five-field cron expression in UTC, default `17 4 * * *` (every day at 04:17).
+The check fails the run when the cluster needs attention (exit code 1; an update that is only offered ends with 0, read the verdict in the report), so Azure DevOps' notification of a failed run is the alert. The schedule is the key `devops.pipelines.schedules.check_for_updates`, a five-field cron expression in UTC, default `17 4 * * *`.
 
-`day2-check-updates.yml` runs on this schedule as it is (D126: the key works on GitHub, GitLab and Azure DevOps). An Azure DevOps schedule cannot use variables and must be in the main YAML file ([Configure schedules for pipelines](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/scheduled-triggers)), so the cron line and the branch are written in the file: the sample carries the registry defaults of `devops.pipelines.schedules.check_for_updates` and `devops.repository.default_branch`, and Task 05 writes the values of your `infrastructure.yml` into both lines (commit them). A scheduled run cannot be asked for a parameter, and it needs none: the deployment values are the variables of `pipeline-settings.yml`, and the only parameter, `source`, defaults to `azure`. Define no schedule in the pipeline's Triggers settings: those take precedence over the YAML schedule. An empty key means no schedule: remove the block in a pull request.
+Microsoft Learn: the cron time zone is UTC, **pipeline variables cannot be used when specifying schedules**, and if the YAML uses templates the schedules must be in the main YAML file ([Configure schedules for pipelines](https://learn.microsoft.com/azure/devops/pipelines/process/scheduled-triggers)). So the cron line and the branch are written in `day2-check-updates.yml` itself, and Task 05 writes the values of your `infrastructure.yml` into both lines; commit them. A scheduled run cannot be asked for a parameter and needs none: its only parameter, `source`, defaults to `azure`. **Define no schedule in the pipeline's settings UI**: schedules defined there take precedence over YAML schedules, and the YAML ones run only after the UI ones are removed. An empty key means no schedule; remove the block in a pull request.
 
 ```yaml
 schedules:
@@ -265,9 +241,68 @@ schedules:
     always: true         # a check of the cluster, not a build: run even when the code did not change
 ```
 
-## Repository
+## How to read the evidence
 
-Source: `azurelocal-toolkit/pipelines/azure-devops/`
+Read in this order: the run summary, the build artifacts (**Artifacts** of the run), then the stage logs. Artifacts are published even when a stage failed. Retention is 30 to 90 days for reports and a day for a saved plan (the toolkit's own limits, set in the files). The audit trail is the run history (who queued it and with which parameters), the approval record of the environment (who approved and when), and the artifacts. Keep the plan the approver read and the report of the apply together.
+
+## Known limits
+
+| Limit | Detail |
+|---|---|
+| Not run on Azure DevOps yet | See the note at the top |
+| Nothing runs until Task 05 has written the settings files | An empty pool fails to compile |
+| Settings files come from the branch | The pipeline is compiled from the branch you pick; the Branch control check on environments, service connection and pool is what keeps a branch from changing them |
+| Schedule is in the file | No variables in schedules; a UI schedule overrides the YAML schedule |
+| Issuer deprecation | The Azure DevOps issuer of workload identity service connections is deprecated; see the caution in step 2 |
+| ARM report folder | The ARM run reads the pre-cluster result from a folder, not the artifact |
+| Job timeout | The ARM jobs have a fixed bound of 1500 minutes |
+| Auto-created environments | An environment created by Azure Pipelines has no checks; pre-create environments and add them |
+
+## Parity with the other platforms
+
+| Pipeline | Azure DevOps file | GitHub Actions file | GitLab CI file | Approval before a change |
+|---|---|---|---|---|
+| cicd-infra | `cicd-infra.yml` | `cicd-infra.yml` | `stages/deploy-cicd-infra.yml` | `cicd_infra` |
+| discovery | `discovery.yml` | `discovery.yml` | `stages/discovery.yml` | none |
+| os-configuration | `os-configuration.yml` | `os-configuration.yml` | `os-configuration.gitlab-ci.yml` | `os_configuration`, `os_configuration_clear_storage` |
+| pre-cluster-verification | `pre-cluster-verification.yml` | `pre-cluster-verification.yml` | `stages/pre-cluster-verification.yml` | `arm_deployment`, two changes only |
+| arm-deployment | `arm-deployment.yml` | `arm-deployment.yml` | `stages/arm-deployment.yml` | `arm_deployment` |
+| post-deployment | `post-deployment.yml` | `post-deployment.yml` | `stages/post-deployment.yml` | `operations` |
+| azure-local-deploy | `azure-local-deploy.yml` | `azure-local-deploy.yml` | `.gitlab-ci.yml` with `stages/*.yml` | `terraform_deployment` |
+| validation | `validation.yml` | `validation.yml` | `stages/validation.yml` | `operations`, load test only |
+| day2-check-updates | `day2-check-updates.yml` | `day2-check-updates.yml` | `stages/day2-check-updates.yml` | none |
+| day2-update, node-maintenance, cluster-operations | `day2-*.yml` | `day2-*.yml` | `stages/day2-*.yml` | `operations` |
+
+| Where the platforms differ | Azure DevOps | GitHub Actions | GitLab CI |
+|---|---|---|---|
+| Values read before any variable exists | `pipeline-settings.yml`, `approval-environments.yml`, written by Task 05 | none | none |
+| One run at a time | `lockBehavior: sequential` and the Exclusive lock check | `concurrency` group | `resource_group` |
+| OS configuration report to the ARM run | by pipeline and run ID | by run ID | a path, plus `needs:` |
+| Default branch | `AZL_DEFAULT_BRANCH` | `github.event.repository.default_branch` | `$CI_DEFAULT_BRANCH` |
+| Schedule | cron line and branch in the file | cron line in the file | project schedule |
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Azure DevOps refuses to compile the pipeline | `pipeline-settings.yml` is empty, so the pool is empty | Run Task 05 and commit the files it wrote |
+| The stage `ApprovalEnvironmentNotSet` runs and fails | The `AZL_ENVIRONMENT_*` variable of `approval-environments.yml` is empty | Set the key under `devops.pipelines.environments`, make it an environment with `approval_required: true`, run Task 05, commit the file |
+| The sign-in step fails | The federated credential's issuer or subject does not match the service connection | Compare the credential with the values shown on the service connection |
+| A stage waits and never starts | No agent in the pool is online, or a check is pending | Check **Agent pools** and the **Approvals and checks** of the environment |
+| A scheduled run never starts | The schedule is overridden by the settings UI, or the YAML is not on that branch | Remove UI schedules; push a change to the YAML |
+| The ARM run cannot find the pre-cluster result | It ran on another agent | Same agent, or a shared report directory |
+
+## Sources
+
+Official pages used on this page:
+
+- [Define approvals and checks (Azure Pipelines)](https://learn.microsoft.com/azure/devops/pipelines/process/approvals)
+- [Create and target environments (Azure Pipelines)](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/environments?view=azure-devops)
+- [Template expressions (Azure Pipelines)](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/template-expressions?view=azure-devops)
+- [Configure schedules for pipelines](https://learn.microsoft.com/azure/devops/pipelines/process/scheduled-triggers)
+- [Manually set an Azure Resource Manager workload identity service connection](https://learn.microsoft.com/azure/devops/pipelines/release/configure-workload-identity)
+- [Connect to Azure with an Azure Resource Manager service connection](https://learn.microsoft.com/azure/devops/pipelines/library/connect-to-azure)
+- Toolkit: `pipelines/README.md`, `pipelines/PARITY.md` and the files of `pipelines/azure-devops/` on the `main` branch
 
 ---
 
@@ -275,4 +310,4 @@ Source: `azurelocal-toolkit/pipelines/azure-devops/`
 
 | Previous | Up | Next |
 |----------|-----|------|
-| [GitHub Actions](./github-actions.mdx) | [Part 2: CI/CD Pipelines](./index.mdx) | [Part 3: Automation Guides](../03-automation-guides/) |
+| [GitHub Actions](./github-actions.mdx) | [Part 2: CI/CD Pipelines](./index.mdx) | [Part 3: Automation Guides](../03-automation-guides/index.mdx) |
