@@ -21,7 +21,7 @@ description: "GitLab CI/CD pipeline configuration for Azure Local"
 
 ## Overview
 
-GitLab CI/CD is the primary pipeline platform for Azure Local deployments. The pipeline uses modular stage includes, manual approval gates between phases, and artifact passing between jobs. **No value of a deployment is written in a pipeline file**: every value a job needs is a key of `infrastructure.yml`, and Task 05 of the CI/CD setup sets it on the project as a CI/CD variable ([Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx)). Run Task 05 again after you change the file.
+GitLab CI/CD is the primary pipeline platform for Azure Local deployments. The pipeline uses modular stage includes, manual approvals between phases, and artifact passing between jobs. **No value of a deployment is written in a pipeline file**: every value a job needs is a key of `infrastructure.yml`, and Task 05 of the CI/CD setup sets it on the project as a CI/CD variable ([Task 05](../01-cicd-infra/phase-01-cicd-setup/task-05-configure-variables.mdx)). Run Task 05 again after you change the file.
 
 ## Pipeline Architecture
 
@@ -55,7 +55,7 @@ pipelines/gitlab/
     ├── configure-operations.yml    # Playbook 04
     ├── deploy-cicd-infra.yml       # The runners (runs with CICD_INFRA=true)
     ├── discovery.yml               # Discovery (a pipeline of its own)
-    ├── pre-cluster-verification.yml # The gate before the ARM Validate (a pipeline of its own)
+    ├── pre-cluster-verification.yml # The check before the ARM Validate (a pipeline of its own)
     ├── arm-deployment.yml          # ARM Validate and Deploy (a pipeline of its own)
     ├── post-deployment.yml         # Post-deployment, Phase 06 (a pipeline of its own)
     ├── validation.yml              # Validation before the handover (a pipeline of its own)
@@ -83,7 +83,7 @@ Task 05 sets each variable below from its key as a project CI/CD variable (scope
 | `AZL_AUTH_METHOD` | `devops.authentication.method` (`oidc` first, a certificate in Key Vault second, never a secret) |
 | `TF_BACKEND_RG`, `TF_BACKEND_SA`, `TF_BACKEND_CONTAINER`, `TF_BACKEND_KEY` | `devops.state.resource_group`, `.storage_account`, `.container`, `.azure_local_key` |
 | `AZL_RUNNER_LABEL` | `devops.pipelines.runner_label` (one of `devops.runners[].labels` of the general runner) |
-| `AZL_ENVIRONMENT_OS_CONFIGURATION`, `AZL_ENVIRONMENT_ARM_DEPLOYMENT`, `AZL_ENVIRONMENT_CICD_INFRA`, `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`, `AZL_ENVIRONMENT_OPERATIONS` | `devops.pipelines.environments.*` (`operations` gates every validation and day 2 job that changes the cluster) |
+| `AZL_ENVIRONMENT_OS_CONFIGURATION`, `AZL_ENVIRONMENT_ARM_DEPLOYMENT`, `AZL_ENVIRONMENT_CICD_INFRA`, `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`, `AZL_ENVIRONMENT_OPERATIONS` | `devops.pipelines.environments.*` (`operations` guards every validation and day 2 job that changes the cluster) |
 | `AZL_INFRASTRUCTURE_FILE` | `devops.pipelines.infrastructure_file` |
 | `AZL_HANDOFF_PATH` | `devops.pipelines.handoff_path` |
 | `AZL_TERRAFORM_VERSION`, `AZL_PYTHON_VERSION`, `AZL_ANSIBLE_CORE_VERSION`, `AZL_ANSIBLE_LINT_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_KEYVAULT_VERSION` | `devops.pipelines.tool_versions.terraform`, `.python`, `.ansible_core`, `.ansible_lint`, `.az_powershell`, `.powershell_yaml`, `.az_keyvault` |
@@ -137,7 +137,7 @@ The **configure-onprem** and **configure-operations** stages require the general
 - `terraform:apply` — Applies the plan, manual job in the environment in `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`
 - `terraform:outputs` — Exports outputs as a JSON artifact for downstream stages
 
-#### Configure On-Prem Stage (sequential with manual gates)
+#### Configure On-Prem Stage (sequential with manual approvals)
 - `management:vms` — `playbooks/05-management-vms.yml` (the domain controllers, first)
 - `ad:preparation` — `playbooks/01-ad-preparation.yml` (on the first domain controller)
 - `os:configuration` — `playbooks/02-os-configuration.yml`, which runs `Invoke-AzureLocalOsConfiguration.ps1` on the runner with `-e azurelocal_os_configuration_infrastructure_file=<AZL_INFRASTRUCTURE_FILE>` (PowerShell 7, powershell-yaml, Az and Az.KeyVault)
@@ -204,7 +204,7 @@ A person who starts a GitLab pipeline by hand can override a variable in the run
 The job passes no `-ReportDirectory`. The script writes its result where the ARM run reads it: `deployment.pre_cluster_verification_report_directory`, else `arm-report/verification/live` in the environment data folder of the master file. The artifact is only a copy. Run the ARM pipeline on the same runner, or set `deployment.pre_cluster_verification_report_directory` to a folder both runs reach.
 :::
 
-The runner needs a route to the nodes (WinRM, TCP 5985 or 5986), to a domain controller (LDAP, TCP 389) and to the DNS servers of the file. A check the runner cannot ask is Skipped with its reason, and a Skipped check blocks the verdict until you accept its id. Details: [Pre-cluster verification gate](../03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate).
+The runner needs a route to the nodes (WinRM, TCP 5985 or 5986), to a domain controller (LDAP, TCP 389) and to the DNS servers of the file. A check the runner cannot ask is Skipped with its reason, and a Skipped check blocks the verdict until you accept its id. Details: [Pre-cluster verification check](../03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-check).
 
 ## ARM Validate and Deploy Pipeline
 
@@ -229,7 +229,7 @@ Project CI/CD variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_S
 | `post-deployment-apply` | `post-deployment-apply` | **Manual** job for `POST_DEPLOYMENT_MODE` `Apply`, in the protected environment in `AZL_ENVIRONMENT_OPERATIONS` (`devops.pipelines.environments.operations`). `-Mode Apply`, the same selection. It holds the `resource_group` `azure-local-day2-changes` with the update, the node maintenance and the other changes to the cluster |
 | `post-deployment-approval-environment-not-set` | `post-deployment-apply` | Runs for `Apply` while `AZL_ENVIRONMENT_OPERATIONS` is empty, instead of the apply job: it fails with a message that names the variable, and nothing is changed |
 
-Run variables (the web form offers them): `POST_DEPLOYMENT_MODE` (`Plan` or `Apply`, default `Plan`), `POST_DEPLOYMENT_ONLY` (steps or tasks, comma-separated, for example `task-05` or `storage-paths`), `POST_DEPLOYMENT_FROM` and `POST_DEPLOYMENT_TO` (a range), `POST_DEPLOYMENT_CONTINUE_ON_WARNING` (`false` or `true`). Empty selection variables run every step the file turns on. Project CI/CD variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OPERATIONS`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The artifacts are `post-deployment-plan` and `post-deployment-report`. How to run one task, the SDN gate and the exit codes: [Post-Deployment Pipeline](./index.mdx#post-deployment-pipeline-phase-06).
+Run variables (the web form offers them): `POST_DEPLOYMENT_MODE` (`Plan` or `Apply`, default `Plan`), `POST_DEPLOYMENT_ONLY` (steps or tasks, comma-separated, for example `task-05` or `storage-paths`), `POST_DEPLOYMENT_FROM` and `POST_DEPLOYMENT_TO` (a range), `POST_DEPLOYMENT_CONTINUE_ON_WARNING` (`false` or `true`). Empty selection variables run every step the file turns on. Project CI/CD variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OPERATIONS`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The artifacts are `post-deployment-plan` and `post-deployment-report`. How to run one task, the SDN check and the exit codes: [Post-Deployment Pipeline](./index.mdx#post-deployment-pipeline-phase-06).
 
 ## Validation and Day 2 Pipelines
 Five pipelines run the scripts of Part 7 and Part 8 of the implementation guide, each the command an operator runs by hand and nothing else. Each file declares its own stage: include it from a pipeline file of its own (`include: local: pipelines/gitlab/stages/<file>`), **not** from `.gitlab-ci.yml`. How to run each script by hand and in a pipeline: [Run the Validation in a Pipeline](../../implementation/07-validation-handover/run-validation-in-a-pipeline.mdx) and [Run Day 2 Operations in a Pipeline](../../implementation/08-day2-operations/run-day2-in-a-pipeline.mdx).

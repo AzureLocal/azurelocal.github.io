@@ -35,12 +35,12 @@ status: Active
 The [16 manual tasks](../../../implementation/04-cluster-deployment/phase-03-os-configuration/index.mdx#manual-tasks) in this phase do one setting at a time on one node at a time. The toolkit does the whole phase for the whole cluster in one run. It reads each node first, compares it with the master `infrastructure.yml`, changes only what differs, restarts where needed, reads again, and stops with a report. A node that already matches gets one read and no change.
 
 - It works for both ways the OS got there: azurelocal-ztp's [Handoff](../../../implementation/04-cluster-deployment/phase-02-os-installation/simplified-provisioning/automation/index.mdx#where-ztp-ends) and a [manual ISO install](../../../implementation/04-cluster-deployment/phase-02-os-installation/manual-installation/index.mdx). It detects which, per node ([method detection](./which-method-then-os-configuration.mdx#method-detection)).
-- It runs the same stages every time: **plan** (read-only), **approval gate**, **apply**, **verify**.
+- It runs the same stages every time: **plan** (read-only), **approval step**, **apply**, **verify**.
 - It runs standalone from a PowerShell 7 session, or from a GitHub Actions or GitLab CI pipeline with a manual approval in front of apply.
 - It never wipes anything unless the master file says so (`os_configuration.clear_storage`).
 
 :::info Two scripts, one set of steps
-`Set-AzureLocalNodeConfiguration.ps1` configures the nodes one step after another; `Invoke-AzureLocalOsConfiguration.ps1` is the single-run wrapper that adds method detection, the plan, the approval gate and the verification pass around it. Both live in `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/` in the [azurelocal-toolkit](https://github.com/AzureLocal/azurelocal-toolkit). Parameter names on this page follow the wrapper's design; confirm them against `Get-Help` for the version you cloned.
+`Set-AzureLocalNodeConfiguration.ps1` configures the nodes one step after another; `Invoke-AzureLocalOsConfiguration.ps1` is the single-run wrapper that adds method detection, the plan, the approval step and the verification pass around it. Both live in `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/` in the [azurelocal-toolkit](https://github.com/AzureLocal/azurelocal-toolkit). Parameter names on this page follow the wrapper's design; confirm them against `Get-Help` for the version you cloned.
 :::
 
 ![Flow chart of the automated OS configuration run: once per run it validates the file, checks the SBE package and chooses the transport; then for each node it reads the node, compares it with the file, applies the changes after approval, restarts if needed, delivers the SBE last, reads again and repeats up to three passes; then it writes the report and exits with a code that says whether every node matches.](/img/os-configuration/os-configuration-flow.png)
@@ -116,7 +116,7 @@ To limit a run, add `-Node <name>[,<name>]`. `Invoke-AzureLocalOsConfiguration.p
 
 A good run ends with every node matching the file and exit code `0`. The JSON report (`report.json` and `summary.md` in the `-ReportDirectory`, no secrets) lists the changes made, the final plan, the ports by MAC with their OS names, and the SAN disks. The ARM parameter generator reads it.
 
-**The report of the Apply run is the one the ARM run needs.** Pass its folder (`./osconfig-report`) as `-OsConfigurationReport` to the pre-cluster gate and to `Invoke-AzureLocalArmDeployment.ps1`. The ARM run accepts "OS configuration converged" only from a report whose mode is `Apply`, whose run ended with exit code `0` and in which every node says `converged`. The report of a Plan run proves nothing was applied and never counts, even when it has nothing left to change. The OS names of the ports (found by MAC) come from this report; without it they come from the `networkAdapters` of the ZTP handoff, by MAC.
+**The report of the Apply run is the one the ARM run needs.** Pass its folder (`./osconfig-report`) as `-OsConfigurationReport` to the pre-cluster check and to `Invoke-AzureLocalArmDeployment.ps1`. The ARM run accepts "OS configuration converged" only from a report whose mode is `Apply`, whose run ended with exit code `0` and in which every node says `converged`. The report of a Plan run proves nothing was applied and never counts, even when it has nothing left to change. The OS names of the ports (found by MAC) come from this report; without it they come from the `networkAdapters` of the ZTP handoff, by MAC.
 
 Run apply again at any time. On a node that matches, it changes nothing.
 
@@ -142,7 +142,7 @@ Rules that matter more than the syntax:
 - **Keep the plan and the apply on the same commit.** The person approves what will run.
 - **No secret in the pipeline file.** The job signs in by `AZL_AUTH_METHOD` (`devops.authentication.method`): an OIDC federated credential first, or a certificate in Key Vault second. Never a client secret. A managed identity of the runner is not a sign-in method of the pipelines. The local administrator's password stays in Key Vault and travels as a protected parameter.
 - **The apply job never runs on its own.** Without approval there is no apply.
-- **Gate ARM on the exit code.** Start [ARM Validate](../../../implementation/04-cluster-deployment/phase-05-cluster-deployment/index.mdx) only after the apply job is green.
+- **Stop before ARM on the exit code.** Start [ARM Validate](../../../implementation/04-cluster-deployment/phase-05-cluster-deployment/index.mdx) only after the apply job is green.
 
 ### Linux runner notes
 
@@ -185,7 +185,7 @@ All keys are in the master `infrastructure.yml`. See the [variables reference](h
 
 The package is a requirement. Download your hardware vendor's Solution Builder Extension package for your model and the Azure Local version you deploy, before you start. You need it to update the cluster, and the automation reads it from a share (`hardware.sbe.source_path`) and checks it before the cluster is created. The build copies it to the nodes for you (the side-load); it is not off by default. The route is the variable `hardware.sbe.delivery`: `winrm_copy` (the default) or `node_pull`. The OS configuration SBE step checks each node first and copies only the files that are missing or wrong. The same share is used for the first update later (`Add-SolutionUpdate`, then `Start-SolutionUpdate`).
 
-The pre-cluster verification gate runs seven checks on the package (SB-001 to SB-007). All of them block the cluster creation when they fail:
+The pre-cluster verification check runs seven checks on the package (SB-001 to SB-007). All of them block the cluster creation when they fail:
 
 | Check | What it verifies |
 |-------|------------------|

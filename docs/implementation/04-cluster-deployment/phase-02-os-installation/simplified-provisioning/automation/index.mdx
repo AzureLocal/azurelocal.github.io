@@ -2,7 +2,7 @@
 title: "Zero-Touch Provisioning Automation (Preview)"
 sidebar_label: "Automation Overview"
 sidebar_position: 1
-description: "How the azurelocal-ztp scripts take Azure Local machines from bare metal to Provisioned and Arc-connected, ending at the Handoff, with no one in the rack: stages, gates, management address modes, what runs where, parallel nodes, and resume. OS configuration follows."
+description: "How the azurelocal-ztp scripts take Azure Local machines from bare metal to Provisioned and Arc-connected, ending at the Handoff, with no one in the rack: stages, stop points, management address modes, what runs where, parallel nodes, and resume. OS configuration follows."
 category: Runbook
 scope: Automated simplified machine provisioning with azurelocal-ztp
 purpose: Explain the design of the zero-touch provisioning automation, where it ends (the Handoff), and how to choose it over the portal route
@@ -72,17 +72,17 @@ Other pages on this site describe azurelocal-ztp as mounting the maintenance ISO
 
 Select the diagram to open it full screen and zoom. Source: [`ztp-flow.drawio`](https://github.com/AzureLocal/azurelocal.github.io/blob/main/docs/assets/diagrams/ztp-flow.drawio).
 
-The chart has four lanes. The operator fills in one file and runs one command. The management host does the work it can do locally. Azure claims the machines and installs the OS. The machines and their BMCs carry out the boot. Each arrow that crosses a lane carries a gate, shown as a label on the line. The chart ends at the Handoff; what comes after is on [Which provisioning method, then OS configuration](../../../../../automation/03-automation-guides/os-configuration/which-method-then-os-configuration.mdx).
+The chart has four lanes. The operator fills in one file and runs one command. The management host does the work it can do locally. Azure claims the machines and installs the OS. The machines and their BMCs carry out the boot. Each arrow that crosses a lane carries a check, shown as a label on the line. The chart ends at the Handoff; what comes after is on [Which provisioning method, then OS configuration](../../../../../automation/03-automation-guides/os-configuration/which-method-then-os-configuration.mdx).
 
 ---
 
-## Stages and gates
+## Stages and stop points
 
 You start the whole run with `Invoke-ZtpEnvironment.ps1`. It validates the environment file, writes the settings that the stage scripts need, and calls `Invoke-ZtpProvisioning.ps1`, which runs the stages from Resolve to Handoff, and then the Sbe stage (twelve stages in all).
 
-Each stage runs only after the previous stage's gate passes. A gate that fails or times out stops the run with the reason.
+Each stage runs only after the previous stage's check passes. A check that fails or times out stops the run with the reason.
 
-| Stage | What it does | Gate or evidence |
+| Stage | What it does | Check or evidence |
 |-------|--------------|------------------|
 | **Resolve** | Finds, downloads and hash-verifies the maintenance ISO for the train you pin. The SBE package is side-loaded in a later stage (see `hardware.sbe.delivery`). | ISO SHA-256. |
 | **Media** | Builds one raw virtual USB image per machine from the ISO. Optionally sets a password for the maintenance environment's `edgeuser` account (only its hash enters the image). | One image per machine. |
@@ -90,14 +90,14 @@ Each stage runs only after the previous stage's gate passes. A gate that fails o
 | **Bootstrap** | Waits for the maintenance environment to run and to write the voucher back into each image. | A voucher per machine. |
 | **Vouchers** | Reads each voucher from the image, checks it matches the machine serial, replaces a spent local copy, ejects the media, and removes the share. | A valid voucher per serial. |
 | **Device** | Modes B and C only. In the maintenance environment, before the claim: finds each machine (a scan of the provisioning DHCP range on TCP 20001, matched by its management MAC), sets the static management address, mask, gateway, DNS and VLAN on that port through the maintenance environment's Configurator service, and reads it back. | The static configuration is on the management adapter, in the maintenance environment. |
-| **Azure** | Prerequisite gate, Bicep validate, plan, and claim. With `static_method: device` (the default) the site's network setting is Automatic and the claim carries no Manual adapter. | Deployment accepted. |
+| **Azure** | Prerequisite check, Bicep validate, plan, and claim. With `static_method: device` (the default) the site's network setting is Automatic and the claim carries no Manual adapter. | Deployment accepted. |
 | **Ready** | Waits for "Ready to cluster" on every machine. Resubmits a failed `ProvisionOs` job once, by sending the PUT for `jobs/ProvisionOs` again. | Provisioned, job succeeded, Arc Connected, extensions done. |
 | **Network** | **Verify-only.** Reads each machine's per-NIC report from Azure, finds the management port by its MAC and compares it with the file, by mode (see [Management address modes](#management-address-modes)). It sends and waits on no Azure job. | Every machine has a result. Only a management MAC that no adapter reports stops the stage. |
 | **Restore** | Sets each `bios_during_provisioning` setting back to its final `hardware.bios` value (or the saved original), restarts the machine through Redfish, waits until the BIOS reports the values, then waits until Arc is Connected and the machine is ready to cluster again. Does nothing without `bios_during_provisioning`. | Each restarted machine is Connected and ready to cluster. |
 | **Handoff** | Writes the handoff file (schema 2) and the cluster inputs. | Files written. |
 | **Sbe** | The last stage, after the Handoff. Calls the toolkit's OS configuration steps `Sbe` and `Drivers` (with the handoff) to side-load the OEM SBE into `C:\SBE` and install the network drivers. The route is `hardware.sbe.delivery` (`winrm_copy`, `node_pull` or `skip`). | A result per machine. |
 
-The **Azure** stage prerequisite gate checks that:
+The **Azure** stage prerequisite check confirms that:
 
 - the maintenance environment is running on every machine,
 - the `Microsoft.DeviceOnboarding/AzureLocalZTP` feature and the resource providers are registered, and

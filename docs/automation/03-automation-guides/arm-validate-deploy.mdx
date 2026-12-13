@@ -3,7 +3,7 @@ title: "ARM Validate and Deploy automation"
 sidebar_label: "ARM Validate and Deploy"
 sidebar_position: 11
 slug: /automation/arm-validate-deploy
-description: "One command, from a jump server or a pipeline, that checks readiness, validates, waits for approval, deploys the Azure Local instance with Microsoft's ARM template and explains failures; where the pre-cluster verification gate sits before it."
+description: "One command, from a jump server or a pipeline, that checks readiness, validates, waits for approval, deploys the Azure Local instance with Microsoft's ARM template and explains failures; where the pre-cluster verification check sits before it."
 category: "Reference"
 scope: "Automation of the ARM Validate and Deploy step of cluster deployment (Phase 05)"
 purpose: "Document how the toolkit's Invoke-AzureLocalArmDeployment.ps1 runs the cluster ARM deployment from a jump server or a CI/CD pipeline"
@@ -23,7 +23,7 @@ keywords:
   - ARM Validate
   - ARM Deploy
   - deploymentSettings
-  - pre-cluster verification gate
+  - pre-cluster verification check
   - approval
 status: "Active"
 ---
@@ -63,7 +63,7 @@ This page automates the manual routes in [Phase 05: Cluster Deployment](../../im
 |-------|-------|------|
 | 1 | Provisioning: azurelocal-ztp (ends at the Handoff) or an ISO install | [Simplified provisioning automation](../../implementation/04-cluster-deployment/phase-02-os-installation/simplified-provisioning/automation/index.mdx) |
 | 2 | OS configuration of every node (plan, approval, apply, verify; writes `report.json`) | [Automated OS configuration](./os-configuration/automated-os-configuration.mdx) |
-| 3 | **Pre-cluster verification gate** | [Below](#pre-cluster-verification-gate) |
+| 3 | **Pre-cluster verification check** | [Below](#pre-cluster-verification-check) |
 | 4 | **ARM Validate, approval, ARM Deploy** | This page |
 | 5 | Post-deployment tasks | [Phase 06](../../implementation/04-cluster-deployment/phase-06-post-deployment/index.mdx) |
 
@@ -75,7 +75,7 @@ This page automates the manual routes in [Phase 05: Cluster Deployment](../../im
 2. **Generates** every parameter of the right Microsoft template for your design and shows which file key fed which parameter.
 3. **Checks readiness**, read-only (see [What it checks first](#what-it-checks-first)).
 4. **Validates** and waits (10 to 30 minutes), reading Microsoft's step list as it goes.
-5. **Waits for approval.** A pipeline has the platform's approval gate between the Validate job and the Deploy job.
+5. **Waits for approval.** A pipeline has the platform's approval step between the Validate job and the Deploy job.
 6. **Deploys** and waits (2.5 to 3 hours).
 7. **Explains a failure**: the failing step with the number the portal shows, the error text, the matching known issue with its cause and remediation, and what may be retried.
 8. **Reports**: an event feed (JSON Lines), `report.json`, `summary.md` and an exit code of 0, 1 or 2.
@@ -84,20 +84,20 @@ It is **idempotent**. A Validate that already passed with the same parameters is
 
 ---
 
-## Pre-cluster verification gate
+## Pre-cluster verification check
 
-The toolkit defines a **pre-cluster verification gate**: a stage that runs after OS configuration and before the cluster ARM Validate. It checks, read only, the prerequisites of an Azure Local deployment that Microsoft Learn lists, so that an ARM Validate does not fail for something the toolkit could have caught. `Invoke-AzureLocalArmDeployment.ps1` (Mode Validate or Deploy) refuses to go on without a passing, current result of the gate for the same infrastructure file. The toolkit's run guide is `docs/pre-cluster-verification.md`; it holds the full check catalog.
+The toolkit defines a **pre-cluster verification check**: a stage that runs after OS configuration and before the cluster ARM Validate. It checks, read only, the prerequisites of an Azure Local deployment that Microsoft Learn lists, so that an ARM Validate does not fail for something the toolkit could have caught. `Invoke-AzureLocalArmDeployment.ps1` (Mode Validate or Deploy) refuses to go on without a passing, current result of the check for the same infrastructure file. The toolkit's run guide is `docs/pre-cluster-verification.md`; it holds the full check catalog.
 
 ```powershell
-$gate = './scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1'
+$preCluster = './scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1'
 
-& $gate -InfrastructureFile ./infrastructure.yml                                                    # Plan: what would be checked, offline
-& $gate -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -Mode Verify   # every check; writes the result the ARM run reads
-& $gate -InfrastructureFile ./infrastructure.yml -Mode Verify -Fix                                    # also registers the mandatory resource providers (Azure side only)
-& $gate -InfrastructureFile ./infrastructure.yml -Mode Verify -InstallEnvironmentChecker              # the Environment Checker on the nodes for this run, removed at the end
+& $preCluster -InfrastructureFile ./infrastructure.yml                                                    # Plan: what would be checked, offline
+& $preCluster -InfrastructureFile ./infrastructure.yml -OsConfigurationReport ./osconfig-report -Mode Verify   # every check; writes the result the ARM run reads
+& $preCluster -InfrastructureFile ./infrastructure.yml -Mode Verify -Fix                                    # also registers the mandatory resource providers (Azure side only)
+& $preCluster -InfrastructureFile ./infrastructure.yml -Mode Verify -InstallEnvironmentChecker              # the Environment Checker on the nodes for this run, removed at the end
 ```
 
-`./osconfig-report` stands for the report of your OS configuration run: its report directory, its `report.json`, or a node-level report. The gate and the ARM run read the operating system names of the adapters (found by MAC address) from it, and the ARM intents use those names. The parameter is optional. Use the folder you gave `Invoke-AzureLocalOsConfiguration.ps1 -ReportDirectory`.
+`./osconfig-report` stands for the report of your OS configuration run: its report directory, its `report.json`, or a node-level report. The check and the ARM run read the operating system names of the adapters (found by MAC address) from it, and the ARM intents use those names. The parameter is optional. Use the folder you gave `Invoke-AzureLocalOsConfiguration.ps1 -ReportDirectory`.
 
 **Pass the report of the Apply run.** The ARM run accepts "OS configuration converged" only from an applied run: the report's mode is `Apply` (a node-level report says `executed` true), the run ended with exit code 0 and the node says `converged` true. The report of a Plan run proves that nothing was applied, so it never counts, even when it has nothing left to change (see `OsConfigurationConverged` below).
 
@@ -107,7 +107,7 @@ $gate = './scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invo
 - **Output.** `report.json`, `summary.md` and the event feed `precluster-verification-events.jsonl`, in `-ReportDirectory`, else `deployment.pre_cluster_verification_report_directory`, else `arm-report/verification/live` in the environment data folder of the master file. The ARM run reads the result from there.
 - **Needs.** PowerShell 7, `Connect-AzAccount` done (Reader is enough; Owner or Contributor for `-Fix`), Get on the Key Vault secrets of the file, WinRM to every node, LDAP to a domain controller and DNS to the DNS servers of the file.
 
-**In a pipeline.** `pipelines/github-actions/pre-cluster-verification.yml`, `pipelines/gitlab/stages/pre-cluster-verification.yml` and `pipelines/azure-devops/pre-cluster-verification.yml` run the gate on the general self-hosted runner, publish `report.json`, `summary.md` and the event feed as an artifact, and **fail the run when the verdict is not Pass**. The read-only job runs Plan or Verify. `-Fix` and `-InstallEnvironmentChecker` run only in a second job behind the approval environment of the ARM deployment (`devops.pipelines.environments.arm_deployment`): GitHub job `verify-with-changes`, GitLab manual job `pre-cluster-verify-changes`, Azure DevOps stage `VerifyWithChanges`.
+**In a pipeline.** `pipelines/github-actions/pre-cluster-verification.yml`, `pipelines/gitlab/stages/pre-cluster-verification.yml` and `pipelines/azure-devops/pre-cluster-verification.yml` run the check on the general self-hosted runner, publish `report.json`, `summary.md` and the event feed as an artifact, and **fail the run when the verdict is not Pass**. The read-only job runs Plan or Verify. `-Fix` and `-InstallEnvironmentChecker` run only in a second job behind the approval environment of the ARM deployment (`devops.pipelines.environments.arm_deployment`): GitHub job `verify-with-changes`, GitLab manual job `pre-cluster-verify-changes`, Azure DevOps stage `VerifyWithChanges`.
 
 **The person who starts a run cannot choose the approval environment.**
 
@@ -115,15 +115,15 @@ $gate = './scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invo
 - **Azure DevOps** reads it from the variable of the same name in `pipelines/azure-devops/variables/approval-environments.yml`, a YAML file of the repository. A template expression sees only the variables of YAML files, so a run parameter would have let the person who queues the run type the name of an environment with no approval check. The toolkit ships the variable empty: write the name once, in a pull request. While it is empty and `fix` or `install_environment_checker` is set, the stage `ApprovalEnvironmentNotSet` fails and nothing is changed.
 - **GitLab** reads it from the project CI/CD variable of the same name. A person who starts a GitLab pipeline by hand can override a variable in the run form, so restrict who may set pipeline variables (project **Settings > CI/CD > Variables**, the minimum role to use pipeline variables) and protect the environment.
 
-:::warning Run the ARM pipeline where it can read the gate's result
-The gate pipelines pass no `-ReportDirectory`, so the result goes to `deployment.pre_cluster_verification_report_directory`, else the environment data folder on the runner. The ARM run reads that folder, not the artifact. Run the ARM pipeline on the same runner, or set `deployment.pre_cluster_verification_report_directory` to a folder both runs reach.
+:::warning Run the ARM pipeline where it can read the check's result
+The check pipelines pass no `-ReportDirectory`, so the result goes to `deployment.pre_cluster_verification_report_directory`, else the environment data folder on the runner. The ARM run reads that folder, not the artifact. Run the ARM pipeline on the same runner, or set `deployment.pre_cluster_verification_report_directory` to a folder both runs reach.
 :::
 
 ### The SBE package checks
 
-The hardware vendor's Solution Builder Extension (SBE) package is a **requirement**. Download it for your hardware model and the Azure Local version you deploy before you start, and make it available on a share the automation can read (`hardware.sbe.source_path`). You need it to update the cluster, and the gate reads it from the share and checks it before the cluster is created. The build side-loads it onto the nodes (`hardware.sbe.delivery`: `winrm_copy`, the default, or `node_pull`); it checks each node first and copies only what is missing.
+The hardware vendor's Solution Builder Extension (SBE) package is a **requirement**. Download it for your hardware model and the Azure Local version you deploy before you start, and make it available on a share the automation can read (`hardware.sbe.source_path`). You need it to update the cluster, and the check reads it from the share and checks it before the cluster is created. The build side-loads it onto the nodes (`hardware.sbe.delivery`: `winrm_copy`, the default, or `node_pull`); it checks each node first and copies only what is missing.
 
-The gate checks SB-001 to SB-007, and all of them block:
+It checks SB-001 to SB-007, and all of them block:
 
 | Check | What it verifies |
 |-------|------------------|
@@ -162,7 +162,7 @@ $common = @{ InfrastructureFile = './infrastructure.yml'; OsConfigurationReport 
 & $arm @common -Mode Deploy   -ReportDirectory ./arm-deploy      # 2.5 to 3 hours, only after a Validate of these parameters
 ```
 
-`-Mode ValidateAndDeploy` does the last two in one run with a gate between them (`-ApprovalMode stop|none`, or `deployment.approval`; nothing asks on the console). The default, `stop`, ends after a good Validate in state `AwaitingApproval` with exit code 0; run `-Mode Deploy` to continue. `none` continues at once (a lab). The value `prompt` is gone since registry 5.0.61: a file that says `prompt` fails validation, so change it to `stop`. `-WhatIf` does everything except submit.
+`-Mode ValidateAndDeploy` does the last two in one run with a check between them (`-ApprovalMode stop|none`, or `deployment.approval`; nothing asks on the console). The default, `stop`, ends after a good Validate in state `AwaitingApproval` with exit code 0; run `-Mode Deploy` to continue. `none` continues at once (a lab). The value `prompt` is gone since registry 5.0.61: a file that says `prompt` fails validation, so change it to `stop`. `-WhatIf` does everything except submit.
 
 | Parameter | Meaning |
 |-----------|---------|
@@ -200,7 +200,7 @@ $common = @{ InfrastructureFile = './infrastructure.yml'; OsConfigurationReport 
 
 What differs from the PowerShell script:
 
-- **Modes.** Only `Validate` (the default) and `Deploy`. There is no `Plan`, `ValidateAndDeploy` or approval step: the gate between Validate and Deploy is yours (run `-Mode Deploy` after it). `-WhatIf` does the checks and the pre-flight and says what it would submit. `-NoWait` submits and returns; run the script again to attach.
+- **Modes.** Only `Validate` (the default) and `Deploy`. There is no `Plan`, `ValidateAndDeploy` or approval step: the approval between Validate and Deploy is yours (run `-Mode Deploy` after it). `-WhatIf` does the checks and the pre-flight and says what it would submit. `-NoWait` submits and returns; run the script again to attach.
 - **Secrets.** The local administrator's password and the LCM user's password go to Azure as Key Vault references in the parameter file (the vault needs "Azure Resource Manager for template deployment" enabled). No secret value is read, written or put on a command line. A secret that is not a `keyvault://` reference (`env://`, `file://`, `command://`) and SBE partner credentials are refused with exit code 2: use the PowerShell script for them.
 - **Template.** Azure reads Microsoft's template from its address (`-TemplateFile` uses a local copy). The run setting `deploymentSettingsApiVersion`, which patches the api-version of the template's `deploymentSettings` resource in the PowerShell run, is not applied: the template is used as Microsoft publishes it.
 - **Re-running.** A Validate is refused when the instance is in a failed deployment state, unless `-AllowRevalidate`; a Deploy is refused unless the instance validated successfully; a failed Deploy is resubmitted only with `-Resume`. The wait runs up to the run settings' `validateTimeoutMinutes` (90) or `deployTimeoutMinutes` (360); `-TimeoutMinutes` overrides it.
@@ -225,7 +225,7 @@ Pipeline inputs: the mode (`Plan`, `Validate`, `ValidateAndDeploy`, `Deploy`), t
 - The Deploy job re-runs every precondition and checks that **these parameters were validated** (the Validate's ARM deployment is named from a hash of the parameters), so an approval cannot start a Deploy of something that was never validated. The reviewer reads the Validate job's `summary.md`.
 - Passwords are read from the Key Vaults named by the `keyvault://` references in the master file. The identity needs `Get` on those secrets.
 
-The OS configuration step has its own pipelines (`pipelines/github-actions/os-configuration.yml`, `pipelines/gitlab/os-configuration.gitlab-ci.yml`, `pipelines/azure-devops/os-configuration.yml`) with an approval before apply: see the pipeline pages for [GitHub Actions](../02-cicd-pipelines/github-actions.mdx), [GitLab CI/CD](../02-cicd-pipelines/gitlab-cicd.mdx) and [Azure DevOps](../02-cicd-pipelines/azure-devops-pipelines.mdx). Run the [pre-cluster verification gate](#pre-cluster-verification-gate) pipeline between the OS configuration and this one. All pipelines of the route are in [the route table](../02-cicd-pipelines/index.mdx#pipelines-of-the-deployment-route).
+The OS configuration step has its own pipelines (`pipelines/github-actions/os-configuration.yml`, `pipelines/gitlab/os-configuration.gitlab-ci.yml`, `pipelines/azure-devops/os-configuration.yml`) with an approval before apply: see the pipeline pages for [GitHub Actions](../02-cicd-pipelines/github-actions.mdx), [GitLab CI/CD](../02-cicd-pipelines/gitlab-cicd.mdx) and [Azure DevOps](../02-cicd-pipelines/azure-devops-pipelines.mdx). Run the [pre-cluster verification check](#pre-cluster-verification-check) pipeline between the OS configuration and this one. All pipelines of the route are in [the route table](../02-cicd-pipelines/index.mdx#pipelines-of-the-deployment-route).
 
 ---
 
@@ -372,19 +372,19 @@ Add an entry when you understand a new failure; the run then explains it the nex
 
 | File | For |
 |------|-----|
-| `arm-deployment-events.jsonl` | One JSON line per event (`timestamp, node, stage, step, state, evidence, level, nextAction` plus data). Sonar can follow it. It is written to the events folder: `deployment.events_directory` of `infrastructure.yml`, else `-ReportDirectory` when given, else `%ProgramData%\AzureLocalToolkit\<cluster.name>\events`, the folder the OS configuration run and Sonar use too. The update stage (`Get-AvailableSolutionUpdate.ps1`, `Start-AzureLocalSolutionUpdate.ps1`) appends `update-events.jsonl` to the same folder, and the gate in `-Mode Plan` writes `precluster-plan-events.jsonl` there (see below). The gate's verdict feed, `precluster-verification-events.jsonl`, stays in the gate's report directory |
+| `arm-deployment-events.jsonl` | One JSON line per event (`timestamp, node, stage, step, state, evidence, level, nextAction` plus data). Sonar can follow it. It is written to the events folder: `deployment.events_directory` of `infrastructure.yml`, else `-ReportDirectory` when given, else `%ProgramData%\AzureLocalToolkit\<cluster.name>\events`, the folder the OS configuration run and Sonar use too. The update stage (`Get-AvailableSolutionUpdate.ps1`, `Start-AzureLocalSolutionUpdate.ps1`) appends `update-events.jsonl` to the same folder, and the check in `-Mode Plan` writes `precluster-plan-events.jsonl` there (see below). The check's verdict feed, `precluster-verification-events.jsonl`, stays in the check's report directory |
 | `report.json` | Result, state history, every precondition, validation and deployment sections, failing steps, known issue, approval |
 | `summary.md` | The same for a person; the job summary in a pipeline |
 | `<cluster>.parameters.json` | The ARM parameter file. Secrets are null in it |
 | `parameter-sources.md` | Which key fed which parameter |
 
-Exit codes: **0** the requested part succeeded (Plan clean; Validate passed; Deploy succeeded; ValidateAndDeploy stopped at the approval gate); **1** a precondition failed, or the validation or deployment failed or timed out; **2** bad input (a file or a required key missing, an unsupported design, no Azure sign-in when one is needed).
+Exit codes: **0** the requested part succeeded (Plan clean; Validate passed; Deploy succeeded; ValidateAndDeploy stopped at the approval step); **1** a precondition failed, or the validation or deployment failed or timed out; **2** bad input (a file or a required key missing, an unsupported design, no Azure sign-in when one is needed).
 
 ---
 
 ## What is verified, and what is not
 
-Verified by the toolkit's tests with a fake Azure and a fake clock (no subscription touched): the parameters for AD and local identity, S2D and SAN, switchless and switched, 1, 2, 4 and 16 machines; every precondition with a passing and a failing case; the state machine; the wait including a 6 hour time-out; skip, attach, submit and resume decisions; the full failure text kept in the report; the steps of earlier runs ignored; the known-issue mapping on a fixture that copies a failure at step 0.41 on build 2690; the event feed, report, exit codes and secret scrubbing; and that the three pipeline files parse and carry the approval gate.
+Verified by the toolkit's tests with a fake Azure and a fake clock (no subscription touched): the parameters for AD and local identity, S2D and SAN, switchless and switched, 1, 2, 4 and 16 machines; every precondition with a passing and a failing case; the state machine; the wait including a 6 hour time-out; skip, attach, submit and resume decisions; the full failure text kept in the report; the steps of earlier runs ignored; the known-issue mapping on a fixture that copies a failure at step 0.41 on build 2690; the event feed, report, exit codes and secret scrubbing; and that the three pipeline files parse and carry the approval step.
 
 **Not verified, because it needs Azure or a machine** (state this until a lab run confirms it): that the real deployment status carries the step numbers and times the code reads; the real ARM states during a Deploy; that a resubmitted Deploy resumes at the failed step; the permissions, name-availability and provider REST calls; the Active Directory lookup; the pipelines on a real runner; and Linux runs of the modules this one imports. The first run on a lab instance is the acceptance test: Plan, Validate, then a Deploy that is allowed to fail.
 

@@ -29,7 +29,7 @@ ZTP does the same steps over the machine's BMC, using Redfish virtual media in p
 7. Sets back any BIOS value that was changed for the install only, and waits for each machine to be Connected again.
 8. Writes a handoff file.
 
-The last stage side-loads the OEM Solution Builder Extension and installs network drivers by calling the toolkit. ZTP carries no copy of the toolkit's code. Each stage starts only when the gate before it passes, and a rerun resumes where the last run stopped.
+The last stage side-loads the OEM Solution Builder Extension and installs network drivers by calling the toolkit. ZTP carries no copy of the toolkit's code. Each stage starts only when the check before it passes, and a rerun resumes where the last run stopped.
 
 ZTP supports the Arc gateway. When the file names a gateway path, ZTP passes the gateway's resource ID to each machine at claim time, so the machines reach Azure through the gateway and not the full endpoint list.
 
@@ -56,7 +56,7 @@ Connect-AzAccount
 ./scripts/simplified-provisioning/Invoke-ZtpEnvironment.ps1 -InfrastructureFile ./infrastructure.yml -Execute
 ```
 
-The plan comes first for a reason. `-Execute` reinstalls the nodes, so read the plan before you run it. After that, the run is mostly waiting. The management host has to stay up for the whole run, and the project documents about one and a half to two hours for two nodes. The console prints each stage as it passes its gate, and the run writes an event file, `ztp-events.jsonl`, as it goes. At the end each machine shows as Provisioned in Azure and Arc-connected, and the handoff is on disk.
+The plan comes first for a reason. `-Execute` reinstalls the nodes, so read the plan before you run it. After that, the run is mostly waiting. The management host has to stay up for the whole run, and the project documents about one and a half to two hours for two nodes. The console prints each stage as it passes its check, and the run writes an event file, `ztp-events.jsonl`, as it goes. At the end each machine shows as Provisioned in Azure and Arc-connected, and the handoff is on disk.
 
 Two cautions. The Microsoft feature is in preview, and the flow is proven on Dell hardware with iDRAC. Other vendors' BMC handling is not verified, and a machine that is not on Microsoft's validated list is not supported by Microsoft for this flow, even if it works.
 

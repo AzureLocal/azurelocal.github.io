@@ -27,7 +27,7 @@ The toolkit's tools write event files as they run, one JSON object per line. Son
 - Hardware discovery, before ZTP
 - ZTP provisioning (or the OEM image route, where machines register with Arc)
 - OS configuration
-- The pre-cluster verification gate
+- The pre-cluster verification check
 - ARM Validate and Deploy
 - Updates, and add node or repair
 
