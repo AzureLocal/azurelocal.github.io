@@ -8,8 +8,8 @@ scope: Azure Local hardware provisioning
 purpose: Collect complete hardware inventory, BIOS configuration, and iDRAC configuration from all cluster nodes via Redfish API before OS installation
 author: Azure Local Cloud
 created: 2026-01-01
-updated: 2026-11-24
-version: "1.4.0"
+updated: 2026-12-12
+version: "1.5.0"
 tags:
   - azure-local
   - hardware-discovery
@@ -60,7 +60,7 @@ Discover all cluster node hardware by connecting to each node's BMC via the Redf
 
 **What becomes a key and what stays evidence.** A discovered fact that the automation needs is a key of `infrastructure.yml`: the serial number, the BMC MAC, the port MACs and facts, the drive media, count, size and model, the boot drives and the GPU. Firmware, BIOS and BMC versions, the TPM and Secure Boot state, and the serial number, firmware and bay of each drive stay in the discovery files and the inventory; nothing writes them into `infrastructure.yml`.
 
-**Azure Local 2611.** Nothing in this task depends on the release (the current one is `12.2611.1004.9` with OS `26100.33822`). What it writes is what the next steps use: ZTP finds the maintenance environment by the management MAC, and the OS configuration finds every port by MAC and takes its adapter name from the ZTP handoff.
+**Azure Local 2611.** Nothing in this task depends on the release (the current one is `12.2611.1004.12` with OS `26100.34029`). What it writes is what the next steps use: ZTP finds the maintenance environment by the management MAC, and the OS configuration finds every port by MAC and takes its adapter name from the ZTP handoff.
 
 :::note No Node Access Required
 All scripts in this task run **from the management server** and connect to iDRAC over the network via HTTPS (port 443). No access to the nodes themselves is required.
@@ -156,7 +156,7 @@ All subsequent tasks depend on these values. Do not proceed to Task 03 until `in
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Get-HardwareInventory.ps1` | Reads the hardware of every node from its baseboard management controller (BMC) over the standard Redfish API and writes one inventory file. Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Get-HardwareInventory.ps1` | Reads the hardware of every node from its baseboard management controller (BMC) over the standard Redfish API (GET only). Writes one file per machine, named by its service tag, and one merged inventory file for the run. Supports `-WhatIf`. |
 | `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Invoke-HardwareDiscovery.ps1` | Phase 01, Task 02: hardware discovery of every node through the Redfish API of its BMC (read only). This version: Dell iDRAC. Writes one `<ServiceTag>.json` per node, `discovery-summary.json` (the suggested management port of each node and why) and `infrastructure.discovered.yml` (the `nodes:` fragment to review). With `-UpdateInfrastructure` it then runs the update script with `-Apply` and ends with its exit code. |
 | `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Update-InfrastructureYml-FromDiscovery.ps1` | Writes what discovery found into `infrastructure.yml`: a **preview** by default, the real edit only with `-Apply`. Reads the Dell discovery files and the `Get-HardwareInventory.ps1` inventory (any maker). |
 
@@ -167,7 +167,7 @@ Requires: PowerShell 7.
 #### Run
 
 ```powershell
-# Any maker, standard Redfish only: one inventory file. -WhatIf shows what it would read.
+# Any maker, standard Redfish only: one file per machine and one merged file. -WhatIf shows what it would read and write; no BMC is contacted.
 ./Get-HardwareInventory.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
 
 # Dell iDRAC: writes <ServiceTag>.json per node, discovery-summary.json and infrastructure.discovered.yml
@@ -248,13 +248,49 @@ Platform details: [GitHub Actions](../../../automation/02-cicd-pipelines/github-
 
 ---
 
+## The hardware inventory files (any maker)
+
+`Get-HardwareInventory.ps1` is the maker-neutral read. It uses the standard DMTF Redfish resources only (Systems, Processors, Memory, Storage and Drives, NetworkAdapters and Ports, Chassis, Managers, firmware inventory, TrustedModules) and never a vendor extension. A fact that a BMC shows only under a vendor path is written as `not reported`, so expect some `not reported` fields on real hardware.
+
+**What a run writes.** Every run stamps its files with one UTC time (`yyyyMMddTHHmmssZ`) and writes, in `hardware.inventory.output_directory` (default `hardware-inventory`):
+
+| File | Name | Holds |
+|---|---|---|
+| One per machine that was read | `<prefix>-<ServiceTag>-<UTC time>.json` | `kind: hardware-inventory-node`, `serviceTag`, and that machine's `node` block |
+| One merged file for the run | `<prefix>-<UTC time>.json` | `kind: hardware-inventory`, `nodes` (every node, including any that failed), `nodesByServiceTag`, `symmetry`, `planComparison`, `rules` and `source` |
+
+- **The prefix** is `hardware.inventory.file_name_prefix` (default `hardware-inventory`; 1 to 64 letters, digits, dot, underscore or hyphen). The format is `hardware.inventory.format`: `json` (default) or `yaml` (needs the `powershell-yaml` module).
+- **The service tag** in the machine file name is `nodes[].serial_number` when `infrastructure.yml` sets it. Otherwise it is the SKU the BMC reports (on Dell, the service tag), then the serial number, then `nodes[].name`. Characters other than letters, digits, dot, underscore and hyphen become a hyphen.
+- **`nodesByServiceTag`** in the merged file maps each service tag to the node name and the machine file name, so you can open one machine without searching. Only machines that were read appear in it.
+- **A failed BMC** is recorded in `nodes` with `status: failed` and its `error`; it gets no machine file, the other nodes are still read, and the script ends with exit code 1 (the files are still written).
+- **A file name that already exists** is never overwritten: the script adds `-2`, `-3` and so on. Every run writes new files.
+- **Read order.** The merged file is written last, after every machine file, so a merged file always points at machine files that exist.
+- **Writing it back.** `Update-InfrastructureYml-FromDiscovery.ps1` reads the merged file; it skips the per-machine files so a machine is not counted twice. Point `-DiscoveryPath` at the inventory folder to use it.
+
+**What each node holds.** Identity (manufacturer, model, serial number, SKU, chassis serial); processors; memory (total, ECC, modules); every drive with its media type (NVMe, SSD or HDD), size, firmware and role; the network adapters with every port, MAC address, port order and link speed; GPUs; TPM and Secure Boot; the BIOS version; the BMC model, firmware and MAC address; the firmware inventory; and the list of fields the BMC did not report (`notReported`).
+
+**What the merged file checks.**
+
+- `symmetry`: whether each fact is the same on every machine. Microsoft requires the same manufacturer, model, processors, network adapters and number and type of drives ([system requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/system-requirements-23h2?view=azloc-2611#machine-and-storage-requirements)); the file also marks drive model as recommended and memory, BIOS and BMC version as information. The result is `same`, `differs` or `not reported`.
+- `planComparison`: for each hardware key `infrastructure.yml` sets (`hardware.vendor`, `model`, `cpu_cores`, `memory_gib`, `gpu.*`, `drives.*`, `nodes[].bmc.type`, `nodes[].serial_number`), what the plan says against what the BMC reported: `match`, `differs` or `not reported`. It reports only; the exit code does not change.
+
+**Drive role.** The file states the Storage Spaces Direct default, not a reading from a machine: when more than one media type is present, the fastest type (NVMe, then SSD, then HDD) is cache and the rest is capacity; when all drives are one type there is no cache. A drive that is absent, or that belongs to a RAID volume of its controller, is `excluded` with the reason, because Azure Local does not support RAID under Storage Spaces Direct (a boot mirror is such a volume). Check the boot drive yourself when the BMC does not show it as a volume.
+
+**Port order.** `network.ports[]` lists the ports in the order the BMC lists the adapters, then the port number. That is not the PCI bus order. Treat the MAC address as the identity of a port and the order as a hint.
+
+:::note What has been verified
+The inventory has been run against real hardware only on Dell iDRAC9. For other makers only unit tests exist, against made-up Redfish trees in iDRAC-like, iLO-like and AMI-like shapes. Real BMCs differ in details the standard allows, so run the inventory on your own hardware and read the `notReported` list before you rely on a value.
+:::
+
+---
+
 ## Where the output goes
 
 The discovery files are **not** in the repository's config folder. If you look there after a run you find nothing, and that does not mean the task failed.
 
-- **The folder.** The files go to the default output folder described above: normally the `discovery` folder inside `provisioning.simplified.evidence_path` (the run's evidence folder), or `hardware.discovery.output_directory` when the file sets it. Open that folder to see the result of a run.
+- **The folder.** The Dell discovery files go to the default output folder described above: normally the `discovery` folder inside `provisioning.simplified.evidence_path` (the run's evidence folder), or `hardware.discovery.output_directory` when the file sets it. Open that folder to see the result of a run.
 - **The files.** One `<service-tag>.json` per node, `discovery-summary.json`, and a proposed `infrastructure.discovered.yml` (the `nodes:` fragment to review).
-- **Why outside git.** The files hold serial numbers and MAC addresses, so they stay in the run's private evidence folder and are not committed. A discovery report from an earlier run that you find in the repository's runs folder is an older record; it is not the output of this run.
+- **Why outside git.** The files hold serial numbers and MAC addresses, so they stay in the run's private evidence folder and are not committed. A discovery report from an earlier run that you find in the repository's runs folder is an older record; it is not the output of this run. The inventory of `Get-HardwareInventory.ps1` goes to its own folder, `hardware.inventory.output_directory`.
 - **What is written back.** Discovery itself changes nothing in `infrastructure.yml`. Only the update script with `-Apply` (or `Invoke-HardwareDiscovery.ps1 -UpdateInfrastructure`) edits the master file, and only entries that already exist; it saves `infrastructure.yml.bak.<time>` next to the file first. Without `-Apply` it is a preview.
 - **How Sonar reads it.** The Sonar Discovery view reads the `discovery` folder inside the evidence path, so a run that wrote there shows up in Sonar without any copying.
 
@@ -262,7 +298,8 @@ The discovery files are **not** in the repository's config folder. If you look t
 
 | File | Written by | Location |
 |------|-------------|---------|
-| `<prefix>-<UTC time>.json` (or `.yml`): the inventory of every node | `Get-HardwareInventory.ps1` | `hardware.inventory.output_directory` (default `hardware-inventory`) |
+| `<prefix>-<ServiceTag>-<UTC time>.json` (or `.yml`): one file per machine that was read | `Get-HardwareInventory.ps1` | `hardware.inventory.output_directory` (default `hardware-inventory`) |
+| `<prefix>-<UTC time>.json` (or `.yml`): the merged inventory of the run, with `nodes` and `nodesByServiceTag` | `Get-HardwareInventory.ps1` | The same folder |
 | `<service-tag>.json` per node, `discovery-summary.json`, `infrastructure.discovered.yml` (the proposal for `nodes[]`) | `Invoke-HardwareDiscovery.ps1` | `-OutputPath` (default: `hardware.discovery.output_directory`, else the `discovery` folder inside `provisioning.simplified.evidence_path`, else `.\discovery`) |
 | `infrastructure.yml.bak.<time>` (the backup before an edit) | `Update-InfrastructureYml-FromDiscovery.ps1 -Apply` | Next to `infrastructure.yml` |
 | `discovery-report.json`, `summary.md`, a folder per step | `Invoke-AzlDiscoveryRun.ps1` (the pipeline) | `-OutputDirectory` |
@@ -309,4 +346,5 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 | 1.2 | 2026-03-04 | Azure Local Cloud | Add infrastructure.yml update instructions to all three tabs; document Update-InfrastructureYml-FromDiscovery.ps1 integration |
 | 1.3 | 2026-11-16 | Azure Local Cloud | The discovery run refuses a file that cannot be read as YAML (exit code 2, nothing runs) |
 | 1.3 | 2026-11-15 | Azure Local Cloud | Add the discovery pipeline (GitHub Actions, GitLab CI, Azure DevOps) and the write-back to a copy; correct the output files |
+| 1.5 | 2026-12-12 | Azure Local Cloud | The inventory writes one file per machine (`<prefix>-<ServiceTag>-<UTC time>`) and a merged file with `nodes` and `nodesByServiceTag`; how the service tag is chosen, failed BMCs, name collisions, symmetry, plan comparison, drive role and what has been verified; the release is 12.2611.1004.12 |
 | 1.4 | 2026-11-24 | Azure Local Cloud | The update script is a preview unless `-Apply` is given (`-Force`, `-ManagementPort`, `-UpdateInfrastructure`); it writes the BMC MAC (`nodes[].bmc.mac_address`), the drive models, `hardware.boot_drives` and the port facts, and pairs a port by MAC, name, slot and port index; the default output folder (`hardware.discovery.output_directory`); BMC certificate default; Azure Local 2611 note; the page is vendor-neutral where the script is |
