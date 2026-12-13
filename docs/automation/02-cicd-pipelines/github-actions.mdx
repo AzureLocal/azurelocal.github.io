@@ -66,8 +66,7 @@ Task 05 sets each variable below from its key. Every run step is PowerShell 7.
 | `ARM_CLIENT_ID` | `azure.automation_identity.client_id` (else the app registration Task 01 made) |
 | `ARM_TENANT_ID` | `azure.tenant_id` |
 | `ARM_SUBSCRIPTION_ID` | `azure.subscription_id` |
-| `AZL_AUTH_METHOD` | `devops.authentication.method`: `oidc` (a federated credential, no secret) or `client_secret` |
-| `ARM_CLIENT_SECRET` (a secret, only with `client_secret`) | `devops.authentication.client_secret` (Task 05 reads it from Key Vault) |
+| `AZL_AUTH_METHOD` | `devops.authentication.method`: `oidc` (a federated credential, no secret); a certificate in Key Vault second; never a secret |
 | `AZL_RUNNER_OS`, `AZL_RUNNER_LABEL` | `devops.runners[].os_type` of the general runner and `devops.pipelines.runner_label` |
 | `AZL_ENVIRONMENT_TERRAFORM_DEPLOYMENT`, `AZL_ENVIRONMENT_OS_CONFIGURATION`, `AZL_ENVIRONMENT_ARM_DEPLOYMENT`, `AZL_ENVIRONMENT_CICD_INFRA`, `AZL_ENVIRONMENT_OPERATIONS` | `devops.pipelines.environments.*` (`operations` gates every validation and day 2 job that changes the cluster) |
 | `AZL_INFRASTRUCTURE_FILE` | `devops.pipelines.infrastructure_file` |
@@ -77,7 +76,7 @@ Task 05 sets each variable below from its key. Every run step is PowerShell 7.
 | `AZL_VALIDATE_JOB_TIMEOUT_MINUTES`, `AZL_DEPLOY_JOB_TIMEOUT_MINUTES` | `deployment.validate_timeout_minutes`, `deployment.deploy_timeout_minutes`, each plus 60 minutes |
 | `AZL_RUNNER_SSH_PUBLIC_KEY` | `devops.runners[].admin_ssh_public_key` of the Linux runner |
 
-**Sign-in.** With `oidc`, `azure/login` takes `client-id`, `tenant-id` and `subscription-id`, and Terraform runs with `ARM_USE_OIDC=true`. With `client_secret`, `azure/login` takes `creds` from `ARM_CLIENT_SECRET` and Terraform reads `ARM_CLIENT_SECRET`. A managed identity of the runner is not a sign-in method of the pipelines.
+**Sign-in.** With `oidc`, `azure/login` takes `client-id`, `tenant-id` and `subscription-id`, and Terraform runs with `ARM_USE_OIDC=true`. Use a federated credential (OIDC) first and a certificate in Key Vault second. Never a client secret. A managed identity of the runner is not a sign-in method of the pipelines.
 
 **State.** The `terraform init` steps pass the four `TF_BACKEND_*` variables to the azurerm backend, which signs in to the storage account with Microsoft Entra ID (`use_azuread_auth=true`).
 
@@ -127,7 +126,7 @@ git push
 | `confirm-storage-wipe` | Runs for mode `Apply` only when `os_configuration.clear_storage` is true in the master file: a second, separate approval in the environment in `AZL_ENVIRONMENT_OS_CONFIGURATION_CLEAR_STORAGE` (`devops.pipelines.environments.os_configuration_clear_storage`); it prints the wipe list. While that variable is empty, the job `storage-wipe-approval-environment-not-set` fails instead and `apply` does not run. The same two approvals as Azure DevOps and GitLab (D126) |
 | `apply` | Runs for mode `Apply` only, after a reviewer of the environment in `AZL_ENVIRONMENT_OS_CONFIGURATION` (`devops.pipelines.environments.os_configuration`) approves it, and for a wipe only after the second approval. The reviewer reads the plan job's summary, the wipe list included |
 
-Inputs: `mode` (`Plan` or `Apply`, default `Plan`), `handoff_run_id` (the artifact `ztp-handoff` of a ZTP run, in place of `AZL_HANDOFF_PATH`) `approved_bootstrap` (approves the one-time WinRM bootstrap of `os_configuration.remoting.bootstrap_transport` for this run) and `confirm_wipe_deployed_cluster` (lets the wipe touch a node of a deployed cluster for this run). Repository variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD` (`oidc` with a federated credential for the repository and the environment, or `client_secret` with the secret `ARM_CLIENT_SECRET`), `AZL_RUNNER_OS`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OS_CONFIGURATION`, `AZL_INFRASTRUCTURE_FILE`, `AZL_HANDOFF_PATH`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The transport, the storage wipe and the bootstrap route come from the master file; the workflow overrides none of them. The runner needs a route to the nodes' management network for PowerShell remoting. See [Automated OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx).
+Inputs: `mode` (`Plan` or `Apply`, default `Plan`), `handoff_run_id` (the artifact `ztp-handoff` of a ZTP run, in place of `AZL_HANDOFF_PATH`) `approved_bootstrap` (approves the one-time WinRM bootstrap of `os_configuration.remoting.bootstrap_transport` for this run) and `confirm_wipe_deployed_cluster` (lets the wipe touch a node of a deployed cluster for this run). Repository variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD` (`oidc` with a federated credential for the repository and the environment), `AZL_RUNNER_OS`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OS_CONFIGURATION`, `AZL_INFRASTRUCTURE_FILE`, `AZL_HANDOFF_PATH`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The transport, the storage wipe and the bootstrap route come from the master file; the workflow overrides none of them. The runner needs a route to the nodes' management network for PowerShell remoting. See [Automated OS configuration](../03-automation-guides/os-configuration/automated-os-configuration.mdx).
 
 ## Discovery Workflow
 
@@ -148,7 +147,7 @@ Inputs:
 
 The artifact holds `discovery-report.json` (what ran, the exit code of each step, the files each step wrote, the verdict), `summary.md` and a folder per step. It is published even when a step fails, and kept for 30 days. The run fails when a step fails. The artifact holds serial numbers and MAC addresses.
 
-Repository variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD` (and the secret `ARM_CLIENT_SECRET` with `client_secret`), `AZL_RUNNER_OS`, `AZL_RUNNER_LABEL`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The identity needs Reader on the subscriptions of the tenant inventory and Get on the Key Vault secrets of the BMC login.
+Repository variables set by Task 05: `ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`, `AZL_RUNNER_OS`, `AZL_RUNNER_LABEL`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`, `AZL_AZ_POWERSHELL_VERSION`, `AZL_AZ_KEYVAULT_VERSION`. The identity needs Reader on the subscriptions of the tenant inventory and Get on the Key Vault secrets of the BMC login.
 
 **The BMC login is never in the workflow or in a variable.** It is the secret reference in `infrastructure.yml` (`hardware.bmc`, or `nodes[].bmc`), and the toolkit secret resolver reads it from Key Vault at run time with the Azure sign-in of the job.
 
@@ -215,7 +214,7 @@ Five workflows run the scripts of Part 7 and Part 8 of the implementation guide,
 - **One node per run.** The node input is checked against `nodes[]` with `-RequireNodeInFile`. A name the file does not list ends the run with exit code 2 before anything is sent.
 - **A failed script fails the run.** The report, plan or log is published as an artifact even then.
 
-Repository variables set by Task 05: `AZL_RUNNER_OS`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OPERATIONS`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`. `day2-check-updates.yml` and `day2-node-maintenance.yml` also sign in to Azure (`ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`, and the secret `ARM_CLIENT_SECRET` with `client_secret`); the node maintenance also reads `AZL_AZ_POWERSHELL_VERSION` and `AZL_AZ_KEYVAULT_VERSION`. The other three workflows do not sign in to Azure.
+Repository variables set by Task 05: `AZL_RUNNER_OS`, `AZL_RUNNER_LABEL`, `AZL_ENVIRONMENT_OPERATIONS`, `AZL_INFRASTRUCTURE_FILE`, `AZL_POWERSHELL_YAML_VERSION`. `day2-check-updates.yml` and `day2-node-maintenance.yml` also sign in to Azure (`ARM_CLIENT_ID`, `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `AZL_AUTH_METHOD`); the node maintenance also reads `AZL_AZ_POWERSHELL_VERSION` and `AZL_AZ_KEYVAULT_VERSION`. The other three workflows do not sign in to Azure.
 
 **The account.** The scripts connect to the cluster as the service account of the runner, which must be an administrator of the cluster. No workflow passes `-Credential` or holds a password. The node maintenance reads the node login from its secret reference in `infrastructure.yml` (`identity.local_admin`), from Key Vault, with the Azure sign-in of the job. The validation needs the Failover Clustering PowerShell module (RSAT Failover Clustering Tools) on the runner, so a Windows runner. The Azure view of the check for updates needs the Azure CLI on the runner.
 
