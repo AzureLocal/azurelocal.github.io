@@ -214,17 +214,41 @@ cd src/terraform/environments/azure-local; terraform init -backend=false; terraf
 
 Creates the management groups of `landing_zone.management_groups[]` in the tree their `parent` keys describe, puts each subscription of `landing_zone.subscriptions[]` under the management group its `management_group` key names, and creates the resource groups. An Azure Landing Zone tree of a root, a Platform group with Identity, Connectivity, Management and Security, and a Landing Zones group is five entries whose `parent` names the group above. A tree has at most six levels below the tenant root, so the module creates the groups level by level ([What are Azure management groups?](https://learn.microsoft.com/azure/governance/management-groups/overview)).
 
+The toolkit's `infrastructure.example.yml` lists the first seven groups (the organization root, Platform with its four groups, and Landing zones). The groups marked optional are not in the example file: add them as entries of `landing_zone.management_groups[]` (with a `parent`, and no `role`) only when you want them. The `role` key (`landing_zone.management_groups[].role`) says which group of the fixed hierarchy the entry is (root, platform, identity, connectivity, management, security, landing_zones, ...). The Terraform landing zone module and the Terraform variable generator read it; `Deploy-ManagementGroups.ps1` does not. The module builds exactly the seven groups of the example.
+
 :::warning State move on an existing deployment
 Before registry 5.0.62 the module built a fixed hierarchy. The management groups and the subscription placements now have new state addresses (`azurerm_management_group.level0` to `.level5` keyed by group name, and `azurerm_management_group_subscription_association.subscriptions`). A state that an earlier version of the module created needs a state move before the next apply; otherwise the plan destroys and re-creates the groups. `config/variables/scripts/New-TerraformStateMoveList.ps1` lists the `terraform state mv` commands. Back up the state first (`terraform state pull`) and read the plan.
 :::
 
 ### networking
 
-The hub virtual network with its subnets and NSGs (rules flattened from `nsgs[].rules[]`), a NAT gateway, a VPN gateway with its site-to-site connection, and Azure Bastion. The gateway, NAT and Bastion are conditional.
+The hub virtual network with its subnets and NSGs (rules flattened from `nsgs[].rules[]`), a NAT gateway, a VPN gateway with its site-to-site connection, and Azure Bastion. The gateway, NAT and Bastion are conditional. The module is `src/terraform/modules/networking/main.tf`. It reads its values from `infrastructure.yml` through the generated variable file; there is no separate file per component.
+
+| Guide task | Resources the module creates |
+|---|---|
+| Virtual Network & Subnets (Ph04 T01) | `azurerm_virtual_network` and `azurerm_subnet` |
+| VPN Gateway (Ph04 T02) | `azurerm_virtual_network_gateway` and its public IP |
+| Site-to-Site VPN Connection (Ph04 T03) | `azurerm_local_network_gateway` and `azurerm_virtual_network_gateway_connection` |
+| Azure Bastion (Ph04 T05) | `azurerm_bastion_host` and its public IP |
+| Network Security Groups (Ph04 T06) | `azurerm_network_security_group`, `azurerm_network_security_rule` and the subnet associations |
+| NAT Gateway (Ph04 T07) | `azurerm_nat_gateway`, its public IP and the subnet association |
+
+The module does not create the point-to-site configuration (Ph04 T04). Configure it with the script of that task or in the portal.
+
+Keys added in registry 5.0.62 (schema 5.6.28, all optional) that the module reads:
+
+| Key | What it is |
+|---|---|
+| `landing_zone.connectivity.vpn_gateway.public_ip_name` | Name of the public IP address of the gateway (of its first instance in active-active mode). Without it the script names it `<gateway name>-pip` |
+| `landing_zone.connectivity.vpn_gateway.secondary_public_ip_name` | Name of the public IP address of the second instance; needed when `active_active` is true |
+| `landing_zone.connectivity.vpn_gateway.active_active` | Active-active mode (default `false`): both gateway instances carry tunnels; it needs a route-based VPN, a SKU other than Basic and two Standard static public IPs ([About active-active VPN gateways](https://learn.microsoft.com/azure/vpn-gateway/about-active-active-gateways)) |
+| `landing_zone.connectivity.bastion.public_ip_name` | Name of the public IP address of the Bastion host (Standard SKU, static). Without it the script names it `<bastion name>-pip` |
+| `landing_zone.connectivity.nat_gateway.public_ip_name` | Name of the public IP of the NAT gateway. Without it the script names it `<gateway name>-pip` |
+| `landing_zone.connectivity.nat_gateway.sku` | `Standard` (the default) or `StandardV2` (zone-redundant by default; it needs StandardV2 public IPs, not Standard ones, and is not offered in every region, see Learn). Verify the SKU and its availability in your region with a plan or a test deployment before you rely on StandardV2: the module accepts it, but this guide has not verified it end to end |
 
 ### identity
 
-The platform Key Vault, an optional Azure Local cluster Key Vault, role assignments of the deployment identity at subscription and resource group scope, and managed identities.
+The platform Key Vault, an optional Azure Local cluster Key Vault, role assignments of the deployment identity at subscription and resource group scope, and managed identities. The module (`src/terraform/modules/identity`) also reads `azure.automation_identity.resource_group_roles[]` (registry 5.0.62, schema 5.6.28, optional): the roles of the automation identity at resource group scope, each with `resource_group` (a resource group of the Azure Local subscription) and `roles` (role names, for example `Contributor`). The subscription roles come from `devops.authentication.roles`. Use this route to assign roles to a service principal; the group scripts of Part 2 Phase 03 Task 02 do not.
 
 | Vault | Purge protection | Soft-delete retention |
 |---|---|---|
