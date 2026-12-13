@@ -30,7 +30,7 @@ import TabItem from '@theme/TabItem';
 > **DOCUMENT CATEGORY**: Runbook Step  
 > **SCOPE**: CI/CD service principal bootstrap  
 > **PURPOSE**: Create an Entra ID app registration and service principal for CI/CD pipeline authentication
-> **MASTER REFERENCE**: [Azure Pipelines Agent Documentation](https://learn.microsoft.com/en-us/azure/devops/pipelines/agents/agents)
+> **MASTER REFERENCE**: [Workload identity federation: considerations and restrictions](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-considerations)
 
 **Status**: Active
 
@@ -44,7 +44,7 @@ Create an Entra ID app registration and service principal in the target tenant s
 
 - [ ] Azure CLI installed and authenticated (`az login`)
 - [ ] Signed in to the **target tenant** (verify with `az account show`)
-- [ ] **Application Administrator** or **Global Administrator** role in Entra ID
+- [ ] A role that can register applications in Entra ID (Application Administrator, Application Developer or Global Administrator). Only for the optional Graph permission in Steps 5 and 6: **Privileged Role Administrator** or **Global Administrator**, because Application Administrator cannot consent to Microsoft Graph application permissions
 - [ ] **Owner** or **User Access Administrator** on each target subscription
 - [ ] Target subscription ID(s) available
 
@@ -94,6 +94,10 @@ The pipeline signs in with a federated credential, so the app needs one credenti
 | GitLab | The GitLab URL (`devops.url`) | `project_path:<group>/<repository>:ref_type:branch:ref:<default-branch>` |
 | Azure DevOps | `https://vstoken.dev.azure.com/<organization-id>` | `sc://<organization>/<project>/<service-connection-name>` |
 
+
+:::warning Limits of federated credentials on one app
+Microsoft Entra allows a maximum of 20 federated identity credentials on one application. The `issuer` and `subject` pair must be unique on the app, wildcards are not supported in any property, and the credential name is 3 to 120 characters (alphanumeric, dash or underscore; the first character alphanumeric; immutable once created). The subject must match the token exactly: a wrong subject is accepted when you create the credential and only fails later at the token exchange. A new credential also needs time to propagate: a token request made soon after can fail with `AADSTS70021: No matching federated identity record found for presented assertion`. Wait a few minutes and retry. One credential for each environment, plus one for the default branch and one for pull requests, keeps the count low; a credential for every branch would reach 20 quickly.
+:::
 ```bash
 # GitHub example: the default branch. Repeat for each subject in the table.
 az ad app federated-credential create --id "$APP_ID" --parameters '{
@@ -142,7 +146,7 @@ done
 
 ### Step 5: Add API Permissions (optional)
 
-Only do this step and the next one when `devops.authentication.grant_graph_role_management` is `true`. It is `false` by default, and the pipelines need no Microsoft Graph permission to deploy Azure Local.
+Only do this step and the next one when `devops.authentication.grant_graph_role_management` is `true`. It is `false` by default, and the pipelines need no Microsoft Graph permission to deploy Azure Local. Adding the permission to the app registration needs only a role that can edit the app. Granting admin consent for it (Step 6) needs a **Privileged Role Administrator** or **Global Administrator**: the Application Administrator role cannot grant consent for Microsoft Graph application permissions.
 
 ```bash
 # Add Microsoft Graph — RoleManagement.ReadWrite.Directory (Application)
@@ -157,7 +161,7 @@ az ad app permission add \
 
 ### Step 6: Grant Admin Consent (optional)
 
-Grant admin consent via the **Azure Portal** or CLI:
+Sign in as a **Privileged Role Administrator** or **Global Administrator**, then grant admin consent via the **Azure Portal** or CLI:
 
 <Tabs>
 <TabItem value="portal" label="Portal">
@@ -289,17 +293,23 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 
 ## Troubleshooting
 
-**App already exists:**
-```
-An app registration with the name "azurelocal-cicd" already exists.
-```
-→ Delete the existing app registration first: `az ad app delete --id <APP_ID>`
+**A second app registration with the same name:**
+
+Microsoft Entra allows several app registrations with the same display name, so `az ad app create` does not fail when `azurelocal-cicd` exists. It creates a second one, and the `az ad app list --display-name` lookup in Step 1 then returns whichever is first. Before Step 1, run `az ad app list --display-name "azurelocal-cicd" --query "[].{appId:appId,id:id}"`. If one exists, use its `appId` and skip `az ad app create`. The toolkit script is idempotent and reuses an existing app.
 
 **Insufficient permissions:**
 ```
 Insufficient privileges to complete the operation.
 ```
-→ Ensure you have **Application Administrator** role in Entra ID and **Owner** on the target subscription(s)
+→ Ensure you have a role that can register applications in Entra ID and **Owner** (or **User Access Administrator**) on the target subscription(s). For the admin consent in Step 6 you need **Privileged Role Administrator** or **Global Administrator**.
+
+**Token exchange fails right after you create a federated credential:**
+```
+AADSTS70021: No matching federated identity record found for presented assertion.
+```
+→ Wait a few minutes for the credential to propagate, then retry. If it persists, compare the `subject` of the credential with the subject in the token character by character.
+
+**More than 20 credentials:** Entra allows 20 federated credentials per app. Use environment-based subjects instead of one credential per branch.
 
 **Feature registration pending:**
 ```
@@ -314,6 +324,9 @@ Feature "EncryptionAtHost" is in "Registering" state.
 - [Register an application with Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
 - [Assign Azure roles using Azure CLI](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-cli)
 - [Azure CLI — az ad app](https://learn.microsoft.com/en-us/cli/azure/ad/app)
+- [Workload identity federation: considerations and restrictions](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-considerations)
+- [Grant tenant-wide admin consent to an application](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/grant-admin-consent)
+- [Microsoft Entra built-in roles: Application Administrator](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference#application-administrator)
 
 ---
 
