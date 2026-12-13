@@ -55,13 +55,13 @@ Azure Local deployment runs as a **user or a service principal**; there is no ma
 | 1 | The signed-in deploying user or group | A person deploys from a workstation (Task 02, Section 1). |
 | 2 | A service principal with a **federated credential** (OpenID Connect) | A pipeline deploys. No secret exists. Scope the credential to one repository and one branch or environment. |
 | 3 | A service principal with a **certificate** kept in the platform Key Vault | The pipeline cannot use OIDC. Key Vault alone does not solve bootstrap: the machine that signs in still needs a safe way to get the private key. |
-| never | A service principal with a **client secret** | The script refuses it. |
+| never | A service principal with a **client secret** | `New-AzureLocalDeploymentServicePrincipal.ps1` refuses it: `-CredentialType Secret` is accepted only to be refused, and the script stops with exit code 2 before it reads anything. It never creates or stores a client secret. |
 
 Keep separate identities for the Arc registration (`azure.arc_registration_identity`) and for the Phase 06 post-deployment work, give each the narrowest scope, and never share an identity across environments. A user-assigned managed identity (below) is still useful for automation that runs on Azure compute, such as the management VM, but it is not the deployment identity.
 
 ### Route A: the deployment service principal (script)
 
-`New-AzureLocalDeploymentServicePrincipal.ps1` creates the app registration named in `azure.automation_identity.name` (set `type: service_principal`), its service principal and one credential, and never a secret. It is idempotent and supports `-WhatIf`.
+`New-AzureLocalDeploymentServicePrincipal.ps1` creates the app registration named in `azure.automation_identity.name` (set `type: service_principal`), its service principal and **one** credential, in this order of preference: a federated credential (`-CredentialType FederatedCredential`, the default choice), then a certificate (`-CredentialType Certificate`). A client secret is refused: `-CredentialType Secret` ends with exit code 2 and nothing is created. If `azure.automation_identity.client_secret` is set in the file, the script warns that it ignores the key, and creates and stores no secret; remove the key once the federated credential or certificate is in use. It is idempotent and supports `-WhatIf`: an app registration, service principal, federated credential or certificate that already exists is reported and left alone, and a federated credential of the same name with another issuer, subject or audience is reported as a difference and not changed.
 
 Before it writes, it reads (read only) and reports two things Azure RBAC does not cover: whether the signed-in caller can create app registrations (the tenant setting, or Application Developer, Application Administrator, Cloud Application Administrator or Global Administrator), and whether the Azure Local resource provider service principal exists in the tenant. An answer it cannot read is reported as Unknown, not assumed. `-PrecheckOnly` stops after that report.
 
@@ -83,9 +83,13 @@ Federated credential. Issuer, subject and audience must match, character for cha
     -FederatedIssuer <issuer> -FederatedSubject <subject> -FederatedAudience <audience> -FederatedCredentialName <name> -WhatIf
 ```
 
-Or keep them in `azure.automation_identity.federated_credential` (`name`, `issuer`, `subject`, `audience`).
+Or keep them in `azure.automation_identity.federated_credential` (`name`, `issuer`, `subject`, `audience`); a parameter overrides the file. The issuer must be an https URL, and the subject must not hold a wildcard or a space, because Entra matches it exactly: give the one repository and the one branch or environment.
 
 Certificate (fallback). `-CredentialType Certificate` creates a short-lived self-signed certificate in the vault named by `azure.automation_identity.certificate` (`key_vault`, `name`, `validity_months`) and registers only its public part on the app registration. The private key stays in the vault. Decide before you choose this route how the signing machine obtains it (for example an exportable PFX it may read once and import as non-exportable into its certificate store, with Key Vault Secrets User on the certificate), then record the thumbprint in `azure.automation_identity.certificate_thumbprint`.
+
+Exit codes: `0` the identity and its credential exist (created now, already there, or planned under `-WhatIf`), or the precheck ran; `1` an Azure call or a precondition failed (not signed in, wrong tenant, the caller cannot create app registrations, the vault was not found); `2` a value is missing or not usable, or a secret was asked for. The script does not sign in: run `Connect-AzAccount` to `azure.tenant_id` first.
+
+**Signing in later as this identity.** `Connect-AzureSession.ps1 -AsAutomationIdentity` signs in as a service principal with `azure.automation_identity.client_id` and, in this order, `azure.automation_identity.certificate_thumbprint` (a certificate in the CurrentUser or LocalMachine `My` store) or, only when there is no thumbprint, `azure.automation_identity.client_secret` (a secret reference read in memory). Creating the identity with a secret is refused here, so use the certificate. The `client_secret` reference exists in the file for a secret that already exists outside this script. The sign-in script ends with exit code 2 when the identity has neither.
 
 The script reports the client id and the principal's object id. Record them in `azure.automation_identity.client_id` and `azure.automation_identity.object_id`. Roles are assigned in [Task 02](./task-02-assign-rbac-roles.mdx), Section 3.
 

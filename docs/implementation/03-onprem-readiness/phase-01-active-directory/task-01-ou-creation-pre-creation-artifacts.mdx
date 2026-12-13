@@ -165,7 +165,7 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 | `identity.active_directory.domain_fqdn` | The domain |
 | `identity.active_directory.ou_path` | The dedicated OU |
 | `identity.active_directory.lcm_user.username`, `.password` | The LCM user. The password is a secret reference, read in memory only |
-| `identity.active_directory.create_parent_ous` | Schema 5.6.28. Whether `Set-ADConfiguration.ps1` creates the parent OUs of `ou_path` that are missing, from the domain down, before it calls `New-HciAdObjectsPreCreation`. Microsoft's cmdlet creates only the OU itself and stops when its parent does not exist. A parent that exists is never changed, and no group policy setting is made on a parent the script creates. Default `false`: a missing parent stops the script with exit code 1 and nothing is created |
+| `identity.active_directory.create_parent_ous` | Schema 5.6.28. Whether `Set-ADConfiguration.ps1` creates the parent OUs of `ou_path` that are missing, from the domain down, before it calls `New-HciAdObjectsPreCreation`. Microsoft's cmdlet creates only the OU itself and stops when its parent does not exist. A parent that exists is never changed. A parent the script creates gets Block Inheritance (`gPOptions` 1) and nothing else. Default `false`: a missing parent stops the script with exit code 1 and nothing is created |
 | `identity.active_directory.precreate_computer_objects` | Schema 5.6.23. Whether `Set-ADConfiguration.ps1` creates the computer objects of the machines (`nodes[].name`) and of the cluster (`cluster.name`) in the OU before the deployment. Microsoft Learn allows this instead of letting the deployment create them (Custom Active Directory configuration for your Azure Local instance; Prestage cluster computer objects). The cluster object is created disabled. Default `false`: the domain join of the OS configuration and the deployment create the objects |
 | `identity.active_directory.join_options.node_placement`, `.allow_ou_move` | Schema 5.6.40 and 5.5. Where the domain join puts the nodes' computer objects, and whether a machine already joined elsewhere is moved. See [Where the nodes' computer objects go](#where-the-nodes-computer-objects-go) |
 
@@ -188,18 +188,26 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 |---|---|
 | `scripts/deploy/03-onprem-readiness/phase-01-active-directory/task-01-ou-creation-pre-creation-artifacts/powershell/Set-ADConfiguration.ps1` | Prepares Active Directory for Azure Local from `infrastructure.yml`: the dedicated OU and the LCM deployment user, and, when the file asks, the computer objects of the machines and the cluster. Supports `-WhatIf`. |
 
-Parameters: `-InfrastructureFile` (mandatory), `-Credential` (the account that creates the objects; without it the account that runs the script is used), `-LogPath`. The script asks nothing. It is idempotent: when the OU and the user both exist, it sends nothing. When only one of the two exists, it stops and says so. It never deletes anything.
+Parameters: `-InfrastructureFile` (mandatory), `-Credential`, `-PreparationHost`, `-LogPath`.
+
+| Parameter | What it does |
+|---|---|
+| `-Credential` | Optional. The account that creates the objects. Microsoft's `New-HciAdObjectsPreCreation` takes no credential for the directory: it runs as the account of the session. Without `-Credential` the script calls it as the account that runs the script, which then needs the `AsHciADArtifactsPreCreationTool` module on the management host. With `-Credential` the script opens a PowerShell session as that account on `-PreparationHost` and runs the cmdlet there, so a management host that is not signed in as a domain administrator (for example under Run Command as SYSTEM) can still create the OU and the LCM user. The module must then be installed on the preparation host: the script checks first and stops with the install command when it is not. The LCM password goes to the session as a secure string and is never written or shown |
+| `-PreparationHost` | Optional. The computer (a domain controller) on which the session for `-Credential` is opened. Default: `identity.active_directory.domain_fqdn`, which a domain controller answers |
+| `-LogPath` | Optional. Also append the progress lines to this file. Keep it out of the repository |
+
+To check, and install, the modules the script needs, use [`Initialize-ManagementHost.ps1`](./management-host-requirements.mdx#check-and-prepare-the-host-with-initialize-managementhostps1). The script asks nothing. It is idempotent: when the OU and the user both exist, it sends nothing. When only one of the two exists, it stops and says so. It never deletes anything.
 
 **Parent OUs.** `New-HciAdObjectsPreCreation` creates the OU inside its parent and stops when the parent does not exist. Before it runs, the script reads every parent OU of `identity.active_directory.ou_path` from the domain down:
 
 | `create_parent_ous` | A parent OU is missing |
 |---|---|
 | `false` or not set (default) | The script stops with exit code 1, names the first missing parent and creates nothing. Also under `-WhatIf` |
-| `true` | The script creates the missing parents top-down with `New-ADOrganizationalUnit` (protected from accidental deletion), then runs Microsoft's cmdlet. Under `-WhatIf` it lists them as `WouldCreate` |
+| `true` | The script creates the missing parents top-down with `New-ADOrganizationalUnit` (protected from accidental deletion) and sets **Block Inheritance** (`gPOptions` = 1) on each, then runs Microsoft's cmdlet. Under `-WhatIf` it lists them as `WouldCreate` |
 
-The script sets no group policy option on a parent it creates. Learn recommends **Block Inheritance** on the parent OU too when many instances share it; set it yourself if your design needs it.
+Learn recommends **Block Inheritance** on the parent OU and on the instance OU when many instances share the parent. A parent the script creates gets Block Inheritance (`gPOptions` = 1), and Microsoft's cmdlet blocks inheritance on the instance OU itself. A parent OU that already exists is never changed: set Block Inheritance on it yourself if your design needs it. Nothing else is set on a parent the script creates.
 
-Requires: PowerShell 7; modules ActiveDirectory, AsHciADArtifactsPreCreationTool.
+Requires: PowerShell 7; module ActiveDirectory; module AsHciADArtifactsPreCreationTool (on the management host, or on the `-PreparationHost` when `-Credential` is used).
 
 #### Run
 
@@ -207,6 +215,9 @@ Requires: PowerShell 7; modules ActiveDirectory, AsHciADArtifactsPreCreationTool
 ./Set-ADConfiguration.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
 
 ./Set-ADConfiguration.ps1 -InfrastructureFile ./infrastructure.yml
+
+# From a host that is not signed in as a domain administrator: run the preparation as this account on a domain controller
+./Set-ADConfiguration.ps1 -InfrastructureFile ./infrastructure.yml -Credential (Get-Credential) -PreparationHost <domain controller>
 ```
 
 Exit codes: `0` the OU, the user (and the objects) are in place, already there or planned under `-WhatIf`; `1` a precondition or a call failed (module missing, domain not reachable, a half-made preparation, a missing parent OU with `create_parent_ous` not set, the secret could not be read); `2` a value in the file is missing or not usable.

@@ -156,7 +156,7 @@ All subsequent tasks depend on these values. Do not proceed to Task 03 until `in
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Get-HardwareInventory.ps1` | Reads the hardware of every node from its baseboard management controller (BMC) over the standard Redfish API and writes one inventory file. Supports `-WhatIf`. |
+| `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Get-HardwareInventory.ps1` | Reads the hardware of every node from its baseboard management controller (BMC) over the standard Redfish API and writes one file per machine and one merged inventory file. Supports `-WhatIf`. |
 | `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Invoke-HardwareDiscovery.ps1` | Phase 01, Task 02: hardware discovery of every node through the Redfish API of its BMC (read only). This version: Dell iDRAC. Writes one `<ServiceTag>.json` per node, `discovery-summary.json` (the suggested management port of each node and why) and `infrastructure.discovered.yml` (the `nodes:` fragment to review). With `-UpdateInfrastructure` it then runs the update script with `-Apply` and ends with its exit code. |
 | `scripts/deploy/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api/powershell/Update-InfrastructureYml-FromDiscovery.ps1` | Writes what discovery found into `infrastructure.yml`: a **preview** by default, the real edit only with `-Apply`. Reads the Dell discovery files and the `Get-HardwareInventory.ps1` inventory (any maker). |
 
@@ -167,7 +167,7 @@ Requires: PowerShell 7.
 #### Run
 
 ```powershell
-# Any maker, standard Redfish only: one inventory file. -WhatIf shows what it would read.
+# Any maker, standard Redfish only: one file per machine plus the merged file. -WhatIf shows what it would read and the files it would write.
 ./Get-HardwareInventory.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
 
 # Dell iDRAC: writes <ServiceTag>.json per node, discovery-summary.json and infrastructure.discovered.yml
@@ -260,9 +260,17 @@ The discovery files are **not** in the repository's config folder. If you look t
 
 ## Output Files
 
+`Get-HardwareInventory.ps1` writes two kinds of file in one run, all with the same UTC time stamp (`yyyyMMddTHHmmssZ`) and the same format (`hardware.inventory.format`: `json` by default, or `yaml`, which needs the `powershell-yaml` module and gives the extension `.yml`). The `<prefix>` is `hardware.inventory.file_name_prefix` (default `hardware-inventory`; 1 to 64 letters, digits, dot, underscore or hyphen, starting with a letter or digit).
+
+- **One file per machine**, `<prefix>-<ServiceTag>-<UTC time>`. It holds `kind` (`hardware-inventory-node`), `collectedAt`, `serviceTag` and `node` (the whole inventory of that machine). The service tag is `nodes[].serial_number` when the file sets it, else the SKU the BMC reports (on Dell, the service tag), else the serial number the BMC reports, else `nodes[].name`. Characters other than letters, digits, dot, underscore and hyphen are replaced by a hyphen. A BMC that could not be read has no machine file.
+- **The merged file**, `<prefix>-<UTC time>`, written after every node has been read. It holds `nodes` (the inventory of every node read), the symmetry checks across the nodes, the comparison of the plan in `infrastructure.yml` with what the BMCs reported, and `nodesByServiceTag`: an index with one entry per service tag, giving the node `name` and the `file` name of that machine's file.
+- A file name that is already taken gets `-2`, `-3` and so on before the extension; the script never overwrites a file.
+- Exit code `1` when at least one BMC could not be read: the other machine files and the merged file are still written. Exit code `2` when a value in the file is not usable; nothing is sent to any BMC.
+
 | File | Written by | Location |
 |------|-------------|---------|
-| `<prefix>-<UTC time>.json` (or `.yml`): the inventory of every node | `Get-HardwareInventory.ps1` | `hardware.inventory.output_directory` (default `hardware-inventory`) |
+| `<prefix>-<ServiceTag>-<UTC time>.json` (or `.yml`): one file per machine, with that machine's inventory | `Get-HardwareInventory.ps1` | `hardware.inventory.output_directory` (default `hardware-inventory`) |
+| `<prefix>-<UTC time>.json` (or `.yml`): the merged file of the whole run | `Get-HardwareInventory.ps1` | The same folder |
 | `<service-tag>.json` per node, `discovery-summary.json`, `infrastructure.discovered.yml` (the proposal for `nodes[]`) | `Invoke-HardwareDiscovery.ps1` | `-OutputPath` (default: `hardware.discovery.output_directory`, else the `discovery` folder inside `provisioning.simplified.evidence_path`, else `.\discovery`) |
 | `infrastructure.yml.bak.<time>` (the backup before an edit) | `Update-InfrastructureYml-FromDiscovery.ps1 -Apply` | Next to `infrastructure.yml` |
 | `discovery-report.json`, `summary.md`, a folder per step | `Invoke-AzlDiscoveryRun.ps1` (the pipeline) | `-OutputDirectory` |

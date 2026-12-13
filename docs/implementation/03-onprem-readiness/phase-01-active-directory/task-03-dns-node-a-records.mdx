@@ -8,8 +8,8 @@ scope: DNS configuration for cluster nodes
 purpose: Pre-create A records for Azure Local nodes
 author: Azure Local Cloud
 created: 2026-01-31
-updated: 2026-11-08
-version: "1.2.0"
+updated: 2026-12-12
+version: "1.4.0"
 tags:
   - azure-local
   - dns
@@ -82,10 +82,12 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 |---|---|
 | DNS zone (the Active Directory domain) | `identity.active_directory.domain_fqdn` |
 | Node name (the host name of each A record) | `nodes[].name` |
-| Node management address | `nodes[].management.ip_address` |
+| Node management address | `nodes[].management.ip_address` (or the `ip_address` of the node port with the role `management`) |
+| Cluster record address (the CNO record) | `networking.management.infrastructure_pool.start` |
+| Secure dynamic updates (optional; decides whether the CNO record is created) | `identity.active_directory.dns_secure_dynamic_updates` |
 | Cluster name (the CNO record, needed only when dynamic updates are off) | `cluster.name` |
 
-The cluster and Cluster-Aware Updating addresses are not node keys. Take them from your IP plan.
+The Cluster-Aware Updating client access point (VCO) name and address have no key in the file, because the name is chosen when Cluster-Aware Updating is set up. Take them from your IP plan and pass them as `-ClientAccessPointName` and `-ClientAccessPointAddress`.
 
 ## Find the zone's primary server
 
@@ -120,9 +122,40 @@ Pre-create forward lookup A records for each Azure Local node hostname. Create t
 
 ### PowerShell
 
-> **No script creates the records.** The task folder holds only a `.gitkeep` file that keeps the folder in the repository; the placeholder script it held earlier is removed. Create the records with the DNS Manager steps in the other tab, or with your own DNS process. If you create them with PowerShell, use `Add-DnsServerResourceRecordA -ComputerName <primary server>` against the zone's primary server (see [Find the zone's primary server](#find-the-zones-primary-server)).
+`New-DnsNodeRecords.ps1` (in the task folder of the toolkit) creates the Host (A) records of the nodes, and of the cluster name (CNO) when the DNS servers have no secure dynamic updates. It reads only `infrastructure.yml`, asks nothing and signs in nowhere: it uses the account that runs it, or `-Credential`. It needs PowerShell 7, the DnsServer module (Remote Server Administration Tools) and the right to create records in the zone.
 
-The earlier `Set-DnsForwarding.ps1` is removed. It made conditional forwarders to 168.63.129.16, an address an on-premises DNS server cannot reach. Learn names host records for the machines, the cluster and its client access point instead.
+```powershell
+# Plan first: shows the records and the server, creates nothing
+./New-DnsNodeRecords.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+
+# Create
+./New-DnsNodeRecords.ps1 -InfrastructureFile ./infrastructure.yml
+
+# With the Cluster-Aware Updating client access point (VCO)
+./New-DnsNodeRecords.ps1 -InfrastructureFile ./infrastructure.yml -ClientAccessPointName <name> -ClientAccessPointAddress <IPv4 address>
+```
+
+| Parameter | What it does |
+|---|---|
+| `-InfrastructureFile` (required) | The master `infrastructure.yml` (schema 5). Only the keys listed below are read. |
+| `-Credential` | Optional. The account that creates the records (a CIM session to the primary server). Without it the account that runs the script is used. |
+| `-DnsServer` | Optional. The server that holds the primary copy of the zone, for when the SOA record cannot be read. |
+| `-ClientAccessPointName`, `-ClientAccessPointAddress` | Optional. The VCO record. Give both or neither; the script stops with exit code 2 if only one is given. The name is chosen when Cluster-Aware Updating is set up, so the file has no key for it. |
+| `-Force` | Create the cluster record even when the DNS servers support secure dynamic updates. |
+| `-LogPath` | Optional. Also append the progress lines to this file. Keep it out of the repository. |
+| `-WhatIf` | Changes nothing; each record is reported as `WouldCreate`. |
+
+What the script does:
+
+- It asks the DNS servers of `networking.management.dns_servers` for the SOA record of `identity.active_directory.domain_fqdn` and creates the records on the primary server of the zone. A domain controller that holds no copy of the zone fails, so the script checks that the primary server holds the zone. When the SOA cannot be read, give the server with `-DnsServer`.
+- Node records: one per `nodes[].name`, pointing at the management address of the node (the `ip_address` of the port with the role `management`, else `nodes[].management.ip_address`).
+- Cluster record (CNO): `cluster.name` pointing at `networking.management.infrastructure_pool.start`. It is created only when secure dynamic updates are off (`identity.active_directory.dns_secure_dynamic_updates` is `false`, or not set and a DNS server is not a domain controller), or with `-Force`. With secure dynamic updates the script creates only the node records and says so.
+- Client access point record (VCO): created only when both `-ClientAccessPointName` and `-ClientAccessPointAddress` are given.
+- Idempotent. A record that exists with the same address is reported as `AlreadyExists`. A record that exists with another address is reported as `Failed` and left alone: the script never changes or deletes a record. PTR records are not created.
+- With `scenario.identity` set to `local_identity` the instance has no Active Directory zone: the script does nothing and exits 0.
+- Exit codes: 0 the records exist (created now, already there, or planned under `-WhatIf`) or none are needed; 1 the DNS server could not be reached, the module is missing, or a record could not be created or differs; 2 a value in the file is missing or not usable.
+
+Keys read: `scenario.identity`, `identity.active_directory.domain_fqdn`, `.domain_controllers` and `.dns_secure_dynamic_updates`, `networking.management.dns_servers`, `networking.management.infrastructure_pool.start`, `nodes[].name`, `nodes[].network_adapters[].roles` and `.ip_address`, `nodes[].management.ip_address`, `cluster.name`.
 
 The [pre-cluster verification](../../../automation/03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate) (`Invoke-AzureLocalPreClusterVerification.ps1`) checks the records before the deployment:
 
@@ -155,7 +188,7 @@ Every row must show `Match` as `True`.
 
 ## Non-dynamic DNS: CNO and VCO records
 
-Required only if your DNS server does not support secure dynamic updates (Learn 2611). Create a Host A record for the cluster CNO and one for the cluster VCO in addition to the node records. The names and IP addresses come from your deployment plan; the values below are placeholders.
+Required only if your DNS server does not support secure dynamic updates (Learn 2611). `New-DnsNodeRecords.ps1` creates the CNO record in that case and the VCO record when you give `-ClientAccessPointName` and `-ClientAccessPointAddress`. To create them by hand instead, create a Host A record for the cluster CNO and one for the cluster VCO in addition to the node records. The names and IP addresses come from your deployment plan; the values below are placeholders.
 
 ```powershell
 #Requires -Version 7.0
@@ -256,6 +289,7 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 | 1.1 | 2026-03-03 | Azure Local Cloud | Standardized runbook format |
 | 1.2.0 | 2026-11-08 | Azure Local Cloud | Aligned to Microsoft Learn 2610: CNO and VCO records required when DNS lacks secure dynamic updates, disjoint namespace steps |
 | 1.3.0 | 2026-11-23 | Azure Local Cloud | Azure Local 2611: CNO IP-mapping and cluster DNS posture validation now report warnings |
+| 1.4.0 | 2026-12-12 | Azure Local Cloud | New-DnsNodeRecords.ps1 documented: node, CNO and optional VCO records |
 
 ---
 

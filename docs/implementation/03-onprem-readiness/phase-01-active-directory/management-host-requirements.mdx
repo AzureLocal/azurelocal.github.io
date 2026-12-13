@@ -1,4 +1,4 @@
----
+﻿---
 title: "Management Host Requirements for the Active Directory Tasks"
 sidebar_label: "Management Host Requirements"
 sidebar_position: 0.5
@@ -36,7 +36,7 @@ status: "Active"
 
 ## Overview
 
-The Phase 01 tasks say to run the script "from a management host that can reach a domain controller". This page says what that means. The scripts (`Set-ADConfiguration.ps1`, `New-ADSecurityGroups.ps1`, `New-ADAccounts.ps1`, `Set-ADGroupMemberships.ps1`) run on one machine and talk to a domain controller. They do not run on the Azure Local nodes. Check the host once, before Task 01.
+The Phase 01 tasks say to run the script "from a management host that can reach a domain controller". This page says what that means. The scripts (`Set-ADConfiguration.ps1`, `New-ADSecurityGroups.ps1`, `New-DnsNodeRecords.ps1`, `New-ADAccounts.ps1`, `Set-ADGroupMemberships.ps1`) run on one machine and talk to a domain controller. They do not run on the Azure Local nodes. Check the host once, before Task 01.
 
 This page applies to the Active Directory identity scenario (`scenario.identity` is `active_directory`). With local identity there is no Active Directory and the scripts do nothing.
 
@@ -80,6 +80,37 @@ All four must return `True`, and the domain name must resolve to the domain cont
 | Access to the PowerShell Gallery | Only to install the module the first time. On a host with no internet, copy the module from a host that has it | `Find-Module AsHciADArtifactsPreCreationTool` |
 | `infrastructure.yml` | The scripts read every value from it and carry none of their own | `Test-Path ./infrastructure.yml` |
 
+### Check and prepare the host with Initialize-ManagementHost.ps1
+
+`scripts/common/utilities/tools/Initialize-ManagementHost.ps1` checks every item of the Part 3 management host and reports one row each (`Ok`, `Missing`, `TooOld`, `Installed`, `WouldInstall`, `Failed`). Without `-Install` it changes nothing.
+
+| Checked | How |
+|---|---|
+| PowerShell 7.0 or later | Reported (a Windows PowerShell 5.1 host cannot start the script) |
+| `Az.Accounts`, `Az.KeyVault`, `Az.Resources`, `powershell-yaml`, `AsHciADArtifactsPreCreationTool` | Gallery modules. With `-Install` the missing or too old ones are installed with `Install-Module` and nothing else is installed |
+| `ActiveDirectory`, `DnsServer` | Remote Server Administration Tools modules. They are Windows features, not gallery modules: the script checks them, names the command that installs them (`Install-WindowsFeature RSAT-AD-PowerShell`, `Install-WindowsFeature RSAT-DNS-Server`, or the RSAT capability on Windows 11) and never installs them |
+| The toolkit | That the infrastructure reader (`scripts/common/infrastructure/AzlInfrastructure.psm1`) loads |
+
+| Parameter | What it does |
+|---|---|
+| `-InfrastructureFile` | Optional. The minimum version of a gallery module is read from `devops.pipelines.tool_versions.powershell_yaml` and `.az_keyvault`. Without it any installed version passes. An older module is reported `TooOld` and, with `-Install`, replaced |
+| `-Install` | Install the missing or too old gallery modules. Without it the script only checks |
+| `-Scope` | `CurrentUser` (default) or `AllUsers` (needs an elevated session). Under Run Command as SYSTEM use `AllUsers`, because `CurrentUser` is the profile of SYSTEM |
+| `-Repository` | The PowerShell repository `-Install` reads from. Default `PSGallery` |
+| `-WhatIf` | With `-Install`, shows what would be installed and installs nothing |
+| `-LogPath` | Optional. Also append the progress lines to this file. Keep it out of the repository |
+
+```powershell
+# Check only
+./Initialize-ManagementHost.ps1
+
+# Plan, then install
+./Initialize-ManagementHost.ps1 -InfrastructureFile ./infrastructure.yml -Install -WhatIf
+./Initialize-ManagementHost.ps1 -InfrastructureFile ./infrastructure.yml -Install
+```
+
+The script asks nothing and signs in nowhere. Exit codes: `0` every item is in place (or planned under `-WhatIf` with `-Install`); `1` an item is missing or too old (check mode) or an install failed; `2` the file cannot be read or a version in it is not usable.
+
 ---
 
 ## Permissions of the account that runs the scripts
@@ -88,9 +119,9 @@ The scripts sign in nowhere and ask nothing. They use the account that runs them
 
 | Task | The account needs |
 |------|-------------------|
-| Task 01 | The right to create an organizational unit and a user in the domain (Learn: "You need permissions to create an OU"). The account must be able to create the parent OUs too when `identity.active_directory.create_parent_ous` is `true` |
+| Task 01 | The right to create an organizational unit and a user in the domain (Learn: "You need permissions to create an OU"). With `-Credential` the script runs Microsoft's cmdlet as that account in a session on `-PreparationHost` (a domain controller), so the management host itself need not be signed in as a domain administrator. The account must be able to create the parent OUs too when `identity.active_directory.create_parent_ous` is `true` |
 | Tasks 02, 04 and 05 | The right to create groups and user accounts in the OUs named in the file, and to change group membership |
-| Task 03 | The right to create records on a DNS server that holds a writable copy of the zone |
+| Task 03 | The right to create records on the primary DNS server of the zone (`New-DnsNodeRecords.ps1` finds it from the SOA record; `-Credential` opens a CIM session to it) and the `DnsServer` module |
 
 Passwords are read through the secret resolver from the Key Vault references in `infrastructure.yml`, in memory only. The host needs Azure sign-in and read access to those secrets only when a task uses such a reference (for example the LCM user password in Task 01). See the [Azure management host requirements](../../02-azure-foundation/management-host-requirements.mdx).
 

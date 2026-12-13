@@ -1,4 +1,4 @@
----
+﻿---
 title: "Task 04: Network Validation & Environment Checker"
 sidebar_label: "Task 04: Network Validation"
 sidebar_position: 4
@@ -67,6 +67,13 @@ Perform comprehensive validation of network connectivity and run Microsoft's off
 ## Values from infrastructure.yml
 
 The values for this task come from `infrastructure.yml` (schema 5). Every key, with its type, default and example, is in the [variables reference](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/config/variables/docs/VARIABLES.md).
+
+| Value | Key |
+|---|---|
+| Node name (labels the result rows) | `nodes[].name` |
+| BMC address that is tested | `nodes[].bmc.ip_address` |
+| Azure region (selects the regional endpoints) | `azure.location` |
+| Cloud (only `public` has a documented endpoint list; default `public`) | `scenario.cloud` |
 
 ---
 
@@ -167,6 +174,8 @@ show interface status
 ---
 
 ## iDRAC Accessibility Test
+
+`Test-NetworkValidation.ps1` (Orchestrated Script tab) runs this test, and the endpoint tests, from `infrastructure.yml`. The inline version below is the manual one.
 
 Validate access to all server iDRAC interfaces:
 
@@ -405,15 +414,51 @@ See procedure steps above for manual execution guidance.
 
 ### PowerShell
 
-> **No script in this task folder.** The folder holds only a `.gitkeep` file that keeps the folder in the repository. The placeholder script it held earlier is removed. The earlier `Test-NetworkReadiness.ps1` is removed. The pre-cluster verification does the network checks.
+> **When to use**: Run `Test-NetworkValidation.ps1` from a host on the management network the nodes will use. It replaces the inline iDRAC test above and the endpoint tests. It is read only, and the pre-cluster verification below is the later, wider check.
 
 #### Script
 
 | Script | What it does |
 |---|---|
+| `scripts/deploy/03-onprem-readiness/phase-03-network-infrastructure/task-04-network-validation/powershell/Test-NetworkValidation.ps1` | Tests from this host that the BMC of every node and the outbound Azure endpoints answer. Every address and name comes from `infrastructure.yml`. Supports `-WhatIf` (lists the tests, contacts nothing). |
 | `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1` | The [pre-cluster verification](../../../automation/03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate). Read only. Checks `NW-001` to `NW-015` cover the network: intents against adapters, RDMA, link speed, the management network, outbound endpoints, proxy, unused adapters, jumbo frames, physical ports, bare storage adapters and the VLAN plan of the file. |
 
+#### Test-NetworkValidation.ps1
+
+Tests, in order:
+
+| Group | Test | Result |
+|---|---|---|
+| BMC (every `nodes[].bmc.ip_address`) | TCP 443 | `Failed` when closed |
+| | TCP 22 | `Warning` when closed: SSH is not needed by the toolkit |
+| | Unauthenticated GET of `/redfish/v1`, the Redfish service root | Any HTTP answer, including 401, passes: it shows the BMC web service is reachable. No login is used and nothing else is sent to the BMC. Not tested, and `Failed`, when port 443 does not answer |
+| Azure (every endpoint of the documented list for `azure.location`) | DNS: the name resolves | `Failed` for a Required endpoint, `Warning` for an Optional one |
+| | TCP: the endpoint port answers | Same as DNS. Not tested when the name does not resolve |
+| Additional (every `-AdditionalEndpoint`) | DNS and TCP | Tested like the Azure endpoints; a failure is `Failed` |
+
+A node with no `bmc.ip_address` is skipped, with a line saying so. Only the Azure public cloud has a documented endpoint list: with `scenario.cloud` other than `public` no Azure endpoint is tested, and the script says so; give your cloud's endpoints with `-AdditionalEndpoint`. The Microsoft Environment Checker is not run by this script.
+
+| Parameter | What it does |
+|---|---|
+| `-InfrastructureFile` (required) | The master `infrastructure.yml` (schema 5). Keys read: `nodes[].name`, `nodes[].bmc.ip_address`, `azure.location`, `scenario.cloud` |
+| `-AdditionalEndpoint` | Optional. More endpoints to test, `host` or `host:port` (port 443 when left out), for example the endpoints your hardware vendor lists |
+| `-TimeoutSeconds` | Optional. How long the Redfish request waits, 5 to 120. Default 10 |
+| `-LogPath` | Optional. Also append the progress lines to this file. Keep it out of the repository |
+| `-WhatIf` | Lists the tests as `WouldTest` and contacts nothing |
+
+The tests run from the machine that runs the script. Where the site has no such host before the OS is installed, use Beacon on the node, the tool built for this check.
+
+Exit codes: `0` no test failed (warnings do not fail the run); `1` at least one test failed; `2` a value in the file is missing or not usable.
+
 #### Run
+
+```powershell
+./Test-NetworkValidation.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+
+./Test-NetworkValidation.ps1 -InfrastructureFile ./infrastructure.yml -AdditionalEndpoint <host>, <host:port>
+```
+
+The pre-cluster verification is the wider check:
 
 ```powershell
 ./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -Mode Verify -Category network
@@ -448,6 +493,7 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 | 1.0 | 2026-01-31 | Azure Local Cloud CI/CD Engineering | Initial document |
 | 1.1 | 2026-03-03 | Azure Local Cloud CI/CD Engineering | Standardized runbook format |
 | 1.2 | 2026-11-23 | Azure Local Cloud CI/CD Engineering | Azure Local 2611: inconsistent link speeds across nodes are a critical validation error |
+| 1.3 | 2026-12-12 | Azure Local Cloud CI/CD Engineering | Test-NetworkValidation.ps1 documented: BMC TCP 443 and 22, Redfish service root, Azure endpoint DNS and TCP, -AdditionalEndpoint |
 
 ---
 
