@@ -166,55 +166,9 @@ show interface status
 
 ---
 
-## iDRAC Accessibility Test
+## BMC and Endpoint Accessibility Test
 
-Validate access to all server iDRAC interfaces:
-
-```powershell
-# iDRAC Accessibility Test
-# Update IP addresses to match your deployment
-
-$iDRACAddresses = @(
- "192.168.100.11", # Node 1 iDRAC
- "192.168.100.12", # Node 2 iDRAC
- "192.168.100.13", # Node 3 iDRAC (if applicable)
- "192.168.100.14" # Node 4 iDRAC (if applicable)
-)
-
-Write-Host "`n=== iDRAC Accessibility Test ===" -ForegroundColor Cyan
-
-foreach ($ip in $iDRACAddresses) {
- Write-Host "`nTesting iDRAC: $ip" -ForegroundColor White
- 
- # HTTPS test (port 443)
- $httpsTest = Test-NetConnection -ComputerName $ip -Port 443 -WarningAction SilentlyContinue
- if ($httpsTest.TcpTestSucceeded) {
- Write-Host " [PASS] HTTPS (443)" -ForegroundColor Green
- }
- else {
- Write-Host " [FAIL] HTTPS (443)" -ForegroundColor Red
- }
- 
- # SSH test (port 22)
- $sshTest = Test-NetConnection -ComputerName $ip -Port 22 -WarningAction SilentlyContinue
- if ($sshTest.TcpTestSucceeded) {
- Write-Host " [PASS] SSH (22)" -ForegroundColor Green
- }
- else {
- Write-Host " [FAIL] SSH (22)" -ForegroundColor Red
- }
- 
- # Redfish API test (port 443)
- try {
- $redfishUrl = "https://$ip/redfish/v1"
- $response = Invoke-WebRequest -Uri $redfishUrl -Method Get -SkipCertificateCheck -TimeoutSec 10 -UseBasicParsing -ErrorAction Stop
- Write-Host " [PASS] Redfish API accessible" -ForegroundColor Green
- }
- catch {
- Write-Host " [WARN] Redfish API test failed (may require auth)" -ForegroundColor Yellow
- }
-}
-```
+Run `Test-NetworkValidation.ps1` from a host on the management network the nodes will use. It reads every address and name from `infrastructure.yml` (`nodes[].bmc.ip_address`, `azure.location`), so there are no sample addresses to edit. It is read only. For each BMC it tests TCP 443 (fails when closed), TCP 22 (a warning when closed: the toolkit does not need SSH) and an unauthenticated `GET /redfish/v1` (any HTTP answer, including 401, shows the BMC web service is reachable; no login is sent). For each outbound endpoint of the documented list for `azure.location` it tests that the name resolves and the port answers; add the endpoints your hardware vendor lists with `-AdditionalEndpoint`. See the Orchestrated Script tab below.
 
 ---
 
@@ -405,15 +359,24 @@ See procedure steps above for manual execution guidance.
 
 ### PowerShell
 
-> **No script in this task folder.** The folder holds only a `.gitkeep` file that keeps the folder in the repository. The placeholder script it held earlier is removed. The earlier `Test-NetworkReadiness.ps1` is removed. The pre-cluster verification does the network checks.
+> **When to use**: Run it from a management host on the management network the nodes will use. Where the site has no such host before the OS is installed, use [Beacon](https://azurelocal.cloud/azurelocal-beacon/) on the node instead (see the Environment Checker section).
 
 #### Script
 
 | Script | What it does |
 |---|---|
+| `scripts/deploy/03-onprem-readiness/phase-03-network-infrastructure/task-04-network-validation/powershell/Test-NetworkValidation.ps1` | Tests that the BMC of every node and the outbound endpoints answer, with every address and name read from `infrastructure.yml`. Read only. Supports `-WhatIf` (lists the tests and contacts nothing). Exit codes: `0` no test failed (warnings do not fail the run), `1` at least one test failed, `2` a value in the file is missing. |
 | `scripts/deploy/04-cluster-deployment/phase-05-cluster-deployment/Invoke-AzureLocalPreClusterVerification.ps1` | The [pre-cluster verification](../../../automation/03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate). Read only. Checks `NW-001` to `NW-015` cover the network: intents against adapters, RDMA, link speed, the management network, outbound endpoints, proxy, unused adapters, jumbo frames, physical ports, bare storage adapters and the VLAN plan of the file. |
 
 #### Run
+
+```powershell
+./Test-NetworkValidation.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+
+./Test-NetworkValidation.ps1 -InfrastructureFile ./infrastructure.yml
+```
+
+The Microsoft Environment Checker is not part of this script. The network checks of the [pre-cluster verification](../../../automation/03-automation-guides/arm-validate-deploy.mdx#pre-cluster-verification-gate) (`NW-001` to `NW-015`) run again before the deployment:
 
 ```powershell
 ./Invoke-AzureLocalPreClusterVerification.ps1 -InfrastructureFile ./infrastructure.yml -Mode Verify -Category network
