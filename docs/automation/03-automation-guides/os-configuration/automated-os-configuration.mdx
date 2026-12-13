@@ -53,7 +53,7 @@ Select the diagram to open it full screen and zoom. The full walk-through of eve
 
 | Requirement | Detail |
 |-------------|--------|
-| The OS is installed | By azurelocal-ztp (ended at the Handoff) or by hand. See [Which method did I use?](./which-method-then-os-configuration.mdx#which-method-did-i-use). On a machine installed from an ISO the run checks the OS build: Azure Local 2611 needs OS build 26100 or later (`12.2611.1004.9` runs `26100.33822`); the 23H2 build 25398 is no longer a valid node OS |
+| The OS is installed | By azurelocal-ztp (ended at the Handoff) or by hand. See [Which method did I use?](./which-method-then-os-configuration.mdx#which-method-did-i-use). On a machine installed from an ISO the run checks the OS build: Azure Local 2611 needs OS build 26100 or later (the 2611 builds run `26100.33822` and later; `12.2611.1004.12` runs `26100.34029`); the 23H2 build 25398 is no longer a valid node OS |
 | A filled-in master file | `infrastructure.yml`, schema 5, kept **outside** any repository clone if it holds environment data. Keys below |
 | The ZTP handoff (ZTP route) | `<run>.ztp-handoff.json`, schema 2 (`-HandoffPath`). Optional: without it the Arc machines are found by name in `azure.resource_group`. Its `networkAdapters` name the ports by MAC for the ARM run |
 | The SBE package (a requirement) | Your hardware vendor's Solution Builder Extension package for your model and the Azure Local version you deploy, downloaded before you start and available on a share the automation can read (`hardware.sbe.source_path`). It is checked before the cluster is created; see [the pre-cluster checks](#the-sbe-package-and-the-pre-cluster-checks). To install it during the build (and get the OEM drivers), also choose a delivery route: [the SBE delivery route](#the-sbe-delivery-route) |
@@ -110,7 +110,7 @@ A person reads the plan. When you run by hand, this is you. In a [pipeline](#fro
 
 Apply changes only the items marked **Change**, in step order, restarts a node once when an action asks for it, delivers the SBE package last, reads the node again and repeats until it matches (at most three passes). Then a **verification pass** reads every node once more.
 
-To limit a run, add `-Node <name>[,<name>]`. To keep nodes from restarting, add `-NoRestart`: the report then says which nodes need one.
+To limit a run, add `-Node <name>[,<name>]`. `Invoke-AzureLocalOsConfiguration.ps1` has no `-NoRestart` switch: it restarts a node once when an action asks for it. To keep a node from restarting, run `Set-AzureLocalNodeConfiguration.ps1` (the step-by-step script) with `-NoRestart` instead; the result then says which nodes still need a restart.
 
 ### Step 4: Verify
 
@@ -185,7 +185,7 @@ All keys are in the master `infrastructure.yml`. See the [variables reference](h
 
 The package is a requirement. Download your hardware vendor's Solution Builder Extension package for your model and the Azure Local version you deploy, before you start. You need it to update the cluster, and the automation reads it from a share (`hardware.sbe.source_path`) and checks it before the cluster is created. The build copies it to the nodes for you (the side-load); it is not off by default. The route is the variable `hardware.sbe.delivery`: `winrm_copy` (the default) or `node_pull`. The OS configuration SBE step checks each node first and copies only the files that are missing or wrong. The same share is used for the first update later (`Add-SolutionUpdate`, then `Start-SolutionUpdate`).
 
-The pre-cluster verification gate runs six checks on the package. All of them block the cluster creation when they fail:
+The pre-cluster verification gate runs seven checks on the package (SB-001 to SB-007). All of them block the cluster creation when they fail:
 
 | Check | What it verifies |
 |-------|------------------|
@@ -194,7 +194,7 @@ The pre-cluster verification gate runs six checks on the package. All of them bl
 | SB-003 | The three files are present: `SBE_Discovery_<Vendor>.xml`, `SBE_<Vendor>_<Family>_<Version>.xml` and the payload zip |
 | SB-004 | The hashes show the files are unmodified |
 | SB-005 | The hardware model of every node is listed in the package's own supported models. A 17G Intel package fails on AX-760 nodes; the right one is `16G-45n0c-Intel` 5.0.2609.1611 |
-| SB-006 | The version is validated for the target solution version (the package's discovery manifest lists the target solution version, for example `12.2611.1004.9`) |
+| SB-006 | The version is validated for the target solution version (the package's discovery manifest lists the target solution version, for example `12.2611.1004.12`) |
 | SB-007 | When the package is required, `C:\SBE` on every node holds the complete package and the payload matches the OEM hash. A node with a missing, empty or partial folder fails, per node. [Phase 03 Task 16](../../../implementation/04-cluster-deployment/phase-03-os-configuration/task-16-phase03-verification.mdx) runs it |
 
 Vendors differ in how the package is delivered (some download it for the cluster, some have no SBE). Check your vendor's page; the summary is in [the SBE package prerequisite](../../../implementation/04-prerequisites-and-assumptions.mdx#sbe-package).
@@ -264,7 +264,7 @@ The runner holds **resource-group-scope roles only**, never a subscription role.
 | From | To | Port | Used for |
 |------|----|------|----------|
 | Operator host or runner | Azure (`management.azure.com`, `login.microsoftonline.com`, `*.vault.azure.net`) | TCP 443 | Every step: sign-in, Arc Run Command, Key Vault |
-| Operator host or runner | `aka.ms` | TCP 443 | The OEM's SBE manifest (skip with `-OfflineManifest`) |
+| Operator host or runner | `aka.ms` | TCP 443 | The OEM's SBE manifest (skip with `-OfflineManifest` of `Set-AzureLocalNodeConfiguration.ps1`) |
 | The nodes | Azure | TCP 443 and 80, no HTTPS inspection | The Connected Machine agent must stay `Connected` (version 1.33 or later) for Arc Run Command |
 | Operator host or runner | The nodes' management subnet | WinRM TCP 5985 or 5986 | The default WinRM transport (every route) and `winrm_copy`. 5986 only exists after the RemoteManagement step created it, or a thumbprint certificate on the node let the bootstrap create it ([who creates it](./how-the-run-works.mdx#when-https-tcp-5986-exists-and-who-creates-it)) |
 | Operator host (Windows) | The nodes | TCP 445 | Only the `smb` route of the one-time bootstrap |
