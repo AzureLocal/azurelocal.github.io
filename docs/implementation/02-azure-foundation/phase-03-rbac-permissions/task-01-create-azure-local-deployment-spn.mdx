@@ -44,7 +44,7 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-This task creates the identity that deploys and automates (`azure.automation_identity`). The [deployment identity model](../deployment-identity-model.mdx) is the single reference for which identity does which phase and which roles it needs; this task only creates it. Read "Which identity deploys Azure Local" first, then follow one route: Route A creates a service principal (federated credential first, certificate second, never a client secret) for a pipeline or an unattended run; Route B creates a user-assigned managed identity for Azure-side automation that is not the deployment identity (see the warning under Route B). Neither route has a client secret, so there is nothing to rotate or store in Key Vault. If a person deploys from a workstation, skip this task and go to [Task 02](./task-02-assign-rbac-roles.mdx), Section 1.
+This task creates the identity that deploys and automates (`azure.automation_identity`). The [deployment identity model](../deployment-identity-model.mdx) is the single reference for which identity does which phase and which roles it needs; this task only creates it. Read "Which identity deploys Azure Local" first, then follow one route: Route A creates a service principal (federated credential first, certificate second, never a client secret) for an unattended run; Route B creates a user-assigned managed identity for Azure-side automation that is not the deployment identity (see the warning under Route B). Neither route has a client secret, so there is nothing to rotate or store in Key Vault. If a person deploys from a workstation, skip this task and go to [Task 02](./task-02-assign-rbac-roles.mdx), Section 1.
 
 ## Which identity deploys Azure Local
 
@@ -53,8 +53,8 @@ Azure Local deployment runs as a **user or a service principal**; there is no ma
 | Order | Identity | Use it when |
 |---|---|---|
 | 1 | The signed-in deploying user or group | A person deploys from a workstation (Task 02, Section 1). |
-| 2 | A service principal with a **federated credential** (OpenID Connect) | A pipeline deploys. No secret exists. Scope the credential to one repository and one branch or environment. |
-| 3 | A service principal with a **certificate** kept in the platform Key Vault | The pipeline cannot use OIDC. Key Vault alone does not solve bootstrap: the machine that signs in still needs a safe way to get the private key. |
+| 2 | A service principal with a **federated credential** (OpenID Connect) | An unattended run deploys. No secret exists. Scope the credential to one subject. |
+| 3 | A service principal with a **certificate** kept in the platform Key Vault | The unattended run cannot use OIDC. Key Vault alone does not solve bootstrap: the machine that signs in still needs a safe way to get the private key. |
 | never | A service principal with a **client secret** | `New-AzureLocalDeploymentServicePrincipal.ps1` refuses it: `-CredentialType Secret` is accepted only to be refused, and the script stops with exit code 2 before it reads anything. It never creates or stores a client secret. |
 
 Keep separate identities for the Arc registration (`azure.arc_registration_identity`) and for the Phase 06 post-deployment work, give each the narrowest scope, and never share an identity across environments. A managed identity is not supported as the deployment identity, for Arc registration, the ARM deployment, post-deployment work or updates (see [why not a managed identity](../deployment-identity-model.mdx#why-not-a-managed-identity)). Route B (below) is only for Azure-side automation that is not the deployment identity.
@@ -72,13 +72,7 @@ Connect-AzAccount -Tenant <tenant-id>
 ./scripts/deploy/02-azure-foundation/phase-03-rbac-permissions/task-01-create-azure-local-deployment-spn/powershell/New-AzureLocalDeploymentServicePrincipal.ps1 -InfrastructureFile ./infrastructure.yml -PrecheckOnly
 ```
 
-Federated credential. Issuer, subject and audience must match, character for character, what the pipeline's token carries. The subject of a GitHub branch and of a GitHub environment differ, and one credential matches one subject.
-
-| Platform | Issuer | Subject | Audience |
-|---|---|---|---|
-| GitHub Actions, branch | `https://token.actions.githubusercontent.com` | `repo:<owner>/<repo>:ref:refs/heads/<branch>` | `api://AzureADTokenExchange` |
-| GitHub Actions, environment | `https://token.actions.githubusercontent.com` | `repo:<owner>/<repo>:environment:<environment>` | `api://AzureADTokenExchange` |
-| GitLab (external issuer in Entra) | `https://<your GitLab host>` | `project_path:<group>/<project>:ref_type:branch:ref:<branch>` | the `aud` your job's `id_tokens` block sets |
+Federated credential. Issuer, subject and audience must match, character for character, what the token of the identity carries.
 
 ```powershell
 ./scripts/deploy/02-azure-foundation/phase-03-rbac-permissions/task-01-create-azure-local-deployment-spn/powershell/New-AzureLocalDeploymentServicePrincipal.ps1 -InfrastructureFile ./infrastructure.yml -CredentialType FederatedCredential `
@@ -166,8 +160,6 @@ azure.automation_identity.subscription_id      the subscription that holds it (o
 azure.automation_identity.resource_group       the resource group that holds it (optional)
 ```
 
-The Terraform route (`src/terraform/modules/identity`) also reads `azure.automation_identity.resource_group_roles[]` (registry 5.0.62, schema 5.6.28, optional): the roles of the automation identity at resource group scope, each with `resource_group` (a resource group of the Azure Local subscription) and `roles` (role names, for example `Contributor`). The subscription roles come from `devops.authentication.roles`.
-
 
 <Tabs groupId="deployment-method">
 <TabItem value="manual" label="Azure Portal" default>
@@ -197,7 +189,7 @@ On the Azure VM (or other Azure compute) that runs the deployment: **Identity** 
 
 ### PowerShell
 
-> **When to use**: Run the task from a management workstation or a pipeline. The script reads `infrastructure.yml` and carries no values of its own.
+> **When to use**: Run the task from a management workstation. The script reads `infrastructure.yml` and carries no values of its own.
 
 #### Script
 
@@ -230,7 +222,7 @@ Run it from the root of the toolkit checkout. The path of `infrastructure.yml` i
 
 Requires: PowerShell 7 and the Azure CLI, signed in with `az login --tenant <azure.tenant_id>`.
 
-Works when `azure.automation_identity.type` is `managed_identity`; for `service_principal` it stops with exit code 2 (the CI/CD bootstrap creates that app registration). It creates only the identity and assigns no role. It reports the client id and the principal id (not secrets): record the client id in `azure.automation_identity.client_id`. You need Managed Identity Contributor (or Contributor) on the resource group.
+Works when `azure.automation_identity.type` is `managed_identity`; for `service_principal` it stops with exit code 2. It creates only the identity and assigns no role. It reports the client id and the principal id (not secrets): record the client id in `azure.automation_identity.client_id`. You need Managed Identity Contributor (or Contributor) on the resource group.
 
 #### Run
 
@@ -251,7 +243,7 @@ Run it from the root of the toolkit checkout. The path of `infrastructure.yml` i
 | Issue | Cause | Solution |
 |-------|-------|----------|
 | `Insufficient privileges` | Missing permission to create a managed identity in the resource group | Managed Identity Contributor (or Contributor) on that resource group |
-| `azure.automation_identity.type` is `service_principal` | The script stops with exit code 2 | Set the type to `managed_identity`; app registrations come from the CI/CD bootstrap |
+| `azure.automation_identity.type` is `service_principal` | The script stops with exit code 2 | Set the type to `managed_identity` |
 | A token cannot be obtained on the host | The identity is not attached to that host, or the host is not Azure compute | Attach it to an Azure VM, or sign in as the deploying user |
 
 ---
