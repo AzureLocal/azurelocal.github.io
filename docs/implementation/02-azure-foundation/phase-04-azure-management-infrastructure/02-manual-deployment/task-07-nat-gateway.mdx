@@ -41,7 +41,7 @@ import TabItem from '@theme/TabItem';
 
 ## Overview
 
-This task deploys an Azure NAT Gateway and associates it with the management subnet. The NAT Gateway provides deterministic outbound internet connectivity with a static public IP, eliminating SNAT port exhaustion and ensuring consistent outbound IP for allowlisting.
+This task deploys an Azure NAT Gateway and associates it with the management subnet. The NAT Gateway provides deterministic outbound internet connectivity with a static public IP, reducing the risk of SNAT port exhaustion (each public IP gives 64,512 SNAT ports and a gateway takes up to 16 IPv4 public IPs, so the inventory is large but not unlimited) and ensuring a consistent outbound IP for allowlisting.
 
 :::info Why the management VMs need an explicit outbound path
 Azure virtual networks created with API versions released after 31 March 2026 default their subnets to private: virtual machines there have **no default outbound access** and need an explicit outbound method (a NAT gateway, a public IP on the NIC, a load balancer outbound rule, or a firewall route) to reach the internet or Microsoft public endpoints ([Learn: Default outbound access in Azure](https://learn.microsoft.com/azure/virtual-network/ip-services/default-outbound-access)). The NAT gateway is that method for the **Azure VMs** of this phase (domain controllers, jumpbox, WAC and so on).
@@ -71,7 +71,7 @@ The Terraform route builds this from the `networking` module of the toolkit, `sr
 
 | Setting | Value | Source |
 |---------|-------|--------|
-| SKU | `Standard` (default) or `StandardV2` (zone redundant; StandardV2 public IPs only). Verify the SKU and its availability in your region with a plan or a test deployment before you rely on StandardV2: the Terraform route accepts it, but this guide has not verified it end to end | `landing_zone.connectivity.nat_gateway.sku` (Terraform route) |
+| SKU | `Standard` (default) or `StandardV2` (zone-redundant by default; it needs StandardV2 public IPs, not Standard ones, and is not offered in every region, see Learn). Verify the SKU and its availability in your region with a plan or a test deployment before you rely on StandardV2: the Terraform route accepts it, but this guide has not verified it end to end | `landing_zone.connectivity.nat_gateway.sku` (Terraform route) |
 | Idle Timeout | Per config (minutes) | `landing_zone.connectivity.nat_gateway.idle_timeout_minutes` |
 | Subnet | Management subnet | `landing_zone.networks[].subnets[].name` |
 
@@ -131,8 +131,8 @@ The Terraform route (`src/terraform/modules/networking`) also reads two keys add
  |-------|-------|--------|
  | Name | `ng-azrl-{env}-{region}-01` | Naming convention |
  | Region | Your region | `azure.location` |
- | Availability zone | No zone | Or zone-redundant |
- | Idle timeout | Per config (minutes) | `landing_zone.connectivity.nat_gateway.idle_timeout_minutes` |
+ | Availability zone | No zone, or one zone | A Standard NAT gateway is zonal, not zone-redundant, and the zone cannot be changed after deployment. Zone redundancy needs a StandardV2 gateway, which cannot be created by upgrading a Standard one |
+ | Idle timeout | Per config (minutes). TCP range 4 to 120 minutes, default 4. Learn advises against more than 4 because idle connections hold SNAT ports. UDP is fixed at 4 minutes | `landing_zone.connectivity.nat_gateway.idle_timeout_minutes` |
 
 3. **Outbound IP**: Select the Public IP created in Step 1
 
@@ -290,7 +290,7 @@ It creates a Standard public IP address (`<gateway name>-pip`) and the gateway, 
 | SNAT port exhaustion | Too many concurrent connections | Add additional public IPs to NAT GW |
 | NAT GW not taking effect | Subnet not associated | Verify subnet association |
 | Conflicts with load balancer | LB outbound rules take precedence | Remove LB outbound rules or use NAT GW only |
-| Idle timeout too short | Connections drop prematurely | Increase idle timeout (max 120 min) |
+| Idle timeout too short | Connections drop prematurely | Increase the TCP idle timeout (maximum 120 minutes; UDP is fixed at 4 minutes) or use TCP keepalives, which Learn prefers over a long timeout |
 
 ---
 
@@ -317,6 +317,14 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 - Tags: azure-local, nat-gateway, networking, outbound
 - Keywords: NAT gateway, outbound internet, SNAT, public IP, management subnet
 - Author: Hybrid Cloud Solutions
+
+---
+
+## Sources
+
+- [NAT Gateway resource (SKUs, SNAT ports, idle timeout, limitations)](https://learn.microsoft.com/en-us/azure/nat-gateway/nat-gateway-resource)
+- [Design virtual networks with Azure NAT Gateway](https://learn.microsoft.com/en-us/azure/nat-gateway/nat-gateway-design)
+- [Default outbound access in Azure](https://learn.microsoft.com/en-us/azure/virtual-network/ip-services/default-outbound-access)
 
 ---
 
