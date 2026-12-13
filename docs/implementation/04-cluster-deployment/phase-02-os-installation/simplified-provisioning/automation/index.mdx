@@ -34,7 +34,7 @@ Simplified machine provisioning is **in preview**. Review the [Supplemental Term
 - **Region**: East US only (Learn).
 - **Arc gateway**: Supported by simplified machine provisioning (the site carries an Arc gateway configuration). Microsoft Learn's page may still say it is not; treat that as stale.
 - **Hardware**: Learn lists Dell AX-750 and AX-650, Lenovo ThinkAgile MX650 V3 and V4, and HPE ProLiant DL360 Gen11 as validated hardware. The automation was **proven on Dell AX-760 with iDRAC 7.30**. That model is not on Learn's validated list for this flow, so the result is a proof, not Microsoft support.
-- **Scope**: The automation ends at the **Handoff**: the machines are Provisioned and Arc-connected. It does not configure the OS (drivers, the SBE, DHCP and gateways on the other ports, DNS, time, the deployment administrator, and the static management address in Modes B and C), prepare Active Directory, run Validate, or deploy the cluster. [OS configuration](../../../phase-03-os-configuration/index.mdx) comes next.
+- **Scope**: The automation ends at the **Handoff**: the machines are Provisioned and Arc-connected. Its last stage side-loads the SBE and installs the OEM drivers through the toolkit (an option: `hardware.sbe.delivery` of `skip` turns it off). It does not configure the rest of the OS (DHCP and gateways on the other ports, DNS, time, the deployment administrator, and the static management address in Modes B and C), prepare Active Directory, run Validate, or deploy the cluster. [OS configuration](../../../phase-03-os-configuration/index.mdx) comes next.
 :::
 
 ---
@@ -108,6 +108,12 @@ The plan refuses to submit if a voucher is missing or invalid.
 Learn states that simplified machine provisioning doesn't retry a failed OS installation from the service, and it gives a manual resubmit procedure. The **Ready** stage does that resubmit once, automatically. See [Troubleshooting and known issues](../troubleshooting.mdx#first-os-install-attempt-fails-with-5901).
 :::
 
+:::info What to expect in the Ready stage
+- **It is long.** The stage waits up to 180 minutes by default (`provisioning.simplified.timeouts.ready_minutes`). A run in which one machine needed a resubmit took 88 minutes in this stage. Plan for well over an hour.
+- **A first failure with a retryable code is normal.** A `ProvisionOs` job can fail at `SetupHybridComputeRP` with error 5901 ("could not read or update its Azure registration") and the job code `Retryable`, while another machine passes the same step. ZTP resubmits the job once by itself.
+- **If the retry fails too**, the run stops with the reason. Check the machine's outbound path to Azure (power, network, DNS, firewall and proxy) and the role assignments on the resource group, then follow [Reattempt a failed OS provisioning](../troubleshooting.mdx#reattempt-a-failed-os-provisioning).
+:::
+
 ### Management address modes
 
 The mode is set in the master file (`ip_assignment` on the management port, with `static_method`). It decides what is on the management port when ZTP ends.
@@ -126,7 +132,7 @@ Some hardware must look different during the install than in production. An Emul
 
 ### Where ZTP ends
 
-ZTP ends at the Handoff. The machines are Provisioned and Arc-connected with their BIOS on its final settings, and they are **not yet ready for Validate**. OS configuration comes next: the OEM's network drivers and the SBE in `C:\SBE`, DHCP and extra default gateways off on the other ports, the static management address in Modes B and C, DNS, time, the host name and the deployment administrator. The toolkit does that, in [Phase 03: OS configuration](../../../phase-03-os-configuration/index.mdx), preferably with the [automated run](../../../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx).
+ZTP ends at the Handoff. The machines are Provisioned and Arc-connected with their BIOS on its final settings, and they are **not yet ready for Validate**. OS configuration comes next. The SBE and the OEM drivers are normally already in place from ZTP's last stage (OS configuration checks them and copies only what is missing; with `hardware.sbe.delivery: skip` nothing is delivered by ZTP or by OS configuration, so you deliver them yourself). Then: DHCP and extra default gateways off on the other ports, the static management address in Modes B and C, DNS, time, the host name and the deployment administrator. The toolkit does that, in [Phase 03: OS configuration](../../../phase-03-os-configuration/index.mdx), preferably with the [automated run](../../../../../automation/03-automation-guides/os-configuration/automated-os-configuration.mdx).
 
 :::note The iDRAC USB link is not a cluster port
 The iDRAC presents a USB link to the operating system (Remote NDIS, `169.254.0.x`) as a network adapter. It has no gateway, is not a cluster port, and must stay out of your network intents.
