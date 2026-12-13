@@ -31,15 +31,15 @@ import TabItem from '@theme/TabItem';
 
 > **DOCUMENT CATEGORY**: Runbook   
 > **SCOPE**: Security baseline configuration   
-> **PURPOSE**: Review and remediate security recommendations   
-> **MASTER REFERENCE**: [Microsoft Learn - Security Baselines](https://learn.microsoft.com/en-us/azure/governance/blueprints/samples/azure-security-benchmark)
+> **PURPOSE**: Review Defender for Cloud recommendations (portal) and customize individual Azure Local security baseline settings (script)   
+> **MASTER REFERENCE**: [Microsoft Learn - Manage security defaults for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/manage-secure-baseline?view=azloc-2611)
 
 **Status**: Active
 
-Security baselines provide a standardized set of security configurations based on Microsoft best practices. This step reviews Defender for Cloud recommendations and remediates high-priority findings before Azure Local deployment.
+Azure Local applies a security baseline when it is deployed and reapplies it on every update. This step has two parts that the tabs below do not share. The **Azure Portal** tab reviews and remediates Defender for Cloud recommendations of the Azure resources. The **Orchestrated Script** tab changes individual settings of the Azure Local security baseline on the machines with `Set-AzsSecurity`; it does not read or remediate Defender recommendations.
 
 :::tip Proactive Security
-Addressing security recommendations **before** deploying Arc-enabled servers and the Azure Local cluster reduces the attack surface and simplifies post-deployment hardening.
+Address security recommendations early: it reduces the attack surface and simplifies hardening after deployment.
 :::
 
 ## Overview
@@ -54,9 +54,10 @@ Addressing security recommendations **before** deploying Arc-enabled servers and
 
 ## Prerequisites
 
-- Defender for Cloud enabled (Step 2)
-- Azure Policy initiatives assigned (Step 3)
-- Security Administrator role or equivalent
+- Defender for Cloud enabled (Task 01)
+- Azure Policy initiatives assigned (Task 02)
+- Security Administrator role or equivalent (portal review)
+- For the script: Azure Local 2610 or later, deployed new or upgraded with the security baseline applied (the `Set-AzsSecurity` and `Get-AzsSecurityPolicyIntent` cmdlets of the `AzureStackOSConfigAgent` module exist only then), and remoting access to a node as the local administrator
 
 ## Values from infrastructure.yml
 
@@ -151,12 +152,23 @@ identity.local_admin.username, identity.local_admin.password
 |---|---|
 | `scripts/deploy/05-operational-foundations/phase-04-security-governance/task-03-configure-security-baselines/powershell/Set-SecurityBaselines.ps1` | Changes the individual security baseline settings that security.baseline_settings of infrastructure.yml lists, with Set-AzsSecurity. Supports `-WhatIf`. |
 
-Requires: PowerShell 7.
+Requires: PowerShell 7 and PowerShell remoting to one node of the instance.
+
+Parameters: `-InfrastructureFile` (mandatory); `-ComputerName` (optional, the node to connect to instead of the first entry of `nodes[]`); `-Credential` (optional pscredential; without it the script uses `identity.local_admin` of the file, or the account that runs it when the file has no password; a Key Vault secret reference needs `Connect-AzAccount` first); `-LogPath` (optional).
+
+For each entry of `security.baseline_settings` the script reads the recorded customizations (`Get-AzsSecurityPolicyIntent`), skips an entry whose value is already recorded (`AlreadySet`), and otherwise runs `Set-AzsSecurity -Type <type> -SettingName <name> -Value <value> -Cluster -Confirm:$false`. `type` is `SecuritySettings`, `SecuredCore` or `DefenderAntivirus`, and the name must match the Name column of the baseline CSV of your version. An entry with `acknowledge_weaker_security: true` also gets `-Force`; without it a setting that shows a weakening warning fails and nothing is changed. The settings Learn lists as blocked (credential protection, platform integrity, host firewall, minimum SMB version, remote management, Defender Antivirus real-time protection) are refused before anything is sent. The script does not turn drift control off, set a setting back to its baseline (`-Default`), or toggle features such as Credential Guard or SMB signing (those are `Enable-AzsSecurity` and `Disable-AzsSecurity`).
+
+`-WhatIf` reads the recorded customizations and changes nothing. Exit codes: 0 every entry is in place, planned or the file lists none; 1 the node could not be reached, the cmdlets are missing or a setting could not be changed; 2 a value in the file is missing or not usable (unknown type, blocked name, an entry listed twice, no value). Learn requires CredSSP or a Remote Desktop session for the `-Cluster` read cmdlets; if the change fails with an access error, run the script from a Remote Desktop session on a node.
+
+:::info Run it from the orchestrator
+Not covered. `Invoke-AzureLocalPostDeployment.ps1` runs only the eleven post-deployment tasks of phase 06 (SDN, quorum, security groups, SSH, storage, VM images, NSGs, logical networks, verification, external storage, SBE import). It has no security baseline step, so run this task script by itself.
+:::
 
 #### Run
 
 ```powershell
 ./Set-SecurityBaselines.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+./Set-SecurityBaselines.ps1 -InfrastructureFile ./infrastructure.yml
 ```
 
 </TabItem>

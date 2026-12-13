@@ -54,7 +54,7 @@ Azure Policy enforces organizational standards and assesses compliance at scale.
 
 ## Prerequisites
 
-- Azure subscription with Owner or Policy Contributor role
+- Azure subscription with the Owner or Resource Policy Contributor role at the scope you assign at
 - Management groups configured (if applying at MG scope)
 - Log Analytics workspace for compliance data
 
@@ -93,7 +93,7 @@ The Terraform route (`src/terraform/modules/security`) assigns the policies thes
 
 2. **Find Security Benchmark Initiative**
  - Set **Definition type** to **Initiative**
- - Search for **Azure Security Benchmark**
+ - Search for **Microsoft cloud security benchmark** (the current name of Azure Security Benchmark; Task 01 already assigns it at subscription scope)
  - Click on the initiative to view details
 
 3. **Assign the Initiative**
@@ -150,12 +150,27 @@ The Terraform route (`src/terraform/modules/security`) assigns the policies thes
 |---|---|
 | `scripts/deploy/05-operational-foundations/phase-04-security-governance/task-02-apply-azure-policy-initiatives/powershell/Invoke-AzurePolicyTier1-Orchestrated.ps1` | Assigns the Tier 1 tag policy at one management group, in audit mode, from infrastructure.yml. Supports `-WhatIf`. |
 
-Requires: PowerShell 7; modules Az.Accounts, Az.Resources.
+:::note What the script covers
+Only the tagging governance row of the overview table, and only as the built-in policy **Require a tag on resources**, once for each tag of `landing_zone.policy.required_tags`. It assigns no security benchmark initiative (that is Task 01), no Azure Local or Guest Configuration policy and no initiative of your own: do those in the portal tab.
+:::
+
+Requires: PowerShell 7; modules Az.Accounts, Az.Resources. The script does not sign in: run `Connect-AzAccount -Tenant <azure.tenant_id>` first. Parameters: `-InfrastructureFile` (mandatory) and `-LogPath` (optional). It reads Azure to see what exists and writes only with `New-AzPolicyAssignment`, behind `-WhatIf`.
+
+One assignment per tag, named `req-tag-<tag>` (lower case, at most 24 characters, because a policy assignment name is limited to 24 characters at management group scope), with enforcement mode `DoNotEnforce`: resources without the tag are reported as non-compliant and nothing is denied. The scope is `landing_zone.policy.management_group`, or the tenant root management group (whose id is `azure.tenant_id`) when that key is empty. An existing assignment is never changed (`AlreadyAssigned`, with a warning when it enforces); a name used by another definition or tag is a `Conflict`.
+
+Exit codes: 0 all assignments exist (created, already there or planned); 1 an Azure call or a precondition failed, or a name is in conflict; 2 a value in the file is missing or not usable. At the tenant root group the account needs a role that can write policy assignments there (Resource Policy Contributor or Owner at that scope); a Global Administrator must first elevate access to manage all Azure subscriptions and management groups.
+
+:::info Run it from the orchestrator
+Not covered. `Invoke-AzureLocalPostDeployment.ps1` runs only the eleven post-deployment tasks of phase 06 (SDN, quorum, security groups, SSH, storage, VM images, NSGs, logical networks, verification, external storage, SBE import). It has no Azure Policy step, so run this task script by itself.
+:::
 
 #### Run
 
 ```powershell
+Connect-AzAccount -Tenant <azure.tenant_id>
+
 ./Invoke-AzurePolicyTier1-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+./Invoke-AzurePolicyTier1-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml
 ```
 
 The earlier `Set-AzurePolicyConfiguration.ps1` is removed: Microsoft Learn documents no supported way to do what it did. The security baseline of Azure Local is changed with `Set-AzsSecurity` (see [Task 03: Configure security baselines](./task-03-configure-security-baselines.mdx)).

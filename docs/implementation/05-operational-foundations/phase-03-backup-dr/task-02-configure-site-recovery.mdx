@@ -24,7 +24,7 @@ status: "Active"
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-# Task 02: Configure Site Recovery
+# Task 02: Configure Site Recovery
 
 :::caution Not part of the route at this time
 This task is deferred. The toolkit does not run it, and its scripts are parked in `scripts/deferred` of [azurelocal-toolkit](https://github.com/AzureLocal/azurelocal-toolkit) as they were: they are not maintained and may not work. The page is kept for reference and will be rewritten when the task comes back.
@@ -98,20 +98,36 @@ System Center VMM is optional. Azure Local clusters can be registered directly a
 
 ### PowerShell
 
-> **When to use**: This task is parked and nothing runs it. The scripts below are under `scripts/deferred` and they still read an older configuration layout.
+> **When to use**: This task is parked and nothing runs it. The script below is under `scripts/deferred` and reads an older configuration layout. It does **not** create the vault (this step) and it does not register hosts or enable replication. It needs an existing vault, creates one replication policy, and lists the Hyper-V fabrics already registered, so run it after Step 2.4.
+
+:::info Run it from the orchestrator
+Not covered. `Invoke-AzureLocalPostDeployment.ps1` runs only the eleven post-deployment tasks of phase 06 (SDN, quorum, security groups, SSH, storage, VM images, NSGs, logical networks, verification, external storage, SBE import). It has no Site Recovery step. `Invoke-SiteRecoveryConfiguration-Orchestrated.ps1` and `az-configure-site-recovery.ps1` in the task folder are placeholders: they do nothing and end with exit code 3 (not implemented).
+:::
 
 #### Script
 
 | Script | What it does |
 |---|---|
-| `scripts/deferred/backup-dr/phase-03-backup-dr/task-02-configure-site-recovery/powershell/Set-SiteRecoveryConfiguration.ps1` | Configures Azure Site Recovery for Azure Local VMs. Supports `-WhatIf`. |
+| `scripts/deferred/backup-dr/phase-03-backup-dr/task-02-configure-site-recovery/powershell/Set-SiteRecoveryConfiguration.ps1` | Sets the Az context, finds the vault, creates the replication policy when it does not exist (Hyper-V Replica to Azure, 300 second copy frequency, 24 hours of recovery points, application-consistent snapshot every 4 hours), then lists the registered Hyper-V fabrics and protection containers. |
 
-Requires: PowerShell 7; modules Az.Accounts, Az.RecoveryServices.
+#### Parameters
+
+| Parameter | Type, default |
+|---|---|
+| `-VaultName` | string, optional. Falls back to `backup.recovery_vault_name` of the config file. The script ends with exit code 1 if it is still empty |
+| `-ResourceGroupName` | string, optional. Falls back to `azure.resource_group` of the config file. Exit code 1 if still empty |
+| `-ConfigPath` | string, default `.\configs\infrastructure.yml`. Skipped when the file is not found. The script installs the `powershell-yaml` module for the current user when it is missing |
+| `-SubscriptionId` | string, optional. Falls back to `azure.subscription_id` of the config file |
+| `-ReplicationPolicyName` | string, default `rep-policy-24h-rpo` |
+
+Requires PowerShell 7 and the modules Az.Accounts and Az.RecoveryServices, an Az session already signed in (the script does not call `Connect-AzAccount`), and a role on the vault that can create replication policies (for example Site Recovery Contributor). Exit code 1 when the vault is not found. With no registered fabric it only warns and finishes successfully.
+
+`-WhatIf` is supported but covers only the creation of the replication policy: the context change and all reads still run, and the policy name and values above are not parameters.
 
 #### Run
 
 ```powershell
-.\Set-SiteRecoveryConfiguration.ps1 -VaultName "rsv-azurelocal-prod" -ResourceGroupName "rg-azurelocal-prod"
+.\Set-SiteRecoveryConfiguration.ps1 -VaultName "<vault-name>" -ResourceGroupName "<resource-group>" -ReplicationPolicyName "<policy-name>"
 ```
 
 </TabItem>
