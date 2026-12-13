@@ -106,13 +106,17 @@ Lifecycle Manager (LCM) user created in Step 1. Add break‑glass admin and opti
 
 | Script | What it does |
 |---|---|
-| `scripts/deploy/03-onprem-readiness/phase-01-active-directory/task-04-service-admin-accounts/powershell/New-ADAccounts.ps1` | Creates the optional domain join account of `infrastructure.yml` (`identity.active_directory.domain_join_account`) in the dedicated OU, enabled, with the password read through the secret resolver. Supports `-WhatIf`. |
+| `scripts/deploy/03-onprem-readiness/phase-01-active-directory/task-04-service-admin-accounts/powershell/New-ADAccounts.ps1` | Creates the optional domain join account (`identity.active_directory.domain_join_account`) and the optional break-glass account (`identity.active_directory.break_glass_account`) in the dedicated OU, enabled, with each password read through the secret resolver. The break-glass account also gets password never expires and user cannot change password. Supports `-WhatIf`. |
 
-The LCM deployment user is created by [Task 01](./task-01-ou-creation-pre-creation-artifacts.mdx) (`Set-ADConfiguration.ps1`), as Microsoft's preparation does it; this script does not create it again. It creates no break-glass account and no gMSA, and `infrastructure.yml` has no key for them: create them by hand as the manual tab shows. A file without `domain_join_account` does nothing and exits 0. That is correct for simplified provisioning (ZTP), which needs no domain join account. The script gives the account no rights on the OU: delegate "create and delete computer objects" on the OU to it (Learn: Custom Active Directory configuration, Required permissions).
+The LCM deployment user is created by [Task 01](./task-01-ou-creation-pre-creation-artifacts.mdx) (`Set-ADConfiguration.ps1`), as Microsoft's preparation does it; this script does not create it again. It creates no gMSA: create one by hand as the manual tab shows. A file with neither `domain_join_account` nor `break_glass_account` does nothing and exits 0. That is correct for simplified provisioning (ZTP), which needs no domain join account. The script gives the account no rights on the OU: delegate "create and delete computer objects" on the OU to it (Learn: Custom Active Directory configuration, Required permissions).
 
 Parameters: `-InfrastructureFile` (mandatory), `-Credential` (the account that creates the user; without it the account that runs the script is used), `-LogPath`.
 
-Values from `infrastructure.yml`: `scenario.identity` (`local_identity` does nothing), `identity.active_directory.domain_fqdn`, `.ou_path`, `.netbios_name`, `.domain_join_account.username` (a name, `NETBIOS\name` or `name@domain`), `.domain_join_account.password` (a secret reference).
+Values from `infrastructure.yml`: `scenario.identity` (`local_identity` does nothing), `identity.active_directory.domain_fqdn`, `.ou_path`, `.netbios_name`, `.domain_join_account.username` (a name, `NETBIOS\name` or `name@domain`), `.domain_join_account.password` (a secret reference), `.break_glass_account.username` (a name, `NETBIOS\name` or `name@domain`; the logon name is at most 20 characters), `.break_glass_account.display_name` (the long form, for example `adm-AzureLocal-BreakGlass-<cluster id>`, which has no 20-character limit), `.break_glass_account.password` (a secret reference).
+
+:::warning The password must already be in the vault
+The script reads the password of each account through the secret reference and never generates, shows or stores it. Create a strong password and store it as the secret the reference names (for example in the platform Key Vault) **before** you run the script. No toolkit script generates the break-glass password yet. If the secret is missing the script exits 1 and creates nothing for that account. Keep the account for emergency access only and never share it across environments.
+:::
 
 Requires: PowerShell 7; modules ActiveDirectory.
 
@@ -132,7 +136,8 @@ Exit codes: `0` the account exists (created now, already there, or planned under
 ## Verification
 
 ```powershell
-Get-ADUser -LDAPFilter "(sAMAccountName=adm-bg-*)" -SearchBase $OuPath | Select SamAccountName,Enabled
+# $BreakGlassName is identity.active_directory.break_glass_account.username (the logon name)
+Get-ADUser -LDAPFilter "(sAMAccountName=$BreakGlassName)" -SearchBase $OuPath -Properties PasswordNeverExpires,CannotChangePassword | Select SamAccountName,Enabled,PasswordNeverExpires,CannotChangePassword
 Get-ADServiceAccount -Filter * -SearchBase $OuPath | Select Name,Enabled
 ```
 
