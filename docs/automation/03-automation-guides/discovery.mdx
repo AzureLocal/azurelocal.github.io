@@ -1,0 +1,94 @@
+---
+title: "Discovery Automation"
+sidebar_label: "Discovery"
+sidebar_position: 5.1
+description: "Read the hardware, the Azure tenant and Active Directory before provisioning, with one run for an operator or a pipeline that writes one report and, optionally, a reviewed copy of infrastructure.yml with the serial numbers and MAC addresses found."
+category: "Runbook"
+scope: "Phase 01 hardware discovery and the tenant and directory inventory"
+purpose: "Read the hardware, the Azure tenant and Active Directory before provisioning, with one run for an operator or a pipeline that writes one report and, optionally, a reviewed copy of infrastructure.yml with the serial numbers and MAC addresses found."
+author: "Azure Local Cloud"
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags: ["azure-local", "automation", "discovery", "redfish"]
+status: "Active"
+---
+
+# Discovery Automation
+
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](../index.mdx)
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: Discovery before provisioning (Phase 01), by script and by pipeline
+> **PURPOSE**: Read what is really there, once, read only, and keep the facts for the master file
+> **MASTER REFERENCE**: [Phase 01, Task 02: Hardware discovery](../../implementation/04-cluster-deployment/phase-01-hardware-provisioning/task-02-hardware-discovery-via-dell-redfish-api.mdx)
+
+Discovery is the first stage of the flow. It runs before azurelocal-ztp and before the OS configuration. Every step is read only, so no approval is needed. This page covers the automation. The manual tasks and what the values mean are in the [Implementation guide](../../implementation/04-cluster-deployment/phase-01-hardware-provisioning/index.mdx); the details of each script are in the toolkit's [`docs/hardware-discovery.md`](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/hardware-discovery.md).
+
+## What it runs
+
+`scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1` runs the discovery scripts one after the other and writes one report.
+
+| Step (`-Scope`) | Script | Reads | Notes |
+|---|---|---|---|
+| `HardwareInventory` | `Get-HardwareInventory.ps1` | Each BMC, over the DMTF Redfish standard resources only (GET only) | Any maker whose BMC offers Redfish. Fields a BMC does not give in the standard resources are written as `not reported` |
+| `DellDiscovery` | `Invoke-HardwareDiscovery.ps1` | Each Dell iDRAC, standard resources and the Dell adapter | **Dell only.** Another BMC is reported for that node as `Unsupported vendor in this version`. It writes one file per node, a summary and a proposal for `nodes[]` |
+| `AzureTenant` | `Inventory-AzureTenant.ps1` | The Azure tenant (needs an Az sign-in). The run's `-IncludeRBAC` switch adds role assignments | Read only |
+| `ActiveDirectory` | `Get-OnPremInventory.ps1` | The Active Directory OU (needs the ActiveDirectory module on the host) | Read only |
+
+The default scope is `HardwareInventory`, `AzureTenant` and `ActiveDirectory`. Add `DellDiscovery` for Dell hardware.
+
+## Run it by hand
+
+```powershell
+# One run: BMC inventory, Azure tenant and Active Directory, into one folder.
+./scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory ./discovery-run
+
+# Dell: read the iDRACs and prepare a COPY of the file with the serial numbers and MAC addresses found.
+./scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory ./discovery-run -Scope DellDiscovery -WriteBack
+```
+
+Exit codes: 0 every step succeeded; 1 at least one step failed (the others still ran, and the report lists each); 2 bad input (the file cannot be read, an empty scope, `-WriteBack` without `DellDiscovery`), and nothing was run.
+
+## Inputs and secrets
+
+The only input is the master `infrastructure.yml`. The BMC address is `nodes[].bmc.ip_address`, and the login is a **secret reference** (`nodes[].bmc` or `hardware.bmc`: `keyvault://`, `env://`, `file://` or `command://`) that the toolkit's secret resolver reads at run time from the current Az sign-in. The script takes no password, no token and no credential, and writes none. A file that is still being filled in is exactly what discovery is for, so it is read without the schema check.
+
+## What it writes
+
+Into `-OutputDirectory`. **Keep this folder out of git**: it holds serial numbers and MAC addresses.
+
+| Path | Content |
+|---|---|
+| `discovery-report.json` | What ran, the exit code of each step, the files each step wrote, the verdict |
+| `summary.md` | The same for a person, and for a pipeline job summary |
+| `hardware-inventory/`, `hardware-discovery/`, `azure-tenant/`, `ad-inventory/` | What each step wrote |
+| `write-back/` | With `-WriteBack` only: a copy of the file, and `changes.txt` |
+
+The hardware inventory also compares what the BMC reports against what `infrastructure.yml` plans (`planComparison[]`) and checks the symmetry that Microsoft requires of the machines (`symmetry[]`). It reports only, and the exit code does not change.
+
+## The write-back is a copy
+
+`-WriteBack` never changes the file you passed. The update runs on a **copy** in the output directory, with the list of changes. Review the copy and commit it through a pull request. Neither the script nor the pipelines commit it.
+
+## Run it in a pipeline
+
+| Platform | File in the toolkit |
+|---|---|
+| GitHub Actions | `pipelines/github-actions/discovery.yml` |
+| GitLab CI | `pipelines/gitlab/stages/discovery.yml` (declares its own stages: include it from a pipeline file of its own, not from `.gitlab-ci.yml`) |
+| Azure DevOps | `pipelines/azure-devops/discovery.yml` |
+
+Each runs `Invoke-AzlDiscoveryRun.ps1` on the general self-hosted runner and publishes the report as an artifact **even when a step failed**. The pipeline input `write_back` (scope `dell`) puts the reviewed copy into the artifact. The runner must reach the BMCs. Sign in to Azure as a user, or as a service principal with a federated credential or a certificate, never a client secret. See [CI/CD pipelines](../02-cicd-pipelines/index.mdx#pipelines-of-the-deployment-route).
+
+:::note Not yet run on a platform
+The pipeline files are checked by the toolkit's tests. They have not been run on GitHub, GitLab or Azure DevOps yet.
+:::
+
+## What was proven
+
+Hardware inventory: read only against three Dell machines (iDRAC9) in a lab, and every machine was read in full. That run found three defects, which are fixed. For other makers only unit tests exist, with made-up Redfish trees for iDRAC-like, iLO-like and AMI-like BMCs and every HTTP call mocked. Expect `not reported` fields on real hardware of other makers. This page does not claim a live run of the Azure tenant and Active Directory steps.
+
+## Next
+
+After discovery, put what it found into the master file, then provision: [Zero-touch provisioning](./ztp-provisioning.mdx) or a manual ISO install ([Which method did I use?](./os-configuration/which-method-then-os-configuration.mdx)).

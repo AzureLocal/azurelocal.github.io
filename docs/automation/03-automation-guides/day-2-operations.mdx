@@ -1,0 +1,73 @@
+---
+title: "Validation and Day 2 Operations Automation"
+sidebar_label: "Day 2 Operations"
+sidebar_position: 8
+description: "Automate the validation before handover and the day 2 operations of a running Azure Local cluster: check for updates on a schedule, start the solution update, take one node through maintenance, and run cluster operations, each change after a read-only plan and behind one approval."
+category: "Runbook"
+scope: "Parts 7 and 8 of the Implementation guide, automated"
+purpose: "Map each validation and day 2 task to its script and pipeline, and state the rules every one of them follows"
+author: "Azure Local Cloud"
+created: 2026-12-12
+updated: 2026-12-12
+version: "1.0.0"
+tags: ["azure-local", "automation", "day-2", "validation", "updates"]
+keywords: ["day2-check-updates.yml", "Start-AzureLocalSolutionUpdate.ps1", "Invoke-NodeMaintenanceReboot.ps1", "Invoke-ClusterOperations.ps1", "update-events.jsonl"]
+status: "Active"
+---
+
+# Validation and Day 2 Operations Automation
+
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](../index.mdx)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: Part 7 (validation and handover) and Part 8 (day 2 operations), automated
+> **PURPOSE**: Run the checks and the monthly operations as scripts or pipelines, with the change behind an approval
+> **MASTER REFERENCE**: [Microsoft Learn: Update Azure Local by using PowerShell](https://learn.microsoft.com/en-us/azure/azure-local/update/update-via-powershell-23h2?view=azloc-2611)
+
+The scripts of Parts 7 and 8 work on a **running** cluster. Each is a command an operator can run by hand from a workstation or a jump server that reaches the cluster with PowerShell remoting, and each has a pipeline on GitHub Actions, GitLab CI and Azure DevOps. This page maps them. The task steps and what each result means stay in the Implementation guide; the toolkit's [`docs/day2-and-validation.md`](https://github.com/AzureLocal/azurelocal-toolkit/blob/main/docs/day2-and-validation.md) is the operator reference.
+
+## The map
+
+| Task | Script | Reads or changes | Pipeline | Implementation page |
+|---|---|---|---|---|
+| Part 7, tasks 01 to 04 | `Test-AzureLocalClusterHealth.ps1`, `Test-ArcConnectivity.ps1`, `Test-NetworkConfiguration.ps1`, `Test-StoragePerformance.ps1` | Read only. `-RunPerformanceTest` writes load on the cluster | `validation` | [Run the validation in a pipeline](../../implementation/07-validation-handover/run-validation-in-a-pipeline.mdx) |
+| Part 8, task 01 | `Get-AvailableSolutionUpdate.azcli.ps1` (Azure view), `Get-AvailableSolutionUpdate.ps1` (cluster view) | Read only | `day2-check-updates` | [Check for updates](../../implementation/08-day2-operations/task-01-check-for-updates.mdx) |
+| Part 8, task 02 | `Start-AzureLocalSolutionUpdate.ps1` | Starts an update. `-PrepareOnly` only downloads and checks | `day2-update` | [Start the solution update](../../implementation/08-day2-operations/task-02-start-solution-update.mdx) |
+| Part 8, task 03 | `Invoke-NodeMaintenanceReboot.ps1` | Drains, reboots and resumes one node | `day2-node-maintenance` | [Node maintenance](../../implementation/08-day2-operations/task-03-node-maintenance.mdx) |
+| Part 8, task 04 | `Invoke-ClusterOperations.ps1` | `HealthCheck`, `Alerts` and `Capacity` read. `MaintenanceMode`, `LiveMigrate` and `Rebalance` change the cluster | `day2-cluster-operations` | [Cluster operations](../../implementation/08-day2-operations/task-04-cluster-operations.mdx) |
+
+The commands, with every parameter, are on [Run day 2 operations in a pipeline](../../implementation/08-day2-operations/run-day2-in-a-pipeline.mdx#run-it). Exit codes are the same in every script of the two parts: 0 done (or planned under `-WhatIf`), 1 a check failed, the cluster needs attention or a step failed, 2 a value of the file is missing or not usable and nothing was sent.
+
+## The rules every pipeline follows
+
+- **A read-only job comes first.** A pipeline that changes something runs the script with `-WhatIf` as a plan job, and only then runs it for real, behind the approval environment of `devops.pipelines.environments.operations` (the variable `AZL_ENVIRONMENT_OPERATIONS`). The check for updates and the validation have no approval job, apart from the storage load test.
+- **No approval environment, no change.** While that environment is empty, a job that would change the cluster does not run: a refusal job (`approval-environment-not-set`) or the Azure DevOps stage `ApprovalEnvironmentNotSet` fails and nothing is sent to any machine.
+- **One change at a time.** The update, node maintenance, the changing cluster operations and the load test share one concurrency group (GitHub), one `resource_group` (GitLab) and one environment with an Exclusive lock check (Azure DevOps).
+- **One node per run.** The node is a run input checked against `nodes[]` of the file with `-RequireNodeInFile`; a name the file does not list ends the run with exit code 2.
+- **The check for updates is the alert.** It runs on the schedule `devops.pipelines.schedules.check_for_updates` and fails the run when the cluster needs attention, so the platform's notification of a failed run is the alert. Task 05 of the CI/CD setup applies the schedule where each platform keeps it.
+- **No password in a pipeline.** The scripts connect as the service account of the runner, which must be an administrator of the cluster. The node maintenance reads the node login from the secret reference of the file, from Key Vault. The Azure sign-in of every job is a user, or a service principal with a federated credential or a certificate: never a client secret.
+
+## Pipeline files
+
+| Pipeline | GitHub Actions | GitLab CI | Azure DevOps |
+|---|---|---|---|
+| Validation | `validation.yml` | `stages/validation.yml` | `validation.yml` |
+| Check for updates | `day2-check-updates.yml` | `stages/day2-check-updates.yml` | `day2-check-updates.yml` |
+| Start the update | `day2-update.yml` | `stages/day2-update.yml` | `day2-update.yml` |
+| Node maintenance | `day2-node-maintenance.yml` | `stages/day2-node-maintenance.yml` | `day2-node-maintenance.yml` |
+| Cluster operations | `day2-cluster-operations.yml` | `stages/day2-cluster-operations.yml` | `day2-cluster-operations.yml` |
+
+All are under `pipelines/github-actions/`, `pipelines/gitlab/` and `pipelines/azure-devops/` in the toolkit. On GitLab each declares its own stage and is **not** included from `.gitlab-ci.yml`: include each from a pipeline file of its own. The route table is on [Pipelines of the deployment route](../02-cicd-pipelines/index.mdx#validation-and-day-2-pipelines).
+
+## Watch the update
+
+The two update scripts append their run to `update-events.jsonl` in the events folder (`deployment.events_directory`, else `%ProgramData%\AzureLocalToolkit\<cluster.name>\events`), without Azure. azurelocal-sonar follows that file in its Update view: [Monitor the toolkit run with Sonar](./monitor-with-sonar.mdx).
+
+## About the update itself
+
+Microsoft Learn describes the update service the script drives: [Update Azure Local by using PowerShell](https://learn.microsoft.com/en-us/azure/azure-local/update/update-via-powershell-23h2?view=azloc-2611) and, for the hardware part, [Solution Builder Extension updates for your Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/update/solution-builder-extension?view=azloc-2611). Learn recommends installing the combined solution update where possible, to reduce the number of update operations. An update in the `AdditionalContentRequired` state needs hardware vendor content imported first; the toolkit's SBE checks ([pre-cluster verification](./pre-cluster-verification.mdx), SB-001 to SB-006) put that package on a share before the first update.
+
+:::note Not yet proven by a run
+The pipeline files are checked by the toolkit's tests. No day 2 or validation pipeline has been run on a platform yet, and the GitLab test files exist but have not been run. Run each script by hand against a cluster first.
+:::
