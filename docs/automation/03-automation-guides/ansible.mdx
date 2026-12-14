@@ -117,19 +117,19 @@ cp -r /mnt/d/work/iac/ansible/inventory/* src/ansible/inventory/     # hosts.yml
 No secret is in a file, and no role generates a password. The LCM and DSRM passwords are read on the controller from the Key Vault secrets the file references. The few values that cannot be a Key Vault reference are passed at run time with Ansible Vault:
 
 ```bash
-ansible-vault create vault.yml     # domain_admin_password, spn_client_secret
+ansible-vault create vault.yml     # domain_admin_password
 ```
 
 | Variable | When it is needed |
 |---|---|
 | `domain_admin_password` | A replica domain controller (the role stops without it) |
-| `spn_client_secret` | The `arc-registration` role only. See the known gap below |
+| Azure sign-in on the Ansible controller | The `arc-registration` role uses the controller's Azure sign-in and takes no client secret. Never pass a client secret |
 | `lcm_password`, `dc_dsrm_password` | Only when the file's reference is not a `keyvault://` reference |
 | `ansible_password` (Windows runners), `ansible_ssh_private_key_file` (Linux runners) | Reaching a runner host |
 | `cicd_runner_registration_token` | Only with `cicd_runner_token_source: variable` |
 
-:::warning Known gap: the Ansible role arc-registration needs a client secret
-The Ansible role `arc-registration` (`src/ansible/roles/arc-registration`, run by playbook `03-arc-registration.yml`) signs in as the service principal with a client secret that you pass at run time (`spn_client_secret`, for example with `-e @vault.yml`). This contradicts the rule of this guide that a service principal never uses a client secret (federated credential first, certificate second). The playbook asserts that `spn_client_secret` is defined, so it stops without it. This is the only use of a client secret in the toolkit. The owner decision on a secret-free sign-in is pending, and the behaviour of the role is unchanged. Until it is decided, use the PowerShell route for the Arc registration, which signs in without a secret, or accept the Ansible route as an exception that you record. No fix is documented here because none exists yet.
+:::note Arc registration signs in from the control node, with no client secret
+The `arc-registration` role reads the Azure sign-in of the Ansible controller. Sign in on the controller before the run with a federated credential first, a certificate second, or as a user. Just before each node registers, the role takes a short-lived ARM access token from that sign-in and passes it to `Invoke-AzStackHciArcInitialization` with `-ArmAccessToken`. The role stops if there is no sign-in on the controller, if the sign-in tenant or cloud does not match the file, or if `AZURE_CLIENT_SECRET` is set. The earlier client-secret known gap is closed in the role. Do not pass the old `spn_client_secret` variable.
 :::
 
 ## Run it standalone from a control node
@@ -171,10 +171,10 @@ Both stages run on the self-hosted runner, behind the approval environment `AZL_
 
 ### Known gaps
 
-What this means for the pipeline, read from the shipped files:
+Pipeline behaviour differs by CI system:
 
-- **Arc registration needs a secret the pipeline does not pass.** The job runs `ansible-playbook ... playbooks/03-arc-registration.yml` with no `-e @vault.yml`, and the playbook asserts that `spn_client_secret` is defined. Until the owner decision is made and a way to supply or remove the secret exists, that step cannot complete in the pipeline.
-- **The OS configuration play waits for an answer a job cannot give.** The job runs playbook 02 with the role's default phase (`both`: Plan, a pause for approval, Apply) and does not set `azurelocal_os_configuration_approved: true`. The pipeline has its own plan, approval and apply for the OS configuration: the `os-configuration` pipeline, which runs the PowerShell orchestrator. Use that one for Phase 03.
+- **Arc registration:** The GitHub Actions and GitLab CI `azure-local-deploy` pipelines run `Invoke-ArcRegistration-Orchestrated.ps1` in plan mode and then apply mode, not playbook 03 or the `arc-registration` role. The Azure DevOps pipeline still runs playbook 03; this guide does not cover whether that works.
+- **GitHub Actions OS configuration:** The `azure-local-deploy` pipeline runs playbook 02 first with `azurelocal_os_configuration_phase=plan`, then with `azurelocal_os_configuration_phase=apply` and `azurelocal_os_configuration_approved=true`. Approval comes from the required reviewers of the environment the job runs in. The storage wipe and one-time bootstrap, including their approvals, stay in the `os-configuration` pipeline.
 - **Not run by a pipeline:** `00-cicd-runner.yml`, `06-bios-idrac-validation.yml`, the roles `wac-server` and `syslog-receiver` (out of scope, in no playbook), and everything the roles leave to PowerShell (see the coverage below).
 - **Role folder names contain hyphens** (`ad-preparation`, `arc-registration`, `domain-controller`, `monitoring-agents`). `ansible-lint`'s `role-name` rule rejects them and is skipped, because the registry names the roles by folder path. Renaming needs the registry change first.
 - **No role** exists for DNS node A records, service and admin accounts, or Part 4 Phase 06. Those stay PowerShell.
@@ -187,7 +187,7 @@ What this means for the pipeline, read from the shipped files:
 | `ad-preparation` (playbook 01) | Runs Microsoft's `New-HciAdObjectsPreCreation` for the OU and the LCM user, creates the security groups and their members, pre-creates computer objects when asked, creates the conditional forwarders of the Azure Arc zones on a domain controller in Azure | `identity.active_directory.ou_path`, `.lcm_user.*`, `.security_groups`, `precreate_computer_objects` |
 | `azurelocal_os_configuration` (playbook 02) | Front end of `Invoke-AzureLocalOsConfiguration.ps1` (see above) | The file itself, read by the script |
 | `azurelocal_bios_idrac_validation` (playbook 06) | Read only check of the BIOS and BMC settings of the nodes. Starts `Test-BiosIdracSettings.ps1`. Remediation stays PowerShell | The file, read by the script |
-| `arc-registration` (playbook 03) | Checks the endpoints of the cloud (`scenario.cloud`), runs `Invoke-AzStackHciArcInitialization` on each node, checks `azcmagent show`. Needs `spn_client_secret` | `scenario.cloud` |
+| `arc-registration` (playbook 03) | Checks the endpoints of the cloud (`scenario.cloud`), uses the control node's Azure sign-in to get a short-lived ARM access token for each node just before registration, passes it to `Invoke-AzStackHciArcInitialization`, and checks `azcmagent show` | `scenario.cloud` |
 | `monitoring-agents` (playbook 04) | Installs the Azure Monitor Agent extension on each node and notes the Azure Local Insights step. Creates no data collection rule | `operations.monitoring.*` |
 | `cicd_runner` (playbook 00) | Configures an existing Linux or Windows host as a self-hosted runner | `devops.runners[]`, `devops.platform`, `devops.url` |
 | `wac-server`, `syslog-receiver` | None. Out of scope, in no playbook | |
@@ -238,7 +238,7 @@ Rows of the toolkit's coverage matrix that name a playbook or role. For every ot
 | [Configure MPIO and Vendor MSDSM (Conditional)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-13-configure-mpio-and-vendor-msdsm-conditional.mdx) (Ph03 T13) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
 | [Verify SAN LUN Presentation (Conditional)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-14-verify-san-lun-presentation-conditional.mdx) (Ph03 T14) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
 | [Complete Combined Script (All Steps)](../../implementation/04-cluster-deployment/phase-03-os-configuration/task-15-complete-combined-script-all-steps.mdx) (Ph03 T15) | `02-os-configuration.yml`, role `azurelocal_os_configuration` | Yes: `os-configuration`, `azure-local-deploy` | Complete |
-| [Register Cluster Nodes with Azure Arc](../../implementation/04-cluster-deployment/phase-04-arc-registration/task-02-register-cluster-nodes-with-azure-arc.mdx) (Ph04 T02) | `03-arc-registration.yml`, role `arc-registration` (client secret exception) | Yes: `os-configuration`, `azure-local-deploy` | Complete |
+| [Register Cluster Nodes with Azure Arc](../../implementation/04-cluster-deployment/phase-04-arc-registration/task-02-register-cluster-nodes-with-azure-arc.mdx) (Ph04 T02) | `03-arc-registration.yml`, role `arc-registration` (no client secret; the GitHub and GitLab pipelines run the PowerShell script instead) | Yes: `os-configuration`, `azure-local-deploy` | Complete |
 | [Configure Azure Monitor Agent](../../implementation/05-operational-foundations/phase-02-monitoring-observability/task-02-configure-azure-monitor-agent.mdx) (Ph02 T02) | `04-monitoring-setup.yml`, role `monitoring-agents` | Yes, through the tool: `azure-local-deploy` (configure-operations, playbook 04) | Complete |
 | [Deploy Windows Admin Center](../../implementation/05-operational-foundations/phase-02-monitoring-observability/task-05-deploy-wac.mdx) (Ph02 T05) | role `wac-server` (not wired into any playbook) | No | Partial |
 | [Configure Network Device Logging](../../implementation/05-operational-foundations/phase-02-monitoring-observability/task-07-configure-network-device-logging.mdx) (Ph02 T07) | role `syslog-receiver` (not wired into any playbook) | No | Partial |
@@ -247,12 +247,12 @@ Rows of the toolkit's coverage matrix that name a playbook or role. For every ot
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `Missing required Arc registration variables ... spn_client_secret` | The playbook asserts the secret | Pass `-e @vault.yml`, or use the PowerShell route |
+| The Arc registration stops: no Azure sign-in on the controller, or `AZURE_CLIENT_SECRET` is set | The role needs an Azure sign-in and refuses a client secret | Sign in on the control node with a federated credential, a certificate, or as a user in the right tenant and cloud, and unset `AZURE_CLIENT_SECRET` |
 | `No inventory` or `host not found` | The generated inventory is not in `src/ansible/inventory/` | Run `New-IacVariableFiles.ps1 -Target Ansible` and copy the files |
 | WinRM Kerberos error | No Kerberos ticket, or the target is not reachable on TCP 5986 | Check DNS and time, `kinit`, and the route to the target |
 | A role cannot read a Key Vault secret | The control node is not signed in to Azure, or the account lacks Key Vault Secrets User | `az login`, then check the role on the vault |
 | `role-name` lint errors | The hyphenated role folder names | The rule is skipped in `.ansible-lint`; run lint from `src/ansible` |
-| The OS configuration play stops at "APPROVAL NEEDED" | It is waiting for `yes` | Answer it at the terminal, or set `azurelocal_os_configuration_approved: true` for an unattended run |
+| The OS configuration play stops at "APPROVAL NEEDED" | It is waiting for `yes` | Answer it at the terminal, or set `azurelocal_os_configuration_approved: true` for an unattended run. The GitHub Actions pipeline sets this approval itself, using the required reviewers of the environment the job runs in |
 | `--check` shows no change for a script task | In check mode a PowerShell task only reports what it would run | Read the report; run for real to apply |
 
 ## Next
