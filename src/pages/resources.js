@@ -296,39 +296,42 @@ export default function Resources() {
 
         <div style={sectionStyle}>
           <div style={cardGridStyle}>
-            {resources.filter((resource) => !resource.hidden).map((resource) => (
-              <div key={resource.title} style={cardStyle}>
-                <span
-                  style={{
-                    ...badgeStyle,
-                    background: categoryColors[resource.category] || '#0078d4',
-                  }}
-                >
-                  {resource.category}
-                </span>
-                <strong style={{ fontSize: '15px', marginBottom: '6px' }}>
-                  {resource.title}
-                </strong>
-                <p
-                  style={{
-                    fontSize: '14px',
-                    color: 'var(--ifm-color-emphasis-700)',
-                    flex: 1,
-                    margin: '0 0 12px',
-                  }}
-                >
-                  {resource.desc}
-                </p>
-                <a
-                  href={resource.link}
-                  target={resource.external ? '_blank' : undefined}
-                  rel={resource.external ? 'noopener noreferrer' : undefined}
-                  style={{ fontSize: '14px', fontWeight: 500 }}
-                >
-                  {resource.linkLabel}
-                </a>
-              </div>
-            ))}
+            {resources
+              .filter((resource) => !resource.hidden)
+              .map((resource) => (
+                <div key={resource.title} style={cardStyle}>
+                  <span
+                    style={{
+                      ...badgeStyle,
+                      background:
+                        categoryColors[resource.category] || '#0078d4',
+                    }}
+                  >
+                    {resource.category}
+                  </span>
+                  <strong style={{ fontSize: '15px', marginBottom: '6px' }}>
+                    {resource.title}
+                  </strong>
+                  <p
+                    style={{
+                      fontSize: '14px',
+                      color: 'var(--ifm-color-emphasis-700)',
+                      flex: 1,
+                      margin: '0 0 12px',
+                    }}
+                  >
+                    {resource.desc}
+                  </p>
+                  <a
+                    href={resource.link}
+                    target={resource.external ? '_blank' : undefined}
+                    rel={resource.external ? 'noopener noreferrer' : undefined}
+                    style={{ fontSize: '14px', fontWeight: 500 }}
+                  >
+                    {resource.linkLabel}
+                  </a>
+                </div>
+              ))}
           </div>
         </div>
 
@@ -349,7 +352,14 @@ export default function Resources() {
           <p>
             Want to add a tool, guide, or template to the project? Contributions
             are welcome. Start with the{' '}
-            <a href="https://github.com/AzureLocal/azurelocal.github.io/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing guide</a> or open a{' '}
+            <a
+              href="https://github.com/AzureLocal/azurelocal.github.io/blob/main/CONTRIBUTING.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Contributing guide
+            </a>{' '}
+            or open a{' '}
             <a
               href="https://github.com/AzureLocal/azurelocal.github.io/discussions"
               target="_blank"
