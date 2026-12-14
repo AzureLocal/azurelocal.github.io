@@ -1,0 +1,129 @@
+---
+title: "Choose Your Path: Routes, Tools and Status"
+sidebar_label: "Choose your path"
+sidebar_position: 0.5
+description: "Shows which tool owns each Azure Local stage today, how each OS route, identity and storage combination is supported, and what has been run live versus tested offline only."
+category: "Reference"
+scope: "Automation routes by OS, identity and storage"
+purpose: "Show which tool owns each stage of an Azure Local deployment today, how each combination of OS route, identity and storage is supported, and what has and has not been run"
+author: "Azure Local Cloud"
+created: 2026-12-14
+updated: 2026-12-14
+version: "1.0.0"
+tags:
+  - azure-local
+  - automation
+  - status
+keywords:
+  - choose your path
+  - automation status
+  - identity
+  - storage
+status: "Active"
+---
+
+# Choose Your Path: Routes, Tools and Status
+
+[![Reference](https://img.shields.io/badge/Type-Reference-purple?style=flat-square)](./index.mdx)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+
+> **DOCUMENT CATEGORY**: Reference
+> **SCOPE**: Routes, tools and status of the Azure Local automation
+> **PURPOSE**: Show which tool owns each stage today, how each OS, identity and storage combination is supported, and what has and has not been run
+> **MASTER REFERENCE**: [Azure Local deployment overview](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-introduction)
+
+**Status**: Active
+
+## Read this first
+
+:::warning Nothing here has been run end to end
+No Terraform apply, no Ansible role run against real hosts, no Bicep deployment and no pipeline run is recorded as a live run. Toolkit scripts have been exercised by hand against real hardware in a lab for parts of the early phases of the Implementation guide, through PowerShell, not through Ansible or a pipeline. The cluster deployment itself has not been run. Everything else is built and tested offline only.
+:::
+
+- On the coverage page, **Complete** means the script exists and the routes that apply are wired. It does not mean the task has been run on a live environment, and a pipeline row does not mean the pipeline has been run.
+- **Tested offline** means Pester, validate, lint or fake-Azure tests: no Azure subscription and no host is touched. Terraform tests are fmt, init with `-backend=false` and validate. Plan and apply are never run by a test. Bicep tests are build and lint. Ansible tests are ansible-lint, yamllint, syntax-check and Pester structure tests.
+- **Run live** means a real Azure Local deployment was recorded. That bar is not met for Terraform, Ansible, Bicep or any pipeline.
+
+Sign-in for automation uses a federated credential first and a certificate second. A client secret is never used.
+
+## Which tool owns each stage
+
+| Stage | Terraform | Ansible | Bicep | PowerShell, ARM template and pipelines | Run live |
+| --- | --- | --- | --- | --- | --- |
+| Azure foundation | Yes. The `azure-local` root calls the modules landing-zone, networking, identity, monitoring, security and compute. Four modules (`cost-budgets`, `resource-providers`, `entra-identity`, `arc-gateway`) are called by no root. | The `domain-controller` role (playbook 05) installs AD DS and promotes a VM as a domain controller. | Yes: foundation and management groups scenarios. | Pipeline `azure-local-deploy` (Terraform plan, approval, apply). No pipeline runs Bicep. | Never for Terraform or Bicep. Foundation tasks were done by PowerShell scripts by hand. |
+| OS provisioning | None | None. Read-only BIOS and iDRAC validation role only. | None | ZTP tool `azurelocal-ztp` (Windows host, from the BMCs). ISO/OEM is manual by design. | ZTP stages run by hand, not through a pipeline. |
+| OS configuration (Phase 03) | None | Playbook 02 starts the PowerShell engine. Ansible does not connect to the nodes. | None | PowerShell orchestrator and the os-configuration pipeline. | PowerShell by hand for the ZTP route. ISO route and SAN steps have no live record. |
+| Arc registration (ISO route) | None. `arc-gateway` module only, called by no root. | Role `arc-registration` (playbook 03). Signs in from the control node. No client secret. | None | GitHub Actions and GitLab CI `azure-local-deploy` pipelines run the PowerShell script. | None. The ZTP route registers machines itself. |
+| Pre-cluster checks | None | None | None | PowerShell and the pre-cluster-verification pipeline. | Partial: node checks only. The full gate before cluster deployment is not recorded. |
+| Cluster deployment | None. Planned root, not yet released. | None | `main.azure-local.bicep`, Active Directory only, never deployed. | Microsoft quickstart ARM template through `Invoke-AzureLocalArmDeployment.ps1` and the arm-deployment pipeline. This is the documented route. | None. |
+| Storage (S2D and SAN) | None | None. SAN MPIO and LUN checks sit inside the OS-configuration engine. | None | S2D is part of cluster deployment. SAN uses different ARM templates chosen by the generator. Hybrid is a post-deployment orchestrator. | None. |
+| Logical networks | None. AVM module planned. | None | Module exists, never deployed. | PowerShell `New-LogicalNetwork.ps1` in post-deployment. | None. |
+| VM images | None | None | Module exists, never deployed. | PowerShell `New-VmImage.ps1` in post-deployment. | None. |
+| SDN | None | None | None | PowerShell `Enable-ArcSdn.ps1` (Arc SDN only, irreversible, refused unless the master file enables it). No pipeline for the rest of SDN. | None. |
+| Validation and day 2 | None | None | None | PowerShell, four day-2 pipelines and a validation pipeline. | None. |
+
+## OS route, identity and storage
+
+None of these twelve combinations has been run live through any IaC tool or pipeline. Offline means offline tests only.
+
+| OS route | Identity | Storage | Status | What exists |
+| --- | --- | --- | --- | --- |
+| ZTP | Active Directory | S2D | Closest | Foundation Terraform, AD Ansible, ZTP, OS configuration, pre-cluster gate, ARM deploy, post-deployment and day 2 exist as separate PowerShell and pipeline pieces. No single chain. ZTP is not inside the `azure-local-deploy` pipeline. The cluster deployment is not yet run. |
+| ZTP | Active Directory | SAN (FC or iSCSI) | Partial | OS-config SAN steps (MPIO, SAN verify) and the ARM SAN templates are generated and tested offline. Coverage page marks the SAN ARM rows Partial: no stored template file and no SAN-specific verification script. The FC HBA driver install step is Partial. |
+| ZTP | Active Directory | S2D plus SAN | Partial | Deployed as S2D. SAN is connected afterwards by the external storage hybrid orchestrator. HBAs are not zoned until after deployment, by Microsoft's rule. |
+| ZTP | Local identity | S2D | Partial | The ARM generator supports local identity with S2D, using a Microsoft preview template. Terraform and Ansible have no local-identity switch. The Ansible site playbook always runs the domain controller and AD playbooks, so use tags. |
+| ZTP | Local identity | SAN | Partial | Fibre Channel with local identity is supported by the generator. iSCSI with local identity is refused (exit code 2): Microsoft has no template. |
+| ZTP | Local identity | S2D plus SAN | Partial | Same limits as the local-identity SAN row for the hybrid case. No test combines local identity and hybrid. |
+| ISO/OEM | Active Directory | S2D | Partial | OS installation is manual by design. OS configuration over WinRM and Arc registration exist (PowerShell and Ansible playbook 03). |
+| ISO/OEM | Active Directory | SAN | Partial | Same as the ZTP Active Directory SAN row, plus a manual OS install. |
+| ISO/OEM | Active Directory | S2D plus SAN | Partial | Same as the ZTP Active Directory hybrid row, plus a manual OS install. |
+| ISO/OEM | Local identity | S2D | Partial | Same as the ZTP local-identity S2D row, plus a manual OS install. |
+| ISO/OEM | Local identity | SAN | Partial | Fibre Channel only, same as the ZTP local-identity SAN row. |
+| ISO/OEM | Local identity | S2D plus SAN | Partial | Same as the ZTP local-identity hybrid row, plus a manual OS install. |
+
+Terraform and Ansible have no identity or storage switch. The Ansible site playbook is unconditional. For local identity, skip the domain controller and Active Directory playbooks yourself and run only the playbooks you need. Nothing selects SAN in Terraform or Ansible.
+
+## What is not supported at all
+
+- Azure Government with local identity or SAN is not supported by the ARM generator.
+- Rack-aware clusters with SAN or local identity are not supported by the ARM generator.
+- Disconnected operations are not supported by the ARM generator.
+- iSCSI with local identity cannot be built: Microsoft has no template.
+
+## Where the gaps are
+
+1. No live run through any tool or pipeline.
+2. Cluster deployment has no Terraform or Ansible. The Bicep alternative is Active Directory only and undeployed. The Terraform cluster root is planned.
+3. SAN, local identity, hybrid and ISO/OEM paths have never been exercised on hardware.
+4. There is no single orchestrated chain. `azure-local-deploy` stops at monitoring. Discovery, ZTP, the pre-cluster gate, ARM deploy, post-deployment and day 2 are separate pipelines, run by hand first.
+5. Four Terraform modules are called by no root. Terraform and Ansible have no identity or storage switch.
+6. SAN has no stored ARM template and no SAN verification script. Most of the Part 5 and Part 6 rows on the coverage page are Partial.
+
+## Choose a path
+
+| If you ... | Then ... |
+| --- | --- |
+| Want ZTP, Active Directory and S2D | This is the closest path. Follow the per-stage pages. Run stages by hand first. Use pipelines last. |
+| Need SAN, local identity, or an ISO/OEM install | The path is partial. Expect to run and read each stage yourself, and report what you find. |
+| Want Terraform for the foundation | It is offline-validated only. Read every plan. |
+| Need a cluster deployment today | The ARM template through the PowerShell script is the only documented route. The Bicep alternative has never been deployed. The Terraform cluster root is planned. |
+
+## Next
+
+| Page | Use it for |
+| --- | --- |
+| [Automation guide](./index.mdx) | Guide home |
+| [Management VM](./management-vm.mdx) | What the management VM needs installed, and which parts use Windows and which use Linux or WSL |
+| [Automation coverage](./automation-coverage.mdx) | What Complete and Partial mean on the coverage page |
+| [Phase automation map](./phase-automation-map.mdx) | Which phase maps to which tool |
+| [Terraform](./terraform.mdx) | Foundation roots and modules |
+| [Ansible](./ansible.mdx) | Domain controller, OS-config front end, Arc registration |
+| [Bicep](./bicep.mdx) | Foundation, cluster, logical network and image modules |
+| [PowerShell](./powershell.mdx) | The PowerShell route, including which engine runs the nodes, the BMCs and the cluster |
+| [ZTP provisioning](./ztp-provisioning.mdx) | OS provisioning from the BMCs |
+| [ARM validate and deploy](./arm-validate-deploy.mdx) | Documented cluster deployment route |
+| [Automated OS configuration](./os-configuration/automated-os-configuration.mdx) | Phase 03 OS configuration |
+| [Pre-cluster verification](./pre-cluster-verification.mdx) | Node checks and the full gate |
+| [Day-2 operations](./day-2-operations.mdx) | Validation and day 2 |
+| [CI/CD pipelines](../02-cicd-pipelines/index.mdx) | One-time pipeline setup and the pipelines; none has a recorded run |
+| [Implementation guide](../../implementation/index.mdx) | The task-by-task guide the automation follows |

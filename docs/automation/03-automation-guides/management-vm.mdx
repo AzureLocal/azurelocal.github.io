@@ -1,0 +1,121 @@
+---
+title: "Management VM: What to Install and Where"
+sidebar_label: "Management VM"
+sidebar_position: 0.6
+description: "What a management VM needs for the PowerShell, Terraform, Ansible and Bicep routes, with official install links, the Windows and Linux or WSL split, and where Terraform state is bootstrapped."
+category: "Runbook"
+scope: "Management VM for the automation routes"
+purpose: "List what a management VM needs for the PowerShell, Terraform, Ansible and Bicep routes, with official install links, and which parts must be Windows and which Linux or WSL"
+author: "Azure Local Cloud"
+created: 2026-12-14
+updated: 2026-12-14
+version: "1.0.0"
+tags:
+  - azure-local
+  - automation
+  - management-vm
+keywords:
+  - management vm
+  - prerequisites
+  - wsl
+status: "Active"
+---
+
+# Management VM: What to Install and Where
+
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](../index.mdx)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/)
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: The tools a management VM needs to run the automation routes
+> **PURPOSE**: List what a management VM needs for the PowerShell, Terraform, Ansible and Bicep routes, with official install links, and which parts must be Windows and which Linux or WSL
+> **MASTER REFERENCE**: [Azure Local deployment overview](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-introduction)
+
+**Status**: Active
+
+## What this page covers
+
+This page is the install list for a standalone management VM: the machine you run the toolkit from for the PowerShell, Terraform, Ansible and Bicep routes.
+
+The Implementation guide's [management host requirements](../../implementation/02-azure-foundation/management-host-requirements.mdx) list only PowerShell 7, Az modules, Azure CLI, the toolkit and network ports. This page adds the rest: Terraform, Bicep, Ansible and WSL, which of those must be Windows and which Linux or WSL, and where the Terraform state bootstrap runs.
+
+## The two-host layout
+
+One management VM cannot be plain Windows or plain Linux for every route.
+
+The layout this guide documents is:
+
+- A Windows host with PowerShell 7, the Az module, Azure CLI, Terraform, Bicep and the toolkit.
+- Ansible in a WSL distribution on that same host, or on a separate Linux host. The control node is Linux, macOS or WSL. The toolkit docs say Ansible does not run on Windows directly. The Ansible docs say Windows without WSL is not supported as a control node, and that Windows can be used through a WSL distribution.
+
+Keep the toolkit checkout and `infrastructure.yml` reachable from both sides. Keep `infrastructure.yml` and generated files out of the repository checkout.
+
+:::note Layout is documented, not a tested image
+This is the layout the guide documents, not a tested image. The sources do not record a management VM being built to this list.
+:::
+
+Windows is required for ZTP provisioning. The BMCs read images from an SMB share on the host (TCP 445 from the BMC subnet), and the host must reach the BMCs. Microsoft-hosted and Linux runners cannot run ZTP. See [ZTP provisioning](./ztp-provisioning.mdx).
+
+Windows is also required for part of validation and day 2, and the two source pages differ. The [pipelines guide](../02-cicd-pipelines/index.mdx) lists the Failover Clustering PowerShell module, so a Windows runner. The [validation page](./run-validation-in-a-pipeline.mdx) says the four validation scripts ask every question over PowerShell remoting and need no Failover Clustering tools. Check the page of the script you run. Failover Clustering cmdlets are documented in the [Failover Clusters module reference](https://learn.microsoft.com/powershell/module/failoverclusters/). Day 2 context is in [day 2 operations](./day-2-operations.mdx).
+
+Ansible targets are reached by WinRM with Kerberos on TCP 5986. That is separate from the control node OS.
+
+## What to install
+
+Terraform standalone uses the Azure CLI session, and the Ansible OS-configuration role starts PowerShell 7 on the controller and needs an Azure sign-in there too. Sign-in uses a federated credential first and a certificate second, never a client secret. See the [deployment identity model](../../implementation/02-azure-foundation/deployment-identity-model.mdx).
+
+| Tool | Needed for | Where | Official install |
+| --- | --- | --- | --- |
+| PowerShell 7 | Every toolkit script (`#Requires -Version 7.0`). Also on the Ansible control node, because the OS-configuration role starts PowerShell 7 there (with powershell-yaml, Az.Accounts and Az.KeyVault). | Windows host, and the Linux or WSL control node | [Install PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell) |
+| Az PowerShell module, powershell-yaml, Pester | Toolkit scripts use Az.Accounts, Az.Resources, Az.KeyVault, plus the module a task names. powershell-yaml and Pester are for the toolkit generators and tests. Microsoft recommends PowerShell 7 or higher for Az on all platforms. | Same places as PowerShell 7 | [Install Azure PowerShell](https://learn.microsoft.com/powershell/azure/install-azure-powershell) |
+| Azure CLI | The `.azcli.ps1` script variants, `az login` (Terraform standalone uses the Azure CLI session), and Bicep deployments (`az deployment ... what-if` and `create`). Version check: `az version`. | Windows, Linux and WSL (all covered by the install page) | [Install the Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) |
+| Terraform 1.5.0 or later (1.9.0 or later for the cicd-infra root) | The Terraform route. Providers download on `terraform init`. Every provider and backend sets `use_oidc = true`. Standalone, Terraform uses the Azure CLI session. No client secret, no storage account key, no SAS token. | Windows host (or Linux if you run Terraform there) | [Install Terraform](https://developer.hashicorp.com/terraform/install) |
+| Bicep CLI | Compile and lint offline. Azure CLI 2.20.0 or later installs a self-contained Bicep CLI when a command needs it (`az bicep version`, `az bicep upgrade`). That copy is not on PATH and is not available to Azure PowerShell. Azure PowerShell deployments need Bicep installed manually. | Windows host for Azure PowerShell deployments; the Azure CLI copy is enough only for Azure CLI deployments | [Install Bicep tools](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install) |
+| Ansible (toolkit tests ansible-core 2.21.5 with Python 3.12 to 3.14) | The Ansible route. Collections: `ansible-galaxy collection install -r src/ansible/collections/requirements.yml` (azure.azcollection 4.3.0, microsoft.ad 1.12.1, ansible.windows 3.9.2, community.windows 3.3.0, community.general 14.1.0). | Linux, macOS or WSL. Not Windows directly. | [Installing Ansible](https://docs.ansible.com/projects/ansible/latest/installation_guide/intro_installation.html) and [Installing collections](https://docs.ansible.com/projects/ansible/latest/collections_guide/collections_installing.html) |
+| WSL | A Linux control node on the Windows management host. From an elevated PowerShell: `wsl --install`, then restart. | Windows host | [Install WSL](https://learn.microsoft.com/windows/wsl/install) |
+
+## Terraform state bootstrap
+
+Terraform keeps state. By default that state is local. Microsoft says local state is not good for teams, may hold sensitive data, and can be deleted by mistake.
+
+The toolkit's `src/terraform/backend` root creates the remote state storage once: a resource group, a storage account and a blob container. That one bootstrap run uses local state, and it reads the `devops.state` keys of `infrastructure.yml`. The other roots then read and write state in that Azure Blob container through Microsoft Entra ID (`use_azuread_auth = true`, `use_oidc = true`). The identity needs the Storage Blob Data Contributor role on the account.
+
+The generator `New-IacVariableFiles.ps1` writes `terraform.tfvars.json` and `backend.hcl`. Full steps are in the [Terraform guide, sign-in and state](./terraform.mdx#sign-in-and-state-no-client-secret).
+
+Official pages:
+
+- [Store Terraform state in Azure Storage](https://learn.microsoft.com/azure/developer/terraform/store-state-in-azure-storage). Its example uses an access key. The toolkit does not.
+- [azurerm backend](https://developer.hashicorp.com/terraform/language/backend/azurerm), which documents `use_azuread_auth` and `use_oidc`.
+
+## Check the VM before you start
+
+| Check | Command |
+| --- | --- |
+| PowerShell 7 | `pwsh --version` via `$PSVersionTable.PSVersion` |
+| Azure CLI | `az --version` |
+| Terraform | `terraform version` |
+| Bicep | `bicep --version` or `az bicep version` |
+| Ansible | `ansible --version` |
+| WSL | `wsl --list --verbose` |
+
+## What this page does not do
+
+This page does not automate building the VM. No script in the toolkit builds an interactive management VM for all four tools.
+
+The nearest scripted installs are not a supported management VM build:
+
+- The Terraform cicd-runner module's Linux bootstrap template installs PowerShell 7, Azure CLI, Az, powershell-yaml, Pester, Bicep, Terraform, Ansible and the collections on a pipeline runner VM in Azure.
+- The QA helper `scripts/tools/qa/Install-QADependencies.ps1` installs the test dependencies.
+
+Both are for runners and tests, not for building the management VM described here.
+
+## Next
+
+| Guide | Use it for |
+| --- | --- |
+| [Choose your path](./choose-your-path.mdx) | Which route to run from this VM |
+| [PowerShell](./powershell.mdx) | The PowerShell route |
+| [Terraform](./terraform.mdx) | The Terraform route, including sign-in and state |
+| [Ansible](./ansible.mdx) | The Ansible route |
+| [Bicep](./bicep.mdx) | The Bicep route |
+| [Automation index](./index.mdx) | The rest of this runbook |

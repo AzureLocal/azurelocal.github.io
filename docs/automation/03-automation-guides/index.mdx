@@ -55,8 +55,8 @@ Source: [`automation-routes.drawio`](https://github.com/AzureLocal/azurelocal.gi
 |---|---|---|---|
 | **PowerShell scripts** | One script per guide task, plus four orchestrators that run a whole phase. Reads `infrastructure.yml` itself. Task scripts accept `-WhatIf` | Every Part of the Implementation guide. It is the engine for the work on nodes, BMCs and the cluster | [PowerShell](./powershell.mdx) |
 | **Terraform** | Creates the Azure foundation as code: management groups, resource groups, networking, Key Vaults and role assignments, Log Analytics, policy, management VMs, the CI/CD runners | Part 2 of the Implementation guide (Azure foundation) and Part 1 of this guide (runners) | [Terraform](./terraform.mdx) |
-| **Ansible** | Configures hosts that exist: the domain controllers, Active Directory preparation, the OS configuration of the nodes, Arc registration, the monitoring agent, a self-hosted runner | Part 1 of this guide (a runner) and Parts 2 (VM configuration), 3, 4 and 5 of the Implementation guide | [Ansible](./ansible.mdx) |
-| **Bicep** | Creates the same Azure foundation resources as templates, at tenant and subscription scope | Part 2 of the Implementation guide only | [Bicep](./bicep.mdx) |
+| **Ansible** | Configures hosts that exist: the domain controllers, Active Directory preparation, Arc registration, the monitoring agent, and a self-hosted runner. For OS configuration, Ansible is a front end that starts the PowerShell engine; Ansible does not connect to the nodes for it | Part 1 of this guide (a runner) and Parts 2 (VM configuration), 3, 4 (except Phase 06) and 5 of the Implementation guide | [Ansible](./ansible.mdx) |
+| **Bicep** | Creates Azure foundation resources and provides an alternative for the Azure Local instance, logical networks and Marketplace images. The Azure Local Bicep supports Active Directory identity only and has never been deployed | Part 2 of the Implementation guide, plus a Bicep alternative for the Azure Local instance, logical networks and Marketplace images | [Bicep](./bicep.mdx) |
 
 Use **one route per resource**. Terraform, Bicep and the PowerShell scripts can all create a resource group, a virtual network or a Key Vault. If two of them create the same resource, they fight over it. Pick one tool for each resource and record the choice.
 
@@ -114,8 +114,8 @@ Rules that go with the sign-in model:
 - A person who deploys by hand signs in as themselves. Nothing is stored.
 - Terraform signs in with `use_oidc = true` on every provider and backend, and reads the state through Microsoft Entra ID, with no account key and no SAS token.
 
-:::warning Known gap: the Ansible role arc-registration needs a client secret
-The Ansible role `arc-registration` (playbook `03-arc-registration.yml`) signs in as a service principal with a client secret, `spn_client_secret`, which you pass at run time and which is never in a file. This is the only use of a client secret in the toolkit, and the owner decision on a secret-free sign-in is pending. The behaviour of the role is unchanged. Until it is decided, use the PowerShell route for Arc registration, which signs in without a secret, or accept the exception and record it. The [Ansible guide](./ansible.mdx#known-gaps) says what this means for the pipeline.
+:::note Arc registration: no client secret anywhere
+The Ansible `arc-registration` role no longer takes a client secret. It uses the Azure sign-in of the Ansible controller and takes a short-lived ARM access token for each node just before registration. The GitHub Actions and GitLab CI `azure-local-deploy` pipelines run `Invoke-ArcRegistration-Orchestrated.ps1` in plan mode and then apply mode, not playbook 03 or the role. See the [Ansible guide](./ansible.mdx#known-gaps).
 :::
 
 ### Azure PowerShell with a federated credential
@@ -135,7 +135,7 @@ Get-AzContext
 |---|---|---|
 | Configure the nodes, run the cluster deployment, post-deployment, validation or day 2 work | **PowerShell** orchestrators and scripts | They cover the nodes, the BMCs and the cluster. Every pipeline of Parts 4 to 8 calls one. The Ansible OS configuration role only starts the PowerShell script |
 | Build the Azure foundation as state you can plan, review and re-apply | **Terraform** | A saved plan is reviewed before apply, and state is kept in Azure Storage. Wired into a pipeline |
-| Build the Azure foundation in a team that standardizes on ARM | **Bicep** | Native to Azure Resource Manager, `what-if` before create. Standalone only today |
+| Build the Azure foundation in a team that standardizes on ARM | **Bicep** | Native to Azure Resource Manager, `what-if` before create. Standalone only today. A Bicep alternative for the Azure Local instance exists, but it was never deployed and is not the documented cluster route |
 | Configure domain controllers, Active Directory, or a fleet of existing hosts the same way | **Ansible** | Declarative, check mode first. Not for tasks that probe devices or change firmware |
 | Do one task once, by hand | The task's **PowerShell** script with `-WhatIf` | Most Part 2 and Part 3 tasks have one; the coverage page lists those that do not |
 | Run the same step again and again, with approval and an audit trail | A **pipeline** | The run history, the artifacts and the approval are the record |
@@ -151,7 +151,7 @@ Say what is proven, so nobody mistakes a passing test for a deployment.
 | PowerShell | Pester tests that run offline, mostly against mocked Azure and node calls. `-WhatIf` on the scripts | A run against a live environment is not recorded in the sources. Scripts marked "placeholder" print `NOT IMPLEMENTED` and exit with code 3 |
 | Terraform | `terraform fmt -check`, `init -backend=false` and `validate` on every module and root, offline. One `terraform test` with mocked providers for the runner module | `plan` and `apply` are not run by any test |
 | Ansible | `ansible-lint`, `yamllint`, `--syntax-check` and Pester structure tests | The roles are not shown deployed against real hosts in the sources |
-| Bicep | `bicep build` and `bicep lint` of every file, and a test that every parameter is documented and every key is in the registry | Nothing deploys the templates: no script, test or pipeline runs `az deployment` |
+| Bicep | `bicep build` and `bicep lint` of every file, and a test that every parameter is documented and every key is in the registry | Nothing deploys any of the templates, including the Azure Local instance template: no script, test or pipeline runs `az deployment` |
 | Pipelines | Tests of their structure, parity across the three platforms, approval refusals and that no deployment value is in a file | No pipeline run is recorded. See the note above |
 
 ## Where to go next
@@ -162,6 +162,8 @@ Say what is proven, so nobody mistakes a passing test for a deployment.
 | Run PowerShell scripts | [PowerShell](./powershell.mdx) |
 | Create the Azure foundation as code | [Terraform](./terraform.mdx) or [Bicep](./bicep.mdx) |
 | Configure hosts | [Ansible](./ansible.mdx) |
+| Choose a route and see what has been run | [Choose your path](./choose-your-path.mdx) |
+| Prepare the management VM | [Management VM](./management-vm.mdx) |
 | See what each guide task has | [Coverage by guide task](./automation-coverage.mdx) |
 | Find the automation of one phase | [Automation by phase](./phase-automation-map.mdx) |
 
