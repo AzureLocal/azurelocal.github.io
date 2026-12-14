@@ -52,7 +52,7 @@ Exit codes: 0 every step succeeded; 1 at least one step failed (the others still
 
 ## Inputs and secrets
 
-The only input is the master `infrastructure.yml`. The BMC address is `nodes[].bmc.ip_address`, and the login is a **secret reference** (`nodes[].bmc` or `hardware.bmc`: `keyvault://`, `env://`, `file://` or `command://`) that the toolkit's secret resolver reads at run time from the current Az sign-in. The script takes no password, no token and no credential, and writes none. A file that is still being filled in is exactly what discovery is for, so it is read without the schema check.
+The only input is the master `infrastructure.yml`. The BMC address is `nodes[].bmc.ip_address`, and the login is a **secret reference** (`nodes[].bmc` or `hardware.bmc`: `keyvault://`, `env://`, `file://` or `command://`) that the toolkit's secret resolver reads at run time from the current Az sign-in. The script takes no password, no token and no credential, and writes none. A file that is still being filled in is exactly what discovery is for, so it is read without the schema check. Before it creates or runs anything, the script does read `infrastructure.yml` as a YAML mapping: a file that cannot be read that way ends the run with exit code 2, no step runs and no folder is created.
 
 ## What it writes
 
@@ -73,6 +73,8 @@ The hardware inventory also compares what the BMC reports against what `infrastr
 
 `-WriteBack` never changes the file you passed. The update runs on a **copy** in the output directory, with the list of changes. Review the copy and commit it through a pull request. Neither the script nor the pipelines commit it.
 
+In a pipeline the same applies. With the pipeline input `write_back` (GitLab `DISCOVERY_WRITE_BACK`, scope `dell`), `Update-InfrastructureYml-FromDiscovery.ps1 -Apply` runs on a copy of the master file in the artifact (`write-back/`, with `write-back/changes.txt`). The file in the repository is never changed, and no pipeline commits, pushes or opens a pull request.
+
 ## Run it in a pipeline
 
 | Platform | File in the toolkit |
@@ -81,23 +83,15 @@ The hardware inventory also compares what the BMC reports against what `infrastr
 | GitLab CI | `pipelines/gitlab/stages/discovery.yml` (declares its own stages: include it from a pipeline file of its own, not from `.gitlab-ci.yml`) |
 | Azure DevOps | `pipelines/azure-devops/discovery.yml` |
 
-Each runs `Invoke-AzlDiscoveryRun.ps1` on the general self-hosted runner and publishes the report as an artifact **even when a step failed**. The pipeline input `write_back` (scope `dell`) puts the reviewed copy into the artifact. The runner must reach the BMCs. Sign in to Azure as a user, or as a service principal with a federated credential or a certificate, never a client secret. See [CI/CD pipelines](../02-cicd-pipelines/index.mdx#pipelines-of-the-deployment-route).
+Each runs `Invoke-AzlDiscoveryRun.ps1` on the general self-hosted runner and publishes the report as an artifact **even when a step failed**. The pipeline input `write_back` (scope `dell`) puts the copy into the artifact. The runner needs a route to the BMC addresses (HTTPS, TCP 443) and, for the Active Directory step, the ActiveDirectory module (RSAT) on a domain-joined runner. Every step is read only, so no approval is needed, and no pipeline file or variable holds a BMC password. Sign in to Azure as a user, or as a service principal with a federated credential or a certificate, never a client secret. See [CI/CD pipelines](../02-cicd-pipelines/index.mdx#pipelines-of-the-deployment-route).
 
 :::note Not yet run on a platform
 The pipeline files are checked by the toolkit's tests. They have not been run on GitHub, GitLab or Azure DevOps yet.
 :::
 
-### Scopes, report and write-back of a run
+### Pipeline scopes
 
-The same command runs by hand:
-
-```powershell
-# The BMCs (any maker), the Azure tenant and the Active Directory OU, into one folder
-./scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory ./discovery-run
-
-# The Dell iDRAC discovery, and a copy of infrastructure.yml with the serial numbers and MACs found
-./scripts/common/discovery/Invoke-AzlDiscoveryRun.ps1 -InfrastructureFile ./infrastructure.yml -OutputDirectory ./discovery-run -Scope DellDiscovery -WriteBack
-```
+The pipeline input `scope` chooses the steps. It maps to the script parameter `-Scope`, which you can also pass by hand (see [Run it by hand](#run-it-by-hand)).
 
 | Pipeline scope | Script parameter `-Scope` | What runs |
 |---|---|---|
@@ -107,12 +101,7 @@ The same command runs by hand:
 | `tenant` | `AzureTenant` | `Inventory-AzureTenant.ps1`: the Azure tenant of `azure.tenant_id` |
 | `directory` | `ActiveDirectory` | `Get-OnPremInventory.ps1`: the computer objects of the Active Directory OU of the instance |
 
-- **Read only, so no approval.** The BMCs get GET requests only; Azure and Active Directory are only read.
-- **The report.** `discovery-report.json` (what ran, the exit code of each step, the files each step wrote, the verdict), `summary.md` and a folder per step. The pipeline publishes them as the artifact `discovery-report`, also when a step fails. The run fails when a step fails. Exit codes of the script: 0 every step succeeded, 1 at least one step failed (the others still ran), 2 bad input (nothing was run). The file name `discovery-report.json`, `summary.md` and the folder per step are written by `Invoke-AzlDiscoveryRun.ps1` under `-OutputDirectory`.
-- **The file must be readable YAML.** Before it creates or runs anything, the script reads `infrastructure.yml` as a YAML mapping. A file that cannot be read that way ends the run with exit code 2: no step runs and no folder is created. The file is not checked against the schema here, because a file that is still being filled in is what discovery is for.
-- **The write-back edits a copy only.** With the pipeline input `write_back` (GitLab `DISCOVERY_WRITE_BACK`, scope `dell`), `Update-InfrastructureYml-FromDiscovery.ps1 -Apply` runs on a **copy** of the master file in the artifact (`write-back/`, with `write-back/changes.txt`). The file in the repository is never changed, and no pipeline commits, pushes or opens a pull request. Review the copy and commit it through a pull request of your own.
-- **The BMC login** is the secret reference in `infrastructure.yml` (`hardware.bmc`, or `nodes[].bmc`). The toolkit secret resolver reads it from Key Vault at run time with the Azure sign-in of the job. No pipeline file or variable holds a password.
-- **The runner** needs a route to the BMC addresses (HTTPS, TCP 443) and, for the Active Directory step, the ActiveDirectory module (RSAT) on a domain-joined runner.
+The report and its artifact are the ones in [What it writes](#what-it-writes); the pipeline publishes them as the artifact `discovery-report`, also when a step fails, and the run fails when a step fails. The write-back in a pipeline is described in [The write-back is a copy](#the-write-back-is-a-copy).
 
 Platform details: [GitHub Actions](../02-cicd-pipelines/github-actions.mdx#discovery-workflow), [GitLab CI/CD](../02-cicd-pipelines/gitlab-cicd.mdx#discovery-pipeline), [Azure DevOps](../02-cicd-pipelines/azure-devops-pipelines.mdx#discovery-pipeline).
 

@@ -54,9 +54,9 @@ Source: [`automation-routes.drawio`](https://github.com/AzureLocal/azurelocal.gi
 | Tool | What it does | Where it applies | Guide |
 |---|---|---|---|
 | **PowerShell scripts** | One script per guide task, plus four orchestrators that run a whole phase. Reads `infrastructure.yml` itself. Task scripts accept `-WhatIf` | Every Part of the Implementation guide. It is the engine for the work on nodes, BMCs and the cluster | [PowerShell](./powershell.mdx) |
-| **Terraform** | Creates the Azure foundation as code: management groups, resource groups, networking, Key Vaults and role assignments, Log Analytics, policy, management VMs, the CI/CD runners | Part 2 (Azure foundation) and Part 1 (runners) | [Terraform](./terraform.mdx) |
-| **Ansible** | Configures hosts that exist: the domain controllers, Active Directory preparation, the OS configuration of the nodes, Arc registration, the monitoring agent, a self-hosted runner | Parts 1, 2 (VM configuration), 3, 4 and 5 | [Ansible](./ansible.mdx) |
-| **Bicep** | Creates the same Azure foundation resources as templates, at tenant and subscription scope | Part 2 only | [Bicep](./bicep.mdx) |
+| **Terraform** | Creates the Azure foundation as code: management groups, resource groups, networking, Key Vaults and role assignments, Log Analytics, policy, management VMs, the CI/CD runners | Part 2 of the Implementation guide (Azure foundation) and Part 1 of this guide (runners) | [Terraform](./terraform.mdx) |
+| **Ansible** | Configures hosts that exist: the domain controllers, Active Directory preparation, the OS configuration of the nodes, Arc registration, the monitoring agent, a self-hosted runner | Part 1 of this guide (a runner) and Parts 2 (VM configuration), 3, 4 and 5 of the Implementation guide | [Ansible](./ansible.mdx) |
+| **Bicep** | Creates the same Azure foundation resources as templates, at tenant and subscription scope | Part 2 of the Implementation guide only | [Bicep](./bicep.mdx) |
 
 Use **one route per resource**. Terraform, Bicep and the PowerShell scripts can all create a resource group, a virtual network or a Key Vault. If two of them create the same resource, they fight over it. Pick one tool for each resource and record the choice.
 
@@ -107,6 +107,17 @@ One model applies to every tool and every pipeline. Microsoft Learn documents a 
 | 2 | **Certificate.** For a place where a federated credential is not possible | `Connect-AzureSession.ps1 -AsAutomationIdentity` signs in with `azure.automation_identity.certificate_thumbprint` from the certificate store of the machine, tried before the federated token. Fetching a certificate from Key Vault is not implemented in the scripts yet, and the pipelines do not offer it |
 | Never | **A client secret** | Not used by any pipeline or by the sign-in script |
 
+Rules that go with the sign-in model:
+
+- The identity that registers nodes with Azure Arc is not the identity that deploys. Each has its own roles and its own credential.
+- Roles are at resource group scope wherever Azure allows it.
+- A person who deploys by hand signs in as themselves. Nothing is stored.
+- Terraform signs in with `use_oidc = true` on every provider and backend, and reads the state through Microsoft Entra ID, with no account key and no SAS token.
+
+:::warning Known gap: the Ansible role arc-registration needs a client secret
+The Ansible role `arc-registration` (playbook `03-arc-registration.yml`) signs in as a service principal with a client secret, `spn_client_secret`, which you pass at run time and which is never in a file. This is the only use of a client secret in the toolkit, and the owner decision on a secret-free sign-in is pending. The behaviour of the role is unchanged. Until it is decided, use the PowerShell route for Arc registration, which signs in without a secret, or accept the exception and record it. The [Ansible guide](./ansible.mdx#known-gaps) says what this means for the pipeline.
+:::
+
 ### Azure PowerShell with a federated credential
 
 The pipeline obtains an OpenID Connect token for its run (for example the GitHub Actions or Azure Pipelines workload identity) and exchanges it. The issuer, subject and audience of the federated credential on the app registration must match the token.
@@ -117,17 +128,6 @@ Connect-AzAccount -ServicePrincipal -Tenant <tenant-id> -ApplicationId <client-i
     -FederatedToken $env:AZL_FEDERATED_TOKEN -Subscription <subscription-id>
 Get-AzContext
 ```
-
-Rules that go with it:
-
-- The identity that registers nodes with Azure Arc is not the identity that deploys. Each has its own roles and its own credential.
-- Roles are at resource group scope wherever Azure allows it.
-- A person who deploys by hand signs in as themselves. Nothing is stored.
-- Terraform signs in with `use_oidc = true` on every provider and backend, and reads the state through Microsoft Entra ID, with no account key and no SAS token.
-
-:::warning Known gap: the Ansible role arc-registration needs a client secret
-The Ansible role `arc-registration` (playbook `03-arc-registration.yml`) signs in as a service principal with a client secret, `spn_client_secret`, which you pass at run time and which is never in a file. This is the only use of a client secret in the toolkit, and the owner decision on a secret-free sign-in is pending. The behaviour of the role is unchanged. Until it is decided, use the PowerShell route for Arc registration, which signs in without a secret, or accept the exception and record it. The [Ansible guide](./ansible.mdx#known-gaps) says what this means for the pipeline.
-:::
 
 ## What to use when
 
