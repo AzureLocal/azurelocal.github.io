@@ -8,8 +8,8 @@ scope: "FC HBA and iSCSI adapter driver installation for SAN deployments"
 purpose: "Install and verify FC HBA drivers so nodes can present WWPNs to the FC fabric, with correct zoning timing for disaggregated and hybrid designs"
 author: "Azure Local Cloud"
 created: 2026-05-02
-updated: 2026-12-12
-version: "1.3.0"
+updated: 2026-12-14
+version: "1.4.0"
 tags:
   - azure-local
   - cluster-deployment
@@ -120,7 +120,7 @@ Learn's disaggregated page requires that the LUNs are unmasked and visible befor
 
 Run on each node individually via console, RDP, or PSRemoting.
 
-**Toolkit script:** none for this step. Fibre Channel HBA drivers are not installed by the toolkit. The run checks the result: its **SanVerify** step collects the node WWPNs and checks that every listed WWPN is seen.
+**Toolkit script:** `Test-FibreChannelHba.ps1` is a read-only check and installs no driver; the driver install steps on this page are still manual. It runs from the management host against the nodes listed in `infrastructure.yml`; the steps below are the manual equivalent. The run's **SanVerify** step checks the WWPNs.
 
 ```powershell
 # Task 12 - Install FC HBA Drivers (run on each node)
@@ -149,7 +149,7 @@ Get-InitiatorPort | Where-Object { $_.ConnectionType -match 'Fibre\s*Channel' } 
 
 Run from the management server against all nodes.
 
-**Toolkit script:** none for this step. Fibre Channel HBA drivers are not installed by the toolkit. The run checks the result: its **SanVerify** step collects the node WWPNs and checks that every listed WWPN is seen.
+**Toolkit script:** `Test-FibreChannelHba.ps1` is a read-only check and installs no driver; the driver install steps on this page are still manual. It runs from the management host against the nodes listed in `infrastructure.yml`; the steps below are the manual equivalent. The run's **SanVerify** step checks the WWPNs.
 
 ```powershell
 # Task 12 - Install FC HBA Drivers (orchestrated)
@@ -168,6 +168,28 @@ Invoke-Command -ComputerName $ServerList -ScriptBlock {
 
 </TabItem>
 </Tabs>
+
+---
+
+## Toolkit check: Test-FibreChannelHba.ps1
+
+Script: `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/task-12-fibre-channel-hba-drivers/powershell/Test-FibreChannelHba.ps1`.
+
+This is a read-only check. It does not install, change, or restart anything. Optional outputs are an evidence JSON file (`-EvidencePath`, with the folder outside the repository) and a log (`-LogPath`).
+
+The check verifies that the HBAs named in the infrastructure file are present on the nodes, checks driver signatures, and prints driver and firmware versions for comparison across nodes. The file has no required driver or firmware version, so the version comparison is always a Warning, never a pass; compare the printed versions with the hardware vendor's list by hand. It does not check zoning and cannot confirm Microsoft certification of an HBA and driver; check the Windows Server 2025 certified list yourself.
+
+Parameters: `-InfrastructureFile` (required, path to `infrastructure.yml`), `-Credential` (optional, for the cluster connection), `-EvidencePath` (optional), and `-LogPath` (optional).
+
+Run from the management host in PowerShell 7:
+
+```powershell
+./Test-FibreChannelHba.ps1 -InfrastructureFile ./infrastructure.yml
+```
+
+Exit codes: `0` all checks passed, or no Fibre Channel HBA to check (Warnings allowed); `1` a check failed or a node could not be read; `2` a value in the file is missing or unusable.
+
+Microsoft Learn's [external storage guidance](https://learn.microsoft.com/azure/azure-local/deploy/enable-external-storage) is the source for the Fibre Channel requirement for identical HBA configuration on all nodes and LUNs presented to all nodes. The [SAN requirements](https://learn.microsoft.com/azure/azure-local/concepts/san-requirements) page is the source for checking the Windows Server 2025 certified list.
 
 ---
 
@@ -252,6 +274,7 @@ The `Suspend-ClusterNode` and `Resume-ClusterNode` drain steps apply only to a n
 
 - [Install the Azure Local OS for disaggregated deployments, Connect to SAN](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-install-os-disaggregated?view=azloc-2611#connect-to-san) (get the LUNs unmasked, confirm the LUNs before Arc registration, dedicated iSCSI adapters, the 2610 iSCSI rule)
 - [Connect an external storage array to Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/enable-external-storage?view=azloc-2611) (hybrid: do not zone until after deployment; Windows Server 2025 certified HBA and driver)
+- [SAN requirements for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/san-requirements) (Fibre Channel: identical HBA configuration on all nodes; LUNs presented to all nodes)
 - [Host network requirements](https://learn.microsoft.com/en-us/azure/azure-local/concepts/host-network-requirements?view=azloc-2611) (inbox drivers, `DriverProvider`)
 - [Get-InitiatorPort](https://learn.microsoft.com/en-us/powershell/module/storage/get-initiatorport?view=windowsserver2025-ps)
 - The Fibre Channel driver install itself (`pnputil`) is a generic Windows step; the HBA vendor documentation is the authority for the driver package and was not consulted for this page.
@@ -272,3 +295,4 @@ The `Suspend-ClusterNode` and `Resume-ClusterNode` drain steps apply only to a n
 | 1.1.0 | 2026-11-08 | Azure Local Cloud | Aligned to Azure Local 2610: zoning timing split by design (disaggregated before Arc registration, hybrid after deployment); removed the claim that zoning waits for Arc registration; added iSCSI section with the 2610 wizard rule; inbox driver check; fixed Learn links and platform badge |
 | 1.2.0 | 2026-11-23 | Azure Local Cloud | Azure Local 2611: the 2610 iSCSI wizard rule applies to 2610 and later |
 | 1.3.0 | 2026-12-12 | Azure Local Cloud | Re-read against Microsoft Learn view azloc-2611 on 2026-12-12: the 2610 and later iSCSI wizard rule (portal "Specify configuration settings", iSCSI Configuration), the RAW drive rule, dedicated iSCSI adapters with OEM (not inbox) drivers, and hybrid zoning after deployment are confirmed |
+| 1.4.0 | 2026-12-14 | Azure Local Cloud | Names the read-only toolkit check Test-FibreChannelHba.ps1 in both execution tabs; the toolkit installs no driver. |

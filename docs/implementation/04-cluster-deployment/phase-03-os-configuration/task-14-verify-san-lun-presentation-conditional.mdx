@@ -8,8 +8,8 @@ scope: "SAN LUN verification before cluster deployment"
 purpose: "Confirm all required LUNs are visible to all nodes and infrastructure LUNs remain RAW"
 author: "Azure Local Cloud"
 created: 2026-05-02
-updated: 2026-12-12
-version: "1.3.0"
+updated: 2026-12-14
+version: "1.4.0"
 tags:
   - azure-local
   - cluster-deployment
@@ -119,7 +119,7 @@ On 2610 and later the deployment wizard's **iSCSI Configuration** connects the t
 
 Run on each node individually via console, KVM, or RDP.
 
-**Toolkit script:** none for this step. The run does this in its read only **SanVerify** step: each LUN must be seen once, by UniqueId, and `mpclaim -s -d` must list it as an MPIO disk with paths.
+**Toolkit script:** `Test-SanVisibility.ps1` is the toolkit script for this task. It is read-only in intent and produces plan-only evidence; it changes no disk, HBA, zoning, MPIO, or cluster storage setting (its discovery step refreshes the host storage cache with `Update-HostStorageCache`). It runs from the management host against the nodes listed in `infrastructure.yml`; the manual steps below are the manual equivalent. The run's **SanVerify** step performs the same comparison, matching each LUN by `UniqueId`.
 
 ```powershell
 # Task 14 - Verify SAN LUN Presentation (run on each node)
@@ -147,7 +147,7 @@ mpclaim -s -d
 
 Run from the management server against all nodes.
 
-**Toolkit script:** none for this step. The run does this in its read only **SanVerify** step: each LUN must be seen once, by UniqueId, and `mpclaim -s -d` must list it as an MPIO disk with paths.
+**Toolkit script:** `Test-SanVisibility.ps1` is the toolkit script for this task. It is read-only in intent and produces plan-only evidence; it changes no disk, HBA, zoning, MPIO, or cluster storage setting (its discovery step refreshes the host storage cache with `Update-HostStorageCache`). It runs from the management host against the nodes listed in `infrastructure.yml`; the manual steps below are the manual equivalent. The run's **SanVerify** step performs the same comparison, matching each LUN by `UniqueId`.
 
 ```powershell
 # Task 14 - Verify SAN LUN Presentation (orchestrated, all nodes)
@@ -171,6 +171,32 @@ Invoke-Command -ComputerName $ServerList -ScriptBlock {
 
 </TabItem>
 </Tabs>
+
+## Toolkit check: Test-SanVisibility.ps1
+
+Path: `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/task-14-present-san-luns/powershell/Test-SanVisibility.ps1`
+
+The script checks the SAN visibility window on every node. In Visible mode (the default), it checks each configured LUN by `UniqueId`. In Hidden mode, it checks that no disk on the configured SAN bus is visible.
+
+Parameters:
+- `-InfrastructureFile` (required): path to `infrastructure.yml`
+- `-Expect` (`Visible` or `Hidden`; default `Visible`)
+- `-Credential` (optional): for the cluster connection
+- `-EvidencePath` (optional): folder outside the repository for a plan-only evidence JSON file
+- `-LogPath` (optional): appends progress lines to a file kept outside the repository
+
+Run from the management host in PowerShell 7:
+
+```powershell
+./Test-SanVisibility.ps1 -InfrastructureFile ./infrastructure.yml -Expect Visible
+```
+
+Exit codes:
+- `0`: the expectation holds, or the design has no SAN
+- `1`: a check failed or a node could not be read
+- `2`: required infrastructure input is missing or unusable
+
+The script compares `UniqueId` values across nodes: all nodes must see the same set of LUNs, disk numbers can vary, and `UniqueId` is authoritative. See Learn: [Step 7, verify SAN disks](https://learn.microsoft.com/azure/azure-local/deploy/enable-external-storage) and [LUNs presented to all nodes, not partially presented](https://learn.microsoft.com/azure/azure-local/concepts/san-requirements).
 
 ---
 
@@ -239,3 +265,4 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 | 1.1.0 | 2026-11-08 | Azure Local Cloud | Aligned to Azure Local 2610: FC zoning is a disaggregated prerequisite before Arc registration (hybrid zones only after deployment); single-initiator wording follows Learn; only the infrastructure and performance history LUNs are required before deployment; checks cover Fibre Channel and iSCSI bus types; iSCSI 2610 wizard note; fixed Learn links |
 | 1.2.0 | 2026-11-23 | Azure Local Cloud | Azure Local 2611: the 2610 iSCSI wizard rule applies to 2610 and later |
 | 1.3.0 | 2026-12-12 | Azure Local Cloud | Re-read against Microsoft Learn view azloc-2611 on 2026-12-12: the 2610 and later iSCSI wizard rule (portal "Specify configuration settings", iSCSI Configuration), the RAW drive rule, dedicated iSCSI adapters with OEM (not inbox) drivers, and hybrid zoning after deployment are confirmed |
+| 1.4.0 | 2026-12-14 | Azure Local Cloud | Names the read-only toolkit check Test-SanVisibility.ps1 in both execution tabs and adds its section; the toolkit changes no storage setting. |
