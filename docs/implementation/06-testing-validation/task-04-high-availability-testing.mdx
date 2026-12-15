@@ -665,14 +665,14 @@ Requires: PowerShell 7 and network access to the nodes over PowerShell remoting.
 | `-InfrastructureFile` | string, mandatory | none | The master `infrastructure.yml`. Only `cluster.name`, `nodes[]` and `identity.active_directory` are read. |
 | `-ComputerName` | string | first node of `nodes[]` that answers | The machine the cluster questions go to. |
 | `-Credential` | pscredential | the deployment user of the file, through the secret resolver | The account for the remoting sessions. |
-| `-SkipMigrationTest` | switch | off | Skip the look for a VM to migrate. The per-node live migration settings are still read, and no VM is migrated either way. |
+| `-RunDisruptiveTests` | switch | off | Run the disruptive checks: live-migrate one VM to another node and drain one node, behind `-WhatIf`/`-Confirm` (the script declares `SupportsShouldProcess`). Without it the script is read only. |
 | `-OutputPath` | string | `.\logs\validation-reports` | The folder for the report. |
 
-The script reads the cluster and changes nothing. It checks the quorum and witness, the CSVs, the live migration settings of each node, node drain readiness and Cluster-Aware Updating readiness. It does not move a VM, drain a node, fail a node or measure RTO: the failover, live migration timing and node failure tests are the manual parts above. `-WhatIf` is accepted (the script declares `SupportsShouldProcess`) but there is nothing for it to skip, so the plain run and the `-WhatIf` run behave the same.
+Without `-RunDisruptiveTests` the script reads the cluster and changes nothing: it checks the quorum and witness, the CSVs, the live migration settings of each node, node drain readiness and Azure Local update readiness. With `-RunDisruptiveTests` it live-migrates one VM to another node and drains one node (each behind `ShouldProcess`, so `-WhatIf` previews them and `-Confirm` asks). It never fails a node or measures RTO: the failover, live migration timing and node failure tests are the manual parts above.
 
 The report is a JSON file named `04-high-availability-YYYYMMDD-HHmmss.json` in `-OutputPath`, on the host that runs the script.
 
-Exit codes: `0` the quorum is healthy and no CSV failed; `1` the quorum check errored, a CSV is not online or has faults, or the cluster cannot be reached (a missing or offline witness is a warning only); `2` `cluster.name` is missing or the file cannot be read. Live migration, drain and Cluster-Aware Updating findings are reported but do not change the exit code.
+Exit codes: `0` the quorum is healthy and no CSV failed; `1` the quorum check errored, a CSV is not online or has faults, or the cluster cannot be reached (a missing or offline witness is a warning only); `2` `cluster.name` is missing or the file cannot be read. Live migration, drain and update-readiness findings are reported but do not change the exit code.
 
 :::note Run it from the orchestrator
 `Invoke-AzureLocalPostDeployment.ps1` does not cover this task. It runs only the post-deployment tasks of Part 4 phase 06 (its `quorum` step sets the witness; it does not test failover). Run this script on its own.
@@ -683,7 +683,7 @@ Exit codes: `0` the quorum is healthy and no CSV failed; `1` the quorum check er
 ```powershell
 ./Test-HighAvailability.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
 ./Test-HighAvailability.ps1 -InfrastructureFile ./infrastructure.yml
-./Test-HighAvailability.ps1 -InfrastructureFile ./infrastructure.yml -SkipMigrationTest
+./Test-HighAvailability.ps1 -InfrastructureFile ./infrastructure.yml -RunDisruptiveTests
 ```
 
 </TabItem>
@@ -705,7 +705,7 @@ The procedures in this task use the methods shown in the tabs above. The toolkit
 - [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/en-us/azure/azure-local/manage/suspend-resume-cluster-maintenance?view=azloc-2611): the Azure Local procedure is `Suspend-ClusterNode -Drain`, then `Remove-MocPhysicalNode`, and on resume `Resume-ClusterNode`, `New-MocPhysicalNode`, then a pool health check (`Get-StoragePool -FriendlyName "SU1_Pool"`, and `Get-StorageJob` for repair jobs if it is not healthy). Step 3.2 now includes them. Learn requires version 2311.2 or later.
 - [Get-StorageJob](https://learn.microsoft.com/en-us/powershell/module/storage/get-storagejob) and [Resume-ClusterNode](https://learn.microsoft.com/en-us/powershell/module/failoverclusters/resume-clusternode).
 - Unverified: the pass thresholds of step 6.1 (5 s, 30 s, 120 s, 10 s) are targets set in this guide, not figures from Learn, and the CSV failover row is a fixed text, not a measurement. The parameter values of `Move-ClusterVirtualMachineRole -MigrationType` and the Hyper-V VM creation steps of part 1 were not checked against Learn in this pass.
-- Toolkit side: `Test-HighAvailability.ps1` reports Cluster-Aware Updating readiness. This pass did not confirm from Learn that Cluster-Aware Updating applies to Azure Local updates (updates run through the update service); the check is unverified. The script does not run the Moc node steps above because it drains nothing.
+- Toolkit side: `Test-HighAvailability.ps1` reports Azure Local update readiness. This pass did not confirm from Learn that Cluster-Aware Updating applies to Azure Local updates (updates run through the update service); the check is unverified. The script does not run the Moc node steps above because it drains nothing.
 
 ---
 
