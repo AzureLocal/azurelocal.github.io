@@ -1,0 +1,204 @@
+---
+title: "Appendix P — Tenant Governance Best Practices"
+sidebar_label: "Appendix P: Tenant Governance"
+sidebar_position: 18
+description: "Entra ID tenant governance guidance around an Azure Local deployment — PIM eligibility for deployment identities, Conditional Access policy patterns, and break-glass account exclusions"
+category: "Reference"
+scope: "Tenant-wide Entra ID governance topics that touch an Azure Local deployment"
+purpose: "Guidance for deciding PIM eligibility, Conditional Access and break-glass accounts around a deployment; not a deployment step"
+author: "Azure Local Cloud"
+created: 2026-12-15
+updated: 2026-12-15
+version: "1.0.0"
+tags:
+  - azure-local
+  - pim
+  - conditional-access
+  - entra-id
+  - identity
+  - tenant-governance
+keywords:
+  - PIM
+  - Privileged Identity Management
+  - Conditional Access
+  - Entra ID
+  - MFA
+  - just-in-time
+  - break-glass
+  - emergency access
+  - tenant governance
+status: "Active"
+---
+
+# Appendix P — Tenant Governance Best Practices
+
+[![Reference](https://img.shields.io/badge/Type-Reference-green?style=flat-square)](./index.mdx)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/?view=azloc-2611)
+
+> **DOCUMENT CATEGORY**: Reference
+> **SCOPE**: Tenant-wide Entra ID governance topics that touch an Azure Local deployment
+> **PURPOSE**: Guidance for deciding PIM eligibility, Conditional Access and break-glass accounts around a deployment; not a deployment step
+> **MASTER REFERENCE**: [Microsoft Learn — Privileged Identity Management](https://learn.microsoft.com/entra/id-governance/privileged-identity-management/pim-configure)
+
+**Status**: Active
+
+This appendix collects the Entra ID tenant governance topics that sit around an Azure Local deployment: Privileged Identity Management (PIM) eligibility for the people who deploy and operate it, Conditional Access policy patterns, and break-glass emergency accounts. These are **tenant-wide governance topics, not Azure Local deployment steps** — Azure Local deploys and runs without any of them, and an estate that already governs its tenant has its own answers here. Everything in this appendix is **optional**. The content was previously the task page of Part 2 Phase 05 (identity & security), a phase that is deferred; the owner decision of 2026-12-15 (DC-192) moved it here as guidance, because PIM and Conditional Access are Entra ID tenant governance, not deployment work.
+
+:::info License requirements
+PIM needs **Microsoft Entra ID P2** or **Microsoft Entra ID Governance** licenses — for every user with an eligible or time-bound assignment, every approver and every access reviewer. Conditional Access itself needs Entra ID P1; risk-based policies (sign-in risk, user risk) need Entra ID Protection, a P2 feature. Microsoft 365 E5 and E7 include Entra ID P2 or its governance capabilities. Without the licenses, skip these topics: they are optional.
+:::
+
+## When to consider PIM for the deployment identities
+
+PIM converts standing privileged assignments into eligible ones that a person activates just-in-time, with justification, MFA on activation, approval and a time limit. Consider it when:
+
+- More than a couple of people hold standing **Owner**, **User Access Administrator** or **Global Administrator** rights over the subscription or tenant the cluster deploys into.
+- An audit or policy requires time-bound, justified privileged access.
+- The deployment is finished and the elevated rights it needed (see the [deployment identity model](../02-azure-foundation/deployment-identity-model.mdx)) are no longer needed — convert them to eligible, or revoke them.
+
+PIM is about the people who administer the tenant and the subscription. The deployment automation is a service principal — a workload identity — and is not what PIM activations are for; review workload identities with access reviews instead.
+
+A role pattern that works for an Azure Local estate (adjust durations and approval to your own policy):
+
+| Role | Scope | Max activation | Require approval |
+|------|-------|----------------|------------------|
+| **Owner** | Subscription | 2 hours | Yes |
+| **User Access Administrator** | Subscription | 2 hours | Yes |
+| **Contributor** | Resource group | 4 hours | No |
+| **Key Vault Administrator** | Key Vault | 4 hours | No |
+| **Global Administrator** | Tenant | 2 hours | Yes |
+| **Security Administrator** | Tenant | 4 hours | No |
+| **Privileged Role Administrator** | Tenant | 2 hours | Yes |
+
+Require justification and MFA on activation for all of them.
+
+:::tip PIM-eligible groups
+PIM-eligible groups **must** have `isAssignableToRole = true` set at creation; it cannot be changed later. The [naming standards](../../planning/01-naming-standards.mdx) pattern is `grp-pim-<role>-<environment>` — for example `grp-pim-owner-prod`, `grp-pim-contributor-prod`, `grp-pim-keyvault-admin-prod` (IIC examples).
+:::
+
+How to configure PIM is on Learn: [enable PIM for Azure resources](https://learn.microsoft.com/entra/id-governance/privileged-identity-management/pim-resource-roles-discover-resources) and [configure Microsoft Entra role settings in PIM](https://learn.microsoft.com/entra/id-governance/privileged-identity-management/pim-how-to-change-default-settings).
+
+## Conditional Access guidance
+
+Two facts shape what Conditional Access adds around an Azure Local deployment:
+
+- **These policies apply to users.** Service principals and managed identities are workload identities: user-scoped policies do not challenge them. [Conditional Access for workload identities](https://learn.microsoft.com/entra/identity/conditional-access/workload-identity) needs a Workload Identities Premium license and does not cover managed identities. A user account used as a service account **is** covered — move automation to a service principal (a federated credential first, a certificate second, never a client secret; see the [deployment identity model](../02-azure-foundation/deployment-identity-model.mdx)).
+- **Azure already requires MFA for management.** Microsoft enforces [mandatory multifactor authentication](https://learn.microsoft.com/entra/identity/authentication/concept-mandatory-multifactor-authentication) for user accounts that create, update or delete resources through the Azure portal, Microsoft Entra admin center, Azure CLI, Azure PowerShell, IaC tools and the REST API. Policy exclusions do not bypass it, and break-glass accounts need MFA too (a passkey (FIDO2) or certificate-based authentication satisfies it).
+
+Three policy patterns that cover an Azure Local estate:
+
+| Policy | Target | Conditions | Control |
+|--------|--------|------------|---------|
+| `CA001-Require-MFA-AzureManagement` | All users — exclude break-glass | Windows Azure Service Management API (the suite of Azure Resource Manager tools: portal, PowerShell, CLI; formerly shown as Microsoft Azure Management) | Require MFA |
+| `CA002-Block-LegacyAuth` | All users — exclude break-glass | Legacy auth protocols (Exchange ActiveSync + other clients) | Block |
+| `CA003-Require-MFA-PrivilegedRoles` | Directory roles: Global Administrator, Security Administrator, Privileged Role Administrator, User Administrator | All cloud apps | Require MFA |
+
+:::warning Report-only first
+Create every policy in **Report-Only** mode, watch the sign-in logs and the Conditional Access Insights workbook for at least 24–48 hours, confirm that the break-glass accounts are excluded and that no legitimate user is blocked, and only then switch the policy to **On**. An enforced policy without break-glass exclusions can lock out the whole tenant.
+:::
+
+## Break-glass accounts
+
+Two permanently-exempt emergency access accounts are the precondition for enforcing any Conditional Access policy. Without them, one wrong policy is a complete tenant lockout.
+
+| Setting | Value |
+|---------|-------|
+| **Count** | Minimum 2 accounts |
+| **Account type** | Cloud-only (not federated, not synced from on-prem AD) |
+| **Username format** | `breakglass01@{tenant}.onmicrosoft.com` |
+| **MFA method** | Hardware FIDO2 key — Azure's mandatory MFA applies to these accounts too; a passkey or certificate-based authentication satisfies it |
+| **Password** | 30+ character random, stored in a physical safe |
+| **Conditional Access** | Excluded from **all** policies |
+| **PIM** | Not enrolled — permanent Global Administrator |
+| **Usage** | Emergency only; every use generates an alert |
+
+Checklist:
+
+- [ ] Two cloud-only accounts created in `{tenant}.onmicrosoft.com`
+- [ ] Permanent Global Administrator role assigned (not eligible — PIM excluded)
+- [ ] Passwords stored offline (safe or sealed envelope)
+- [ ] FIDO2 key registered, stored separately from the password
+- [ ] Object IDs documented in the tenant runbook — the master `infrastructure.yml` has no key for them; do not put them in the file
+- [ ] Excluded from every CA policy
+- [ ] Alert configured: trigger on any sign-in from either account
+- [ ] Access review procedure documented (test annually)
+
+## Groups or object IDs for exclusions
+
+Microsoft's emergency-access guidance is to exclude the break-glass **accounts by object ID**, not by group or UPN: the accounts are the invariant, and a group is easier to mismanage at the moment you need it most. The parked toolkit scripts (below) model exclusions as **groups**: `exclude_groups` checked against `identity.entra.groups`, and a policy that is enforced with no `exclude_groups` is a validation error. Both work. If you configure by hand in the portal, exclude the accounts by object ID; if you plan to use the scripts when the phase returns, put the break-glass accounts in a dedicated group and name it in `exclude_groups`. Microsoft says the same about excluding emergency access in [Manage emergency access accounts in Microsoft Entra ID](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access#conditional-access-considerations).
+
+## The parked scripts
+
+The toolkit scripts for these topics are parked, not maintained, and may not work. They read the design from `infrastructure.yml` and show the plan; they change nothing in Entra.
+
+| Script | What it does |
+|---|---|
+| `scripts/deferred/pim-conditional-access/phase-05-identity-security/task-01-pim-conditional-access/powershell/Invoke-PimConditionalAccess-Orchestrated.ps1` | The parked PowerShell script (PIM and Conditional Access). |
+| `scripts/deferred/pim-conditional-access/phase-05-identity-security/task-01-pim-conditional-access/azurecli/az-configure-pim-conditional-access.ps1` | The parked Azure CLI variant. |
+
+Both sit in the [azurelocal-toolkit](https://github.com/AzureLocal/azurelocal-toolkit) under `scripts/deferred`, not `scripts/deploy`, and both use one module (`AzlPimConditionalAccess.psm1`), so they give the same plan.
+
+**Parameter.** `-InfrastructureFile` (mandatory), the master `infrastructure.yml` (schema 5). Both scripts support `-WhatIf`.
+
+**Keys read.** Two optional sections, new in registry 5.0.86 and infrastructure schema 5.6.44 (a file of any 5.6 version stays valid without them):
+
+| Key | Entries |
+|---|---|
+| `identity.entra.pim.eligible_assignments[]` | `group`, `role` (the display name of a Microsoft Entra role), `max_activation_hours`, `require_justification`, `require_approval` |
+| `identity.entra.conditional_access.policies[]` | `name`, `state`, `include_groups`, `exclude_groups`, `require_mfa` |
+| `identity.entra.groups[].name` | The groups the two sections above may name |
+
+**What the script checks.** A section that is absent or empty is not an error: the script says which key to add and exits 0, because these topics are optional and need paid Microsoft Entra ID licences. A section that is there is checked against `identity.entra.groups`. These are problems (exit code 2): a missing `group`, `role` or `name`; a group that is not listed under `identity.entra.groups`; a policy name used twice; a policy with no `include_groups`; and a policy that is enforced (`state: enabled`) with no `exclude_groups`. In the plan, a policy with no `state` shows as `enabledForReportingButNotEnforced` and `max_activation_hours` shows as 8 when not given.
+
+**Run.**
+
+```powershell
+./scripts/deferred/pim-conditional-access/phase-05-identity-security/task-01-pim-conditional-access/powershell/Invoke-PimConditionalAccess-Orchestrated.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf
+```
+
+The Azure CLI variant takes the same parameter (`./az-configure-pim-conditional-access.ps1 -InfrastructureFile ./infrastructure.yml -WhatIf`).
+
+**Exit codes.** `0` nothing to configure, or the plan shown under `-WhatIf`; `2` the file, or a value in it, is not usable; `3` not implemented: without `-WhatIf` the plan is shown, the run ends with 3 and nothing was changed. `1` is reserved. Applying the plan through Microsoft Graph is parked.
+
+## Reviewing the current state
+
+To review what the tenant already has (PowerShell 7, Microsoft Graph):
+
+```powershell
+Connect-MgGraph -Scopes "RoleManagement.Read.Directory", "PrivilegedAccess.Read.AzureResources"
+
+# List eligible assignments
+Get-MgRoleManagementDirectoryRoleEligibilitySchedule -All |
+ Select-Object PrincipalId, RoleDefinitionId, Status, StartDateTime, EndDateTime |
+ Format-Table -AutoSize
+```
+
+```powershell
+Connect-MgGraph -Scopes "Policy.Read.ConditionalAccess"
+
+Get-MgIdentityConditionalAccessPolicy -All |
+ Select-Object DisplayName, State |
+ Format-Table -AutoSize
+```
+
+## References
+
+- [Microsoft Learn — What is Privileged Identity Management](https://learn.microsoft.com/entra/id-governance/privileged-identity-management/pim-configure)
+- [Microsoft Learn — Conditional Access: Common Policies](https://learn.microsoft.com/entra/identity/conditional-access/concept-conditional-access-policy-common)
+- [Microsoft Learn — Conditional Access: Require MFA for Azure Management](https://learn.microsoft.com/entra/identity/conditional-access/policy-old-require-mfa-azure-mgmt)
+- [Microsoft Learn — Conditional Access: Block Legacy Authentication](https://learn.microsoft.com/entra/identity/conditional-access/policy-block-legacy-authentication)
+- [Microsoft Learn — Manage emergency access accounts in Microsoft Entra ID](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access)
+- [Microsoft Learn — Microsoft Entra ID Governance licensing fundamentals](https://learn.microsoft.com/en-us/entra/id-governance/licensing-fundamentals)
+
+## Cross-references
+
+- **Part 2 Phase 05** — [Phase 05: Identity & Access Management](../02-azure-foundation/phase-05-identity-security/index.mdx) — the deferred phase this content came from; its task page points here.
+- **Deployment identity model** — [The Deployment Identity Model](../02-azure-foundation/deployment-identity-model.mdx) — which identity (user or service principal) runs which phase, and why the automation identity is a workload identity, not a Conditional Access subject.
+
+---
+
+## Navigation
+
+| Previous | Up | Next |
+|----------|-----|------|
+| [Appendix O: FC Fabric Maintenance](./appendix-o-fc-maintenance.mdx) | [Appendices](./index.mdx) | — |
