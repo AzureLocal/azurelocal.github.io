@@ -8,8 +8,8 @@ scope: Deploying an Azure Local cluster again into an existing Active Directory 
 purpose: List the leftovers of an earlier deployment that block or confuse a new one, where to find them, and what to remove
 author: Azure Local Cloud
 created: 2026-12-12
-updated: 2026-12-13
-version: "1.0.1"
+updated: 2026-12-15
+version: "1.1.0"
 tags: ["azure-local", "redeploy", "clean-up", "active-directory", "role-assignments", "decommission"]
 keywords: ["redeploy", "clean up", "decommission", "zombie role assignment", "RoleAssignmentExists", "OU", "DNS records", "Identity not found"]
 status: Active
@@ -31,8 +31,8 @@ status: Active
 
 When a cluster is wiped and deployed again into the same domain and the same Azure subscription, the first deployment leaves objects in three places: Active Directory (computer objects, the OU, the deployment user), DNS (host records), and Azure (the cluster resources, and role assignments on the resource group). The new deployment, or the pre-cluster verification check before it, fails on some of them. This page lists them in the order to clean them.
 
-:::warning Nothing here is automated, and the toolkit never deletes
-The toolkit scripts that touch Active Directory and Azure create and check; they do not delete. You remove the leftovers yourself, with the commands below or your own process. Every command in the "find" steps only reads. List first, then delete one object at a time, and only objects of the cluster you are replacing. A resource group, an OU or a Key Vault can be shared with another instance.
+:::warning The toolkit's create-and-check scripts never delete; the reset script is the one exception
+The toolkit scripts that touch Active Directory and Azure create and check; they do not delete. For repeated redeploy testing, the toolkit ships **`Reset-AzureLocalDeployment.ps1`** (`scripts/common/reset/`), which automates this page: it lists what is there (Plan mode, the default, removes nothing), then removes exactly the objects of the instance the infrastructure file names (Apply mode). It never deletes the resource group, the platform Key Vaults, the Arc gateway, the landing zone, the network devices or the Part 3 Phase 01 security groups, and it never wipes the nodes (the OS configuration's clear_storage step owns that). By hand, the commands below still apply: list first, then delete one object at a time, and only objects of the cluster you are replacing. A resource group, an OU or a Key Vault can be shared with another instance.
 :::
 
 If the machines are being rebuilt, also clear their old storage and Arc state: see [Phase 03 Task 11: Clear previous storage configuration](./phase-03-os-configuration/task-11-clear-previous-storage-configuration-conditional.mdx) and the Arc resource note in step 4 below.
@@ -150,13 +150,23 @@ Run the pre-cluster verification check. AZ-019 and AZ-020 pass when no zombie or
 
 ---
 
+## The scripted reset
+
+`Reset-AzureLocalDeployment.ps1` (toolkit `scripts/common/reset/`) automates this page for repeated redeploy testing:
+
+```powershell
+pwsh -NoProfile -File <azurelocal-toolkit>/scripts/common/reset/Reset-AzureLocalDeployment.ps1 `
+    -InfrastructureFile ./infrastructure.yml                      # Plan: lists what it found, removes nothing
+pwsh -NoProfile -File <azurelocal-toolkit>/scripts/common/reset/Reset-AzureLocalDeployment.ps1 `
+    -InfrastructureFile ./infrastructure.yml -Mode Apply          # Removes the instance's resources, zombies, AD objects, DNS records
+```
+
+It reads every name from `infrastructure.yml` (the cluster, the resource group, the OU, the nodes, the Arc machine names, the witness and diagnostics storage accounts, the cluster Key Vault when the deployment created it), removes only what matches, and is idempotent: a second run finds nothing and succeeds. `-RemoveOu` and `-RemoveLcmUser` also delete the OU and the LCM user (both are kept for reuse by default); `-ScenarioStatePath` resets the scenario's `infra-state.json` to undeployed after the removals succeed. The report (`reset-plan.json` / `reset-report.json`) lists what was found, removed, kept and never touched.
+
 ## Not yet covered
 
 - Orphaned SIDs left on the machines' local groups or in other ACLs by the old cluster objects: this page does not list them, because Microsoft Learn does not describe a redeploy step for them.
-- A fully scripted clean-up. Tracked as a follow-up; today it is by hand.
-
----
-
+- Node-local reset beyond the storage wipe: the reset script never contacts a node; the OS configuration's clear_storage step (Phase 03 Task 11) and the next provisioning run own the node state.
 ## Validation Checklist
 
 - [ ] The old computer objects and the CNO are gone from the OU, or the OU is new
@@ -180,4 +190,5 @@ Run the pre-cluster verification check. AZ-019 and AZ-020 pass when no zombie or
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 1.0.0 | 2026-12-12 | Azure Local Cloud | Initial release: redeploy clean-up for Active Directory, DNS and Azure, from Learn *Decommission Azure Local* and the ARM template known issues (issue 205) |
+| 1.1.0 | 2026-12-15 | Azure Local Cloud | The scripted reset: `Reset-AzureLocalDeployment.ps1` (toolkit `scripts/common/reset/`) automates this page; the warning and Not yet covered sections updated |
 | 1.0.1 | 2026-12-13 | Azure Local Cloud | Navigation block added |
