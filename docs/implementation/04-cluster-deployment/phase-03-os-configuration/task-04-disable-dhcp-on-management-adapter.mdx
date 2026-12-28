@@ -117,7 +117,7 @@ after cluster deployment.
 
 The OS configuration reads the ports of each node from `nodes[].network_adapters[]` of `infrastructure.yml`. On every port the file lists with `ip_assignment: none`, its **Network** step removes DHCP, the address and the default gateway, so only the management port (`nodes[].management.ip_address`, for example `192.0.2.11`) has an address.
 
-The script on the Direct tab reads nothing from `infrastructure.yml`. Its exclusion pattern is defined in its `#region CONFIGURATION`.
+The script on the Direct tab reads the nodes and their management addresses from `infrastructure.yml`.
 
 ---
 
@@ -128,204 +128,17 @@ The script on the Direct tab reads nothing from `infrastructure.yml`. Its exclus
 
 Run on each node individually — via RDP, console, or KVM.
 
-**Example script**: run it on the node by hand. The toolkit no longer ships it (the earlier `Disable-DHCPOnAllAdapters.ps1` is removed); the OS configuration does this task in its **Network** step.
+The toolkit ships this task as `Disable-DHCPOnAllAdapters.ps1` in `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/task-04-disable-dhcp-on-management-adapter/powershell/`. It runs from your management host over PowerShell remoting, on all nodes at the same time, after [Task 03](./task-03-configure-static-ip-address.mdx).
 
-**Configuration block** (edit before running):
+On every physical adapter it turns IPv4 DHCP off and **restarts the adapter**; without the restart a port keeps its `169.254` address. It leaves alone the adapter that holds the node's management address, the BMC USB (Remote NDIS) adapter and disabled adapters.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `$ExcludePattern` | Regex pattern — adapters matching this are skipped | `NDIS\|Hyper-V Virtual\|WAN Miniport\|Bluetooth\|Wi-Fi Direct\|Microsoft Kernel Debug\|Multiplexor` |
-
-```powershell title="Disable-DHCPOnAllAdapters.ps1"
-#Requires -Version 7.0
-<#
-.SYNOPSIS
- Disable-DHCPOnAllAdapters.ps1
- Disables DHCP on all network adapters except virtual/management adapters.
-
-.DESCRIPTION
- Run directly on each Azure Local node (locally or via PSRemoting).
- Disables DHCP on every physical NIC. Adapters whose InterfaceDescription
- matches the $ExcludePattern are skipped — this preserves DHCP on Remote NDIS
- and Hyper-V virtual adapters.
-
- Why exclude NDIS / virtual adapters:
- - Remote NDIS Compatible Device: USB or virtual management NIC — should keep DHCP
- - Hyper-V Virtual Ethernet Adapter: post-cluster vEthernet — must keep DHCP
- - WAN Miniport: VPN/routing tunnels — no meaningful IPv4 interface to set
-
- Behaviour:
- - Skips adapters matching $ExcludePattern in InterfaceDescription
- - Skips adapters with no IPv4 interface (nothing to configure)
- - Checks idempotency — already-disabled adapters are reported as OK, not re-set
- - Logs a final table of every adapter: Name, Description, Status, DHCP result
-
-.NOTES
- Author: Azure Local Cloud Azure Local Cloud
- Version: 1.0.0
- Phase: 03-os-configuration
- Task: task-04-disable-dhcp-on-management-adapter
- Execution: Run directly on the node (console, KVM, RDP, or PSRemoting)
- Prerequisites: PowerShell 7+, local admin rights
- Run after: Task 03 — static IP must already be configured on management NIC
-
-.EXAMPLE
- .\Disable-DHCPOnAllAdapters.ps1
-#>
-
-# ============================================================================
-#region CONFIGURATION
-# Adapters whose InterfaceDescription matches ANY of these patterns will be SKIPPED.
-# Add patterns here to protect additional virtual or management adapters.
-# ============================================================================
-
-$ExcludePattern = "NDIS|Hyper-V Virtual|WAN Miniport|Bluetooth|Wi-Fi Direct|Microsoft Kernel Debug|Multiplexor"
-
-#endregion CONFIGURATION
-# ============================================================================
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-
-function Write-Log {
- param([string]$Message, [string]$Level = "INFO")
- $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
- $color = switch ($Level) {
- "ERROR" { "Red" }
- "WARN" { "Yellow" }
- "SUCCESS" { "Green" }
- "HEADER" { "Cyan" }
- "SKIP" { "DarkGray" }
- default { "White" }
- }
- Write-Host "[$timestamp] [$Level] $Message" -ForegroundColor $color
-}
-
-# ============================================================================
-# MAIN
-# ============================================================================
-
-try {
- Write-Log "=== Disable-DHCPOnAllAdapters.ps1 ===" "HEADER"
- Write-Log "Node: $($env:COMPUTERNAME)"
- Write-Log "Exclude pattern: $ExcludePattern"
-
- $adapters = Get-NetAdapter | Sort-Object Name
-
- if ($adapters.Count -eq 0) {
- Write-Log "No network adapters found." "WARN"
- exit 0
- }
-
- Write-Log "Adapters found: $($adapters.Count)"
-
- $results = [System.Collections.Generic.List[PSCustomObject]]::new()
-
- foreach ($adapter in $adapters) {
- $desc = $adapter.InterfaceDescription
- $name = $adapter.Name
- $status = $adapter.Status
-
- # Check exclude pattern
- if ($desc -match $ExcludePattern) {
- Write-Log " SKIP $name ($desc)" "SKIP"
- $results.Add([PSCustomObject]@{
- Name = $name
- Description = $desc
- Status = $status
- DHCP = "Skipped (excluded)"
- Result = "Skipped"
- })
- continue
- }
-
- # Get IPv4 interface — some adapters have no IPv4 interface
- $ipIface = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
- if (-not $ipIface) {
- Write-Log " SKIP $name (no IPv4 interface)" "SKIP"
- $results.Add([PSCustomObject]@{
- Name = $name
- Description = $desc
- Status = $status
- DHCP = "N/A (no IPv4)"
- Result = "Skipped"
- })
- continue
- }
-
- # Idempotency check
- if ($ipIface.Dhcp -eq "Disabled") {
- Write-Log " OK $name (already Disabled)" "SUCCESS"
- $results.Add([PSCustomObject]@{
- Name = $name
- Description = $desc
- Status = $status
- DHCP = "Disabled"
- Result = "AlreadyDisabled"
- })
- continue
- }
-
- # Disable DHCP
- try {
- Write-Log " SET $name ($status) $($ipIface.Dhcp) -> Disabled"
- Set-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -Dhcp Disabled -ErrorAction Stop
-
- # Verify
- $afterIface = Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
- if ($afterIface.Dhcp -eq "Disabled") {
- Write-Log " OK $name DHCP disabled" "SUCCESS"
- $results.Add([PSCustomObject]@{
- Name = $name
- Description = $desc
- Status = $status
- DHCP = "Disabled"
- Result = "Changed"
- })
- } else {
- Write-Log " FAIL $name DHCP is still $($afterIface.Dhcp)" "WARN"
- $results.Add([PSCustomObject]@{
- Name = $name
- Description = $desc
- Status = $status
- DHCP = $afterIface.Dhcp
- Result = "Failed"
- })
- }
- } catch {
- Write-Log " ERROR $name $_" "ERROR"
- $results.Add([PSCustomObject]@{
- Name = $name
- Description = $desc
- Status = $status
- DHCP = "Error"
- Result = "Error: $_"
- })
- }
- }
-
- # Final summary table
- Write-Log "=== RESULTS ===" "HEADER"
- $results | Format-Table -AutoSize | Out-String | Write-Host
-
- $failed = @($results | Where-Object { $_.Result -notin @("Changed","AlreadyDisabled","Skipped") })
- if ($failed.Count -gt 0) {
- Write-Log "$($failed.Count) adapter(s) failed. Review errors above." "WARN"
- exit 1
- }
-
- $changed = @($results | Where-Object { $_.Result -eq "Changed" }).Count
- $already = @($results | Where-Object { $_.Result -eq "AlreadyDisabled" }).Count
- $skipped = @($results | Where-Object { $_.Result -eq "Skipped" }).Count
- Write-Log "Changed: $changed Already disabled: $already Skipped: $skipped" "SUCCESS"
- Write-Log "DHCP DISABLE COMPLETE" "SUCCESS"
- exit 0
-
-} catch {
- Write-Log "CRITICAL ERROR: $_" "ERROR"
- exit 1
-}
+```powershell title="Run from the toolkit folder"
+$script = './scripts/deploy/04-cluster-deployment/phase-03-os-configuration/task-04-disable-dhcp-on-management-adapter/powershell/Disable-DHCPOnAllAdapters.ps1'
+& $script -InfrastructureFile ./infrastructure.yml -WhatIf
+& $script -InfrastructureFile ./infrastructure.yml
 ```
+
+It prints each port's DHCP state and address, and ends with exit code 1 if a node fails or a port other than management still has an address.
 
 **Expected output (excerpt)**:
 
@@ -362,7 +175,7 @@ Ethernet Remote NDIS Compatible Device Up Skipped (excluded) Skipped
 
 ### PowerShell
 
-> **No script in this task folder.** The folder `scripts/deploy/04-cluster-deployment/phase-03-os-configuration/task-04-disable-dhcp-on-management-adapter` holds only a `.gitkeep` file that keeps the folder in the repository. The placeholder script it held earlier is removed. The earlier `Disable-DHCPOnAllAdapters.ps1` is removed. The OS configuration does this task in its **Network** step.
+> The standalone script for this task is `Disable-DHCPOnAllAdapters.ps1` (see the Direct Script tab). The OS configuration also does this task in its **Network** step.
 
 #### Script
 
@@ -389,15 +202,14 @@ See [how the run works](../../../automation/03-automation-guides/os-configuratio
 
 ---
 
-## Unused ports: DHCP off and no link-local address
+## Unused ports: DHCP off and restart the adapter
 
-Turning DHCP off on a port does not stop Windows from giving it an automatic private (link-local, `169.254.x.x`) address when nothing answers. Learn (*How to use automatic TCP/IP addressing without a DHCP server*) says APIPA is enabled by default, that configuring TCP/IP manually disables DHCP altogether, and that APIPA alone (not DHCP) can be disabled with the `IPAutoconfigurationEnabled` DWORD set to `0x0`. A node that holds such an address on an unused port can pick it when it connects to its own name, and the Remote Management check of the cluster deployment then fails (reported on live runs; Learn does not document that check).
+On every physical adapter except the management adapter, turn IPv4 DHCP off and then **restart the adapter**. Do not set any registry value for this.
 
-- Disable DHCP on every physical adapter except the **BMC USB adapter** (the Remote NDIS adapter with a `169.254.x.x` address). That adapter keeps DHCP on and stays enabled: the SBE health checks need it. The hidden Failover Cluster virtual adapter is normal.
-- To stop the link-local address, set the `IPAutoconfigurationEnabled` DWORD to `0` under `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\<adapter GUID>` for each of those adapters, or leave the port disabled as [Task 09](./task-09-disable-unused-network-adapters.mdx) does. Learn gives this key for Windows 2000, Windows XP and Windows Server 2003 and does not restate it for current releases; the toolkit uses it on the node (`nic-clean` action), and it is **not verified** for the Azure Local OS in Learn.
+- Leave the **BMC USB adapter** (the Remote NDIS adapter with a `169.254.x.x` address) alone. It keeps DHCP on and stays enabled: the SBE health checks need it. The hidden Failover Cluster virtual adapter is normal.
 - Check which address the WinRM listener answers on: `*` (every address) by hand and in `lab`, `test` and `dev`; the management IP only in `production` and `dmz` (issue #197). See [Task 01](./task-01-enable-winrm-for-remote-management.mdx#the-listener-address-what-the-manual-task-makes-and-what-the-run-makes).
 
-The automated run's **Network** step does both on every port the file lists with `ip_assignment: none`: it sets DHCP off, removes the IPv4 addresses and the default route, and sets `IPAutoconfigurationEnabled` to `0` (toolkit `AzlNodePayload.psm1`, action `nic-clean`). The manual script on the Direct tab does not remove the leased address or the default route and does not set `IPAutoconfigurationEnabled`: do those by hand, and confirm the result with the checks below. Learn requires that only one adapter has a default gateway.
+The automated run's **Network** step does this on every port the file lists with `ip_assignment: none`: it turns DHCP off, removes the IPv4 addresses and the default route, and restarts the adapter. A `169.254` address does not mark the port as a pending change. Learn requires that only one adapter has a default gateway.
 
 ```powershell
 # Only the management adapter should have a default route
@@ -412,7 +224,7 @@ Get-NetIPAddress -AddressFamily IPv4 |
     ForEach-Object { $a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex; [pscustomobject]@{ Adapter = $a.Name; Description = $a.InterfaceDescription; Address = $_.IPAddress } }
 ```
 
-Only the BMC USB adapter should be listed.
+The BMC USB adapter is expected in this list.
 
 ## Validation
 
@@ -474,10 +286,9 @@ The values for this task come from `infrastructure.yml` (schema 5). Every key, w
 Official pages used for this page (checked 2026-12-13):
 
 - [Network considerations for cloud deployment](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations?view=azloc-2611): one management IP for the default gateway and DNS across the physical adapters, the portal validation of more than one default gateway, DHCP node addressing and the management virtual adapter.
-- [How to use automatic TCP/IP addressing without a DHCP server](https://learn.microsoft.com/windows-server/troubleshoot/how-to-use-automatic-tcpip-addressing-without-a-dh): APIPA is on by default, and the `IPAutoconfigurationEnabled` value (documented for Windows 2000, XP and Server 2003).
 - [Dell Azure Local SBE release notes (2606)](https://dell.github.io/azurestack-docs/docs/hci/supportmatrix/2606/sbereleasenotes/): the iDRAC pass-through NIC must stay enabled with its DHCP client.
 
-Not verified against official documentation: that `IPAutoconfigurationEnabled` applies on the Azure Local OS; the reason for each exclusion pattern other than the Dell NIC; the failure of the Remote Management check on a link-local address (reported, not in Learn).
+Not verified against official documentation: the reason for each exclusion pattern other than the Dell NIC.
 
 ## Alternatives
 
