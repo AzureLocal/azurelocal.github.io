@@ -1,0 +1,117 @@
+---
+title: "Start Here: From Nothing to an Automated Deployment"
+sidebar_label: "Start Here"
+sidebar_position: 0
+description: "What to do by hand from the implementation guide, what to set up for the pipelines, and where the automation takes over, for the ISO route and the zero touch provisioning route."
+category: "RUNBOOK"
+scope: "Azure Local automation guidance"
+purpose: "Show the one order from an empty environment to a cluster deployed by a pipeline"
+author: "Azure Local Cloud"
+created: 2026-12-29
+updated: 2026-12-29
+version: "1.0.0"
+tags:
+  - azure-local
+  - automation
+  - pipelines
+keywords:
+  - start here
+  - automation prerequisites
+  - deploy cluster
+  - ISO
+  - zero touch provisioning
+status: "Active"
+---
+
+# Start Here: From Nothing to an Automated Deployment
+
+[![Runbook](https://img.shields.io/badge/Type-Runbook-blue?style=flat-square)](./index.mdx)
+[![Azure](https://img.shields.io/badge/Platform-Azure_Local-0078D4?style=flat-square&logo=microsoftazure)](https://learn.microsoft.com/en-us/azure/azure-local/?view=azloc-2611)
+
+> **DOCUMENT CATEGORY**: Runbook
+> **SCOPE**: Everything before and including the first automated cluster deployment
+> **PURPOSE**: Follow the implementation guide to a set point, set up the pipelines, then let the automation take over
+> **MASTER REFERENCE**: [Microsoft Learn - Azure Local Deployment Introduction](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-introduction?view=azloc-2611)
+
+**Status**: Active
+
+The automation does not start from an empty environment. Some steps of the [implementation guide](../implementation/index.mdx) are done by hand first. Follow the steps on this page from top to bottom.
+
+## Choose your route
+
+| Route | `scenario.os_install` | The automation starts at |
+|---|---|---|
+| **ISO** (Microsoft ISO or your OEM's image) | `iso` | OS configuration. You install the operating system yourself |
+| **Zero touch provisioning** (ZTP) | `simplified` | The operating system installation, with [azurelocal-ztp](../implementation/04-cluster-deployment/phase-02-os-installation/simplified-provisioning/automation/index.mdx). ZTP is a preview: see [Choose your route](../implementation/04-cluster-deployment/choose-your-route.mdx) |
+
+With local identity instead of Active Directory, read the [local identity path](../implementation/local-identity-path.mdx) first. It says which steps below to skip or change.
+
+## Step 1: Plan and write the infrastructure file
+
+- Finish [Planning and discovery](../planning/).
+- Fill in `infrastructure.yml`. Every script and pipeline reads it. See [Variable Management](../implementation/04-variable-management-standard.mdx).
+- Download your hardware vendor's [SBE package](../implementation/04-prerequisites-and-assumptions.mdx#sbe-package) and put it on a share the automation can read.
+
+## Step 2: Azure foundation, by hand
+
+Do [Part 2: Azure Foundation](../implementation/02-azure-foundation/index.mdx): landing zones, resource providers, roles, management infrastructure and identity security.
+
+This comes before the pipelines because the runners are virtual machines in Azure. They need a subscription, a virtual network and a network path to the on-premises management network.
+
+## Step 3: On-premises readiness, by hand
+
+Do [Part 3: On-premises Readiness](../implementation/03-onprem-readiness/index.mdx): Active Directory (if you use it), hardware inspection, switches and firewall. Then do [Part 4 Phase 01: Hardware Provisioning](../implementation/04-cluster-deployment/phase-01-hardware-provisioning/index.mdx): the management controllers and the BIOS settings.
+
+Put the secrets that `infrastructure.yml` references into Key Vault, including the nodes' local administrator password (`identity.local_admin`).
+
+## Step 4: Install the operating system (ISO route only)
+
+Skip this step with ZTP.
+
+Do the [manual OS installation](../implementation/04-cluster-deployment/phase-02-os-installation/manual-installation/index.mdx) on each machine. **Stop there.** Do not do the Phase 03 OS configuration tasks or the Phase 04 Arc registration by hand: the automation does both.
+
+Before you start the automation, check each node:
+
+- It has the local administrator account and password that `identity.local_admin` references.
+- It is reachable at its address in `nodes[]`.
+- The runner can open WinRM to it (TCP 5985 or 5986). A node whose firewall only allows WinRM from its own subnet needs `os_configuration.remoting.bootstrap_transport`, and you approve the bootstrap when you start the run. See [the automated OS configuration](./03-automation-guides/os-configuration/automated-os-configuration.mdx).
+
+## Step 5: Set up the pipelines
+
+Do the six tasks of [Part 1: CI/CD Infrastructure](./01-cicd-infra/index.mdx) in order: identity, project, project settings, approval environments, variables and runners. The [Pipelines Guide](./02-cicd-pipelines/index.mdx#set-it-up-once-in-order) has the table and the commands.
+
+Then:
+
+1. Give the pipeline identity **Azure Connected Machine Onboarding** and **Azure Connected Machine Resource Administrator** on the cluster's resource group. It registers or reads the Arc machines. See the [deployment identity model](../implementation/02-azure-foundation/deployment-identity-model.mdx#the-role-matrix).
+2. Copy the pipeline files and `infrastructure.yml` into your repository.
+3. With ZTP, also set up a Windows runner on the management network. See the [azurelocal-ztp pipeline prerequisites](https://github.com/AzureLocal/azurelocal-ztp/blob/main/docs/runbook/pipelines.md).
+
+## Step 6: Run the automation
+
+| Order | What the automation does | ISO route | ZTP route |
+|---|---|---|---|
+| 1 | Installs the operating system and registers the machines in Azure Arc | No | Yes |
+| 2 | Configures the operating system | Yes | Yes |
+| 3 | Registers the machines in Azure Arc | Yes, as part of OS configuration | Already done in row 1 |
+| 4 | Verifies the prerequisites | Yes | Yes |
+| 5 | Validates and deploys the cluster | Yes | Yes |
+| 6 | Runs the post-deployment tasks | Yes | Yes |
+
+- **GitHub Actions:** one run does all of it. See [Deploy a cluster in one run](./02-cicd-pipelines/github-actions.mdx#deploy-cluster).
+- **GitLab CI and Azure DevOps:** start the pipelines one at a time, in the order of the [Pipelines Guide](./02-cicd-pipelines/index.mdx#pipelines-of-the-deployment-route).
+
+:::note Not yet run on a platform
+The pipelines are checked by the toolkit's tests. No run of them is recorded. Run each script by hand first, as the [overview](./03-automation-guides/index.mdx) says.
+:::
+
+## Step 7: After the deployment
+
+Return to the implementation guide for [operational foundations](../implementation/05-operational-foundations/), testing, handover and day 2 operations. [Coverage by guide task](./03-automation-guides/automation-coverage.mdx) says which of those are automated.
+
+---
+
+## Navigation
+
+| Previous | Up | Next |
+|----------|-----|------|
+| [Automation Guide](./index.mdx) | [Automation Guide](./index.mdx) | [Purpose and Scope](./01-purpose-and-scope.mdx) |
